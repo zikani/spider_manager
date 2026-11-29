@@ -285,11 +285,19 @@ class ExtensionIPCHandler:
 
                 is_streaming = stream_type in ("hls", "dash", "blob") or self.is_streaming_url(url)
 
+                hls_info = message.get("hlsInfo")
+                video_info = message.get("videoInfo")
+                manifest_url = message.get("manifestUrl") or message.get("streamManifestUrl") or ""
+                if not manifest_url and isinstance(hls_info, dict):
+                    manifest_url = hls_info.get("url") or ""
+                if not manifest_url and isinstance(video_info, dict) and video_info.get("type") == "dash":
+                    manifest_url = video_info.get("url") or ""
+
                 use_ytdlp = (
                     fallback_ytdlp or
                     download_mode in ("blob", "ytdlp") or
                     stream_type in ("blob",) or
-                    (stream_type in ("hls", "dash") and download_mode in ("stream_hls", "stream_dash"))
+                    (stream_type in ("hls", "dash") and download_mode in ("stream_hls", "stream_dash", "ytdlp"))
                 )
 
                 download_info = {
@@ -310,9 +318,12 @@ class ExtensionIPCHandler:
                     "content_type": content_type,
                     "priority": priority,
                     "use_ytdlp": use_ytdlp,
+                    "selected_quality": message.get("selectedQuality") or "",
+                    "selected_format_id": message.get("selectedFormatId") or message.get("formatId") or "",
+                    "stream_manifest_url": manifest_url,
+                    "page_title": message.get("pageTitle") or "",
                 }
 
-                hls_info = message.get("hlsInfo")
                 if hls_info:
                     download_info["hls_info"] = hls_info
                     download_info["is_streaming"] = True
@@ -321,7 +332,6 @@ class ExtensionIPCHandler:
                     for variant in hls_info.get('variants', []):
                         log.debug(f"  Variant: {variant.get('resolution', 'unknown')} @ {variant.get('bandwidthMbps', 'N/A')} Mbps")
 
-                video_info = message.get("videoInfo")
                 if video_info:
                     download_info["video_info"] = video_info
                     platform = video_info.get('platform', 'unknown')

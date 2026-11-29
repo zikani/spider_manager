@@ -3,6 +3,7 @@ Spider Manager - Entry Point
 """
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -10,6 +11,15 @@ if getattr(sys, 'frozen', False):
     BASE_DIR = Path(sys._MEIPASS)
 else:
     BASE_DIR = Path(__file__).parent.resolve()
+
+if (
+    __name__ == "__main__"
+    and os.environ.get("PORT")
+    and not os.environ.get("DISPLAY")
+    and os.environ.get("SPIDER_VNC_CHILD") != "1"
+    and (BASE_DIR / "scripts" / "run_vnc.py").exists()
+):
+    os.execv(sys.executable, [sys.executable, str(BASE_DIR / "scripts" / "run_vnc.py")])
 
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))

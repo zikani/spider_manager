@@ -1138,9 +1138,112 @@ function progressiveVideoDetection() {
     }
 }
 
+// ─── Active page media collector (for extension popup & background) ──────────
+function collectPageMedia() {
+    const items = [];
+    const seen = new Set();
+    const title = extractPageTitle() || document.title || "video";
+
+    const pushItem = (rawUrl, extra = {}) => {
+        if (!rawUrl || typeof rawUrl !== "string") return;
+        let url = rawUrl.trim();
+        if (!url || url.startsWith("data:") || url.startsWith("javascript:")) return;
+        if (url.startsWith("blob:") && blobManifestMap.has(url)) {
+            const mapped = blobManifestMap.get(url);
+            extra.blobUrl = url;
+            url = mapped;
+        }
+        if (seen.has(url)) return;
+        seen.add(url);
+        const st = extra.streamType || detectStreamType(url);
+        items.push({
+            url,
+            type: extra.type || (st ? "stream" : "media"),
+            streamType: st,
+            contentType: extra.contentType || "",
+            title: extra.title || title,
+            blobUrl: extra.blobUrl || "",
+        });
+    };
+
+    const scanDoc = (doc) => {
+        if (!doc) return;
+        doc.querySelectorAll("video").forEach(v => {
+            const src = v.currentSrc || v.src || "";
+            if (src) pushItem(src, { contentType: "video/mp4" });
+            v.querySelectorAll("source").forEach(s => {
+                if (s.src) pushItem(s.src, { contentType: s.type || "video/mp4" });
+            });
+        });
+        doc.querySelectorAll("audio").forEach(a => {
+            const src = a.currentSrc || a.src || "";
+            if (src) pushItem(src, { contentType: "audio/mpeg" });
+            a.querySelectorAll("source").forEach(s => {
+                if (s.src) pushItem(s.src, { contentType: s.type || "audio/mpeg" });
+            });
+        });
+    };
+
+    scanDoc(document);
+    document.querySelectorAll("*").forEach(el => {
+        if (el.shadowRoot) scanDoc(el.shadowRoot);
+    });
+    document.querySelectorAll("iframe").forEach(iframe => {
+        try {
+            if (iframe.contentDocument) scanDoc(iframe.contentDocument);
+        } catch {}
+        const isrc = iframe.src || "";
+        if (/youtube\.com\/embed|player\.vimeo\.com|dailymotion\.com\/embed|twitch\.tv|rumble\.com\/embed|odysee\.com/i.test(isrc)) {
+            pushItem(isrc, { type: "stream", streamType: "ytdlp", contentType: "video/mp4" });
+        }
+    });
+
+    // OpenGraph / Twitter stream meta tags & <link> manifests
+    document.querySelectorAll(
+        'meta[property="og:video"], meta[property="og:video:url"], meta[property="og:video:secure_url"], meta[name="twitter:player:stream"]'
+    ).forEach(m => {
+        if (m.content) pushItem(m.content, { contentType: "video/mp4" });
+    });
+
+    document.querySelectorAll('a[href]').forEach(a => {
+        const href = a.href || "";
+        if (/\.(m3u8|mpd|mp4|webm|mkv|mov|mp3|m4a)(\?|$)/i.test(href)) {
+            pushItem(href);
+        }
+    });
+
+    // Any fetch/XHR-discovered manifests mapped in this page
+    for (const [blobUrl, manifestUrl] of blobManifestMap.entries()) {
+        pushItem(manifestUrl, { blobUrl, type: "stream" });
+    }
+
+    return items;
+}
+
+function reportPageMedia() {
+    try {
+        const items = collectPageMedia();
+        if (items.length > 0) {
+            chrome.runtime.sendMessage({
+                type: "PAGE_MEDIA_DETECTED",
+                items,
+                pageUrl: window.location.href,
+                pageTitle: extractPageTitle() || document.title || "",
+            }).catch(() => {});
+        }
+    } catch {}
+}
+
 // ─── Message listener ─────────────────────────────────────────────────────────
-chrome.runtime.onMessage.addListener((msg) => {
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === "SHOW_PANEL") detectVideos();
+    if (msg.type === "SCAN_MEDIA") {
+        detectVideos();
+        const items = collectPageMedia();
+        reportPageMedia();
+        sendResponse({ items, pageTitle: extractPageTitle() || document.title || "" });
+        return;
+    }
     if (msg.type === "STREAM_DETECTED") {
         // Background discovered a stream for this page — update any video overlay badges
         detectVideos();
@@ -1271,6 +1374,7 @@ setTimeout(() => {
         progressiveVideoDetection();
     }
     detectStreamingLinks();
+    reportPageMedia();
     
     // Also check if current page is a known streaming site and show floating button
     const currentHost = window.location.hostname.toLowerCase();
@@ -1334,11 +1438,13 @@ if (window.location.hostname.includes("hanime.tv")) {
 setTimeout(() => {
     console.log("[Spider] Running delayed video detection for slow-loading players");
     detectVideos();
+    reportPageMedia();
 }, 3000); // Additional check after 3 seconds
 
 setTimeout(() => {
     console.log("[Spider] Running final video detection");
     detectVideos();
+    reportPageMedia();
 }, 7000); // Final check after 7 seconds
 
 // ─── MutationObserver — debounced ─────────────────────────────────────────────
@@ -1350,6 +1456,7 @@ const domObserver = new MutationObserver(() => {
             detectVideos();
         }
         detectStreamingLinks();
+        reportPageMedia();
     }, 200); // Fast response to DOM changes
 });
 

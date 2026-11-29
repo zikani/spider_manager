@@ -11,6 +11,18 @@ import socket
 from urllib.parse import quote
 
 
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/133.0.0.0 Safari/537.36"
+)
+
+
+def default_user_agent() -> str:
+    """Return a standard modern browser User-Agent to avoid bot/CDN blocks."""
+    return DEFAULT_USER_AGENT
+
+
 def resolve_ip(host: str, timeout: float = 3.0) -> str | None:
     """Best-effort DNS resolution for ``host``. Returns ``None`` on failure.
 

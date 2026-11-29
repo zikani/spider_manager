@@ -15,11 +15,26 @@ from config import settings as app_settings
 from utils.file_categorizer import FileCategorizer, DownloadPathManager
 
 class DownloadFileInfoDialog(QDialog):
-    def __init__(self, parent, url: str, filename: str, size_bytes: int, category: str = None):
+    def __init__(
+        self,
+        parent,
+        url: str,
+        filename: str,
+        size_bytes: int,
+        category: str = None,
+        stream_type: str = "",
+        formats: list | None = None,
+        duration_sec: float = 0.0,
+        selected_quality: str = "",
+    ):
         super().__init__(parent)
         self.url = url
         self.filename = filename
         self.size_bytes = size_bytes
+        self.stream_type = (stream_type or "").strip()
+        self.formats = list(formats or [])
+        self.duration_sec = float(duration_sec or 0.0)
+        self.selected_quality = (selected_quality or "").strip()
         self.selected_directory = ""
         self.protocol = self._detect_protocol(url)
         self.protocol_options = {}
@@ -104,6 +119,58 @@ class DownloadFileInfoDialog(QDialog):
         cat_main_layout.addLayout(cat_layout, stretch=1)
         cat_main_layout.addLayout(info_side_layout)
         layout.addLayout(cat_main_layout)
+
+        self.quality_combo = None
+        if self.stream_type or self.formats or self.category == "Video":
+            stream_layout = QHBoxLayout()
+            stream_layout.addWidget(QLabel("Stream Quality:"))
+            self.quality_combo = QComboBox()
+            self.quality_combo.addItem("Best Available (Auto)", {"quality": "best", "format_id": ""})
+            for q_label, q_val in [
+                ("2160p (4K)", "2160p"),
+                ("1080p (Full HD)", "1080p"),
+                ("720p (HD)", "720p"),
+                ("480p (SD)", "480p"),
+                ("360p", "360p"),
+                ("Audio Only", "audio"),
+            ]:
+                self.quality_combo.addItem(q_label, {"quality": q_val, "format_id": ""})
+
+            seen_fids: set[str] = set()
+            for fmt in self.formats[:20]:
+                if isinstance(fmt, dict):
+                    fid = str(fmt.get("format_id") or fmt.get("itag") or "")
+                    label = str(fmt.get("label") or fmt.get("resolution") or fid or "Stream")
+                else:
+                    fid = str(getattr(fmt, "format_id", "") or "")
+                    label = str(fmt)
+                if fid and fid in seen_fids:
+                    continue
+                if fid:
+                    seen_fids.add(fid)
+                self.quality_combo.addItem(f"Format: {label}", {"quality": "", "format_id": fid})
+
+            if self.selected_quality:
+                for idx in range(self.quality_combo.count()):
+                    data = self.quality_combo.itemData(idx) or {}
+                    if data.get("quality", "").lower() == self.selected_quality.lower():
+                        self.quality_combo.setCurrentIndex(idx)
+                        break
+
+            stream_layout.addWidget(self.quality_combo, stretch=1)
+            badge_parts = []
+            if self.stream_type:
+                badge_parts.append(self.stream_type.upper())
+            if self.duration_sec > 0:
+                mins, secs = divmod(int(self.duration_sec), 60)
+                hrs, mins = divmod(mins, 60)
+                dur = f"{hrs}:{mins:02d}:{secs:02d}" if hrs else f"{mins}:{secs:02d}"
+                badge_parts.append(dur)
+            if badge_parts:
+                stream_badge = QLabel(" • ".join(badge_parts))
+                stream_badge.setStyleSheet("color: #3fb950; font-weight: bold; padding: 0 6px;")
+                stream_layout.addWidget(stream_badge)
+            layout.addLayout(stream_layout)
 
         save_layout = QHBoxLayout()
         save_layout.addWidget(QLabel("Save As:"))
@@ -238,12 +305,20 @@ class DownloadFileInfoDialog(QDialog):
         self.accept()
 
     def get_info(self):
+        selected_quality = ""
+        selected_format_id = ""
+        if self.quality_combo is not None:
+            data = self.quality_combo.currentData() or {}
+            selected_quality = str(data.get("quality") or "")
+            selected_format_id = str(data.get("format_id") or "")
         return {
             "filename": self.name_edit.text(),
             "save_path": self.path_display.text(),
             "category": self.cat_combo.currentText(),
             "description": self.desc_edit.text(),
-            "protocol_options": self.protocol_options
+            "protocol_options": self.protocol_options,
+            "selected_quality": selected_quality,
+            "selected_format_id": selected_format_id,
         }
     
     def _detect_protocol(self, url: str) -> str:

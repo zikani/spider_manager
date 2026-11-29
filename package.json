@@ -1,0 +1,12 @@
+{
+  "name": "spider-manager",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "python3 scripts/run_vnc.py",
+    "build": "python3 -m py_compile main.py scripts/run_vnc.py core/download_engine.py plugins/yt_dlp_plugin.py",
+    "start": "python3 scripts/run_vnc.py",
+    "lint": "python3 -m py_compile main.py scripts/run_vnc.py core/download_engine.py plugins/yt_dlp_plugin.py"
+  }
+}

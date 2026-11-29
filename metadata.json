@@ -1,0 +1,5 @@
+{
+  "name": "Spider Manager",
+  "description": "Multi-segment internet download manager with queue scheduling, speed limiting, real-time speed graph, history, and tag management.",
+  "requestFramePermissions": []
+}

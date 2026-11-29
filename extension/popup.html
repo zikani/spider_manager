@@ -126,39 +126,111 @@
       border-radius: 3px;
     }
     
-    .media-item {
+    .page-stream-card {
+      margin-top: 10px;
+      padding: 10px;
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 8px;
+      display: none;
+    }
+
+    .page-stream-card.visible {
+      display: block;
+    }
+
+    .page-stream-top {
       display: flex;
       align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+
+    .page-stream-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: #e6edf3;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .stream-badge {
+      padding: 2px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      background: #1f6feb;
+      color: #ffffff;
+      flex-shrink: 0;
+    }
+
+    .stream-badge.hls { background: #047857; }
+    .stream-badge.dash { background: #6d28d9; }
+    .stream-badge.blob { background: #9f1239; }
+    .stream-badge.ytdlp { background: #1f6feb; }
+
+    .quality-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      margin-top: 6px;
+    }
+
+    select.quality-select {
+      flex: 1;
+      background: #0d1117;
+      color: #c9d1d9;
+      border: 1px solid #30363d;
+      border-radius: 5px;
+      padding: 5px 8px;
+      font-size: 11px;
+      outline: none;
+    }
+
+    select.quality-select:focus {
+      border-color: #3fb950;
+    }
+
+    .media-item {
+      display: flex;
+      flex-direction: column;
       padding: 10px;
       margin: 6px 0;
       background: #161b22;
       border: 1px solid #30363d;
       border-radius: 8px;
-      cursor: pointer;
       transition: all 0.2s;
     }
-    
+
     .media-item:hover {
       background: #21262d;
       border-color: #3fb950;
-      transform: translateX(2px);
+    }
+
+    .media-row {
+      display: flex;
+      align-items: center;
+      width: 100%;
     }
     
     .media-icon {
-      width: 40px;
-      height: 40px;
+      width: 36px;
+      height: 36px;
       border-radius: 6px;
       background: #238636;
       display: flex;
       align-items: center;
       justify-content: center;
-      margin-right: 12px;
+      margin-right: 10px;
       flex-shrink: 0;
     }
     
     .media-icon svg {
-      width: 24px;
-      height: 24px;
+      width: 20px;
+      height: 20px;
       color: white;
     }
     
@@ -180,7 +252,7 @@
     }
     
     .media-title {
-      font-size: 13px;
+      font-size: 12px;
       font-weight: 500;
       color: #e6edf3;
       margin-bottom: 4px;
@@ -192,9 +264,10 @@
     .media-details {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 6px;
       font-size: 11px;
       color: #8b949e;
+      flex-wrap: wrap;
     }
     
     .media-size {
@@ -204,14 +277,16 @@
     
     .media-type {
       background: #30363d;
-      padding: 2px 6px;
+      padding: 1px 6px;
       border-radius: 4px;
       font-size: 10px;
       text-transform: uppercase;
+      color: #c9d1d9;
     }
     
     .media-action {
       margin-left: 8px;
+      flex-shrink: 0;
     }
     
     .download-btn {
@@ -226,24 +301,38 @@
       align-items: center;
       justify-content: center;
       transition: all 0.2s;
+      padding: 0;
+      flex: none;
     }
     
     .download-btn:hover {
       background: #2ea043;
-      transform: scale(1.1);
+      transform: scale(1.06);
     }
     
     .status {
       text-align: center;
-      padding: 30px 20px;
+      padding: 24px 16px;
       color: #8b949e;
       font-size: 13px;
     }
     
     .status-icon {
-      font-size: 32px;
+      font-size: 28px;
       margin-bottom: 8px;
     }
+
+    .toast {
+      margin: 0 16px 10px 16px;
+      padding: 8px 10px;
+      border-radius: 6px;
+      font-size: 11px;
+      display: none;
+    }
+
+    .toast.visible { display: block; }
+    .toast.ok { background: #132e21; border: 1px solid #2ea043; color: #7ee787; }
+    .toast.err { background: #3b191b; border: 1px solid #f85149; color: #ffa198; }
     
     .footer {
       padding: 12px 16px;
@@ -281,7 +370,7 @@
     <img src="icons/icon48.png" alt="Spider Logo" class="header-icon">
     <div class="header-text">
       <h1>Spider Manager</h1>
-      <p>IDM-Level Download Manager</p>
+      <p>Video &amp; Stream Detector</p>
     </div>
   </div>
   
@@ -293,7 +382,7 @@
           <polyline points="7 10 12 15 17 10"/>
           <line x1="12" y1="15" x2="12" y2="3"/>
         </svg>
-        Download Page
+        Download Page Video
       </button>
       <button id="refresh-media" class="secondary">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -301,30 +390,51 @@
           <polyline points="1 20 1 14 7 14"/>
           <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
         </svg>
-        Refresh
+        Scan
       </button>
+    </div>
+
+    <div id="page-stream-card" class="page-stream-card">
+      <div class="page-stream-top">
+        <span id="page-stream-title" class="page-stream-title">Streaming page detected</span>
+        <span id="page-stream-badge" class="stream-badge ytdlp">STREAM</span>
+      </div>
+      <div class="quality-row">
+        <select id="page-quality-select" class="quality-select">
+          <option value="best">Best Available (Auto)</option>
+          <option value="2160p">2160p (4K)</option>
+          <option value="1080p">1080p (Full HD)</option>
+          <option value="720p">720p (HD)</option>
+          <option value="480p">480p (SD)</option>
+          <option value="360p">360p</option>
+          <option value="audio">Audio Only</option>
+        </select>
+        <button id="download-page-quality" style="flex: 0 0 auto; padding: 6px 10px; font-size: 11px;">Download</button>
+      </div>
     </div>
   </div>
 
   <div class="section">
     <div class="section-header">
-      <h2>Detected Media</h2>
+      <h2>Detected Streams &amp; Media</h2>
       <span class="section-count" id="media-count">0</span>
     </div>
     <div id="media-list" class="media-list">
       <div class="status">
-        <div class="status-icon">🔍</div>
-        <div>No media detected on this page</div>
+        <div class="status-icon">&#128269;</div>
+        <div>Scanning page for streaming videos...</div>
       </div>
     </div>
   </div>
+
+  <div id="toast" class="toast"></div>
   
   <div class="footer">
     <div class="footer-status">
       <div class="status-dot"></div>
       <span>Extension Active</span>
     </div>
-    <span>v1.0</span>
+    <span>v2.0</span>
   </div>
 
   <script src="popup.js"></script>

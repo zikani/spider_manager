@@ -76,64 +76,48 @@ function urlExtension(url = "") {
     }
 }
 
+function isSegmentFragmentUrl(url = "") {
+    const ext = urlExtension(url);
+    if (ext === ".ts" || ext === ".m4s" || ext === ".cmfv" || ext === ".cmfa") return true;
+    const u = url.toLowerCase();
+    return /(\/seg[-_]?\d+|segment[-_]?\d+|chunk[-_]?\d+|frag[-_]?\d+)\.(ts|m4s|mp4|webm)/i.test(u);
+}
+
 function isMediaUrl(url = "", contentType = "") {
     if (!url) return false;
     const urlLower = url.toLowerCase();
 
-    // FTP/FTPS URLs
+    // Ignore browser internal & static non-media asset extensions
+    const ext = urlExtension(url);
+    if ([".js", ".mjs", ".css", ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".ico", ".woff", ".woff2", ".ttf", ".json", ".xml"].includes(ext)) {
+        if (ext !== ".xml") return false;
+    }
+
+    // FTP/FTPS, Magnet, Blob
     if (urlLower.startsWith("ftp://") || urlLower.startsWith("ftps://")) return true;
-
-    // Magnet links
     if (urlLower.startsWith("magnet:")) return true;
-
-    // Blob URLs
     if (urlLower.startsWith("blob:")) return true;
 
     // Extension check
-    if (MEDIA_EXTENSIONS.has(urlExtension(url))) return true;
+    if (MEDIA_EXTENSIONS.has(ext)) return true;
 
-    // Enhanced streaming indicators in URL path
+    // Explicit streaming manifest & media URL indicators
     const streamPatterns = [
         ".m3u8", ".m3u", ".mpd", ".f4m", ".ism", ".ismc", ".isml",
         "/hls/", "hls/stream", "hls/live", "hls/vod", "hls/master",
         "/dash/", "dash/manifest", "dash/stream",
         "/smooth/", "smooth/streaming",
         "/hds/", "hds/f4m",
-        "videoplayback", "googlevideo.com", "googleusercontent.com",
-        "manifest", "stream", "master.m3u8", "playlist.m3u8",
-        "index.m3u8", "chunk", "segment", "frag",
-        ".ts", ".m4s", ".f4v", ".webm",
-        "cdn", "cloudfront", "cloudflare", "akamai",
-        "highwinds", "fastly", "limelight", "level3",
-        "video", "media", "content", "asset"
+        "videoplayback", "googlevideo.com",
+        "master.m3u8", "playlist.m3u8", "index.m3u8", "manifest.m3u8", "manifest.mpd",
     ];
     if (streamPatterns.some(p => urlLower.includes(p))) return true;
 
-    // Check for common streaming domains
-    const streamingDomains = [
-        "netflix.com", "hulu.com", "amazon.com", "primevideo.com",
-        "disneyplus.com", "disney+", "hbomax.com", "hbonow.com", "hbo.com",
-        "tv.apple.com", "paramountplus.com", "peacocktv.com",
-        "youtube.com", "youtu.be", "vimeo.com", "dailymotion.com",
-        "twitch.tv", "facebook.com", "instagram.com", "tiktok.com",
-        "twitter.com", "x.com", "reddit.com", "soundcloud.com",
-        "spotify.com", "music.apple.com", "pandora.com",
-        "hanime.tv", "crunchyroll.com", "funimation.com", "viki.com",
-        "9anime", "kissanime", "gogoanime", "animeseed"
-    ];
-    if (streamingDomains.some(domain => urlLower.includes(domain))) return true;
-
-    // Content-Type check
+    // Content-Type check (critical for extensionless stream URLs)
     const ct = (contentType || "").toLowerCase().split(";")[0].trim();
     if (ct.startsWith("video/") || ct.startsWith("audio/")) return true;
     if (Object.keys(STREAM_CONTENT_TYPES).includes(ct)) return true;
-
-    // Additional content-type patterns
-    const contentPatterns = [
-        "mpegurl", "dash+xml", "f4m+xml", "ms-sstr+xml",
-        "octet-stream", "binary"
-    ];
-    if (contentPatterns.some(p => ct.includes(p))) return true;
+    if (["mpegurl", "dash+xml", "f4m+xml", "ms-sstr+xml"].some(p => ct.includes(p))) return true;
 
     return false;
 }
@@ -308,36 +292,59 @@ async function parseHLSPlaylist(url, reqHeaders = {}) {
 
 // ─── DASH manifest parser ─────────────────────────────────────────────────────
 
+function parseXmlAttributes(attrText = "") {
+    const attrs = {};
+    const re = /([a-zA-Z0-9_:-]+)\s*=\s*["']([^"']*)["']/g;
+    let m;
+    while ((m = re.exec(attrText)) !== null) {
+        attrs[m[1]] = m[2];
+    }
+    return attrs;
+}
+
 async function parseDASHManifest(url, reqHeaders = {}) {
     try {
-        const res  = await fetch(url, { headers: reqHeaders });
+        const res = await fetch(url, { headers: reqHeaders });
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         const text = await res.text();
-        const parser = new DOMParser();
-        const doc  = parser.parseFromString(text, "application/xml");
+        if (!text.includes("<AdaptationSet") && !text.includes("<Representation")) {
+            return null;
+        }
 
-        const variants   = [];
-        const adaptSets  = doc.querySelectorAll("AdaptationSet");
+        const variants = [];
+        const globalBaseMatch = text.match(/<BaseURL[^>]*>([^<]+)<\/BaseURL>/i);
+        const globalBase = globalBaseMatch ? globalBaseMatch[1].trim() : "";
 
-        for (const set of adaptSets) {
-            const mimeType = set.getAttribute("mimeType") || "";
-            const isVideo  = mimeType.includes("video") || set.querySelector("Representation[width]");
-            const isAudio  = mimeType.includes("audio");
-            const lang     = set.getAttribute("lang") || "";
+        const adaptRe = /<AdaptationSet\b([^>]*)>([\s\S]*?)<\/AdaptationSet>/gi;
+        let adaptMatch;
+        while ((adaptMatch = adaptRe.exec(text)) !== null) {
+            const setAttrs = parseXmlAttributes(adaptMatch[1]);
+            const setBody = adaptMatch[2];
+            const mimeType = setAttrs.mimeType || "";
+            const isVideo = mimeType.includes("video") || /<Representation\b[^>]*width=/i.test(setBody);
+            const isAudio = mimeType.includes("audio");
+            const lang = setAttrs.lang || "";
             if (!isVideo && !isAudio) continue;
 
-            for (const rep of set.querySelectorAll("Representation")) {
-                const width     = parseInt(rep.getAttribute("width")     || "0", 10);
-                const height    = parseInt(rep.getAttribute("height")    || "0", 10);
-                const bandwidth = parseInt(rep.getAttribute("bandwidth") || "0", 10);
-                const codecs    = rep.getAttribute("codecs") || "";
-                const repId     = rep.getAttribute("id") || "";
-                const fps       = rep.getAttribute("frameRate") || "";
+            const repRe = /<Representation\b([^>]*)(?:\/>|>([\s\S]*?)<\/Representation>)/gi;
+            let repMatch;
+            while ((repMatch = repRe.exec(setBody)) !== null) {
+                const repAttrs = parseXmlAttributes(repMatch[1]);
+                const repBody = repMatch[2] || "";
+                const width = parseInt(repAttrs.width || "0", 10);
+                const height = parseInt(repAttrs.height || "0", 10);
+                const bandwidth = parseInt(repAttrs.bandwidth || "0", 10);
+                const codecs = repAttrs.codecs || setAttrs.codecs || "";
+                const repId = repAttrs.id || "";
+                const fps = repAttrs.frameRate || setAttrs.frameRate || "";
 
-                const baseEl  = rep.querySelector("BaseURL") || doc.querySelector("BaseURL");
-                const segUrl  = baseEl
-                    ? new URL(baseEl.textContent.trim(), url).toString()
-                    : url;
+                const repBaseMatch = repBody.match(/<BaseURL[^>]*>([^<]+)<\/BaseURL>/i)
+                    || setBody.match(/<BaseURL[^>]*>([^<]+)<\/BaseURL>/i);
+                const baseVal = repBaseMatch ? repBaseMatch[1].trim() : globalBase;
+                let segUrl = url;
+                if (baseVal) {
+                    try { segUrl = new URL(baseVal, url).toString(); } catch {}
+                }
 
                 variants.push({
                     url:           segUrl,
@@ -355,7 +362,7 @@ async function parseDASHManifest(url, reqHeaders = {}) {
                         ? `${height}p · ${(bandwidth / 1_000_000).toFixed(1)} Mbps${fps ? ` · ${fps}fps` : ""}`
                         : isAudio
                             ? `Audio ${lang ? `(${lang}) ` : ""}· ${(bandwidth / 1000).toFixed(0)} kbps`
-                            : repId,
+                            : (repId || "DASH"),
                     repId,
                 });
             }
@@ -771,29 +778,73 @@ function getQueueStatus() {
 
 // ─── Native app bridge ────────────────────────────────────────────────────────
 
+function upsertDetectedMedia(item) {
+    if (!item?.url) return;
+    const idx = detectedMedia.findIndex(m => m.url === item.url);
+    if (idx >= 0) {
+        const prev = detectedMedia[idx];
+        detectedMedia[idx] = {
+            ...prev,
+            ...item,
+            contentType: item.contentType || prev.contentType || "",
+            contentLength: item.contentLength || prev.contentLength || 0,
+            streamType: item.streamType || prev.streamType || "",
+            hlsInfo: item.hlsInfo || prev.hlsInfo,
+            videoInfo: item.videoInfo || prev.videoInfo,
+            title: item.title || prev.title || "",
+            tabId: item.tabId ?? prev.tabId,
+            tabUrl: item.tabUrl || prev.tabUrl || "",
+            referrer: item.referrer || prev.referrer || "",
+            timestamp: Date.now(),
+        };
+    } else {
+        if (detectedMedia.length >= MAX_DETECTED_MEDIA) detectedMedia.shift();
+        detectedMedia.push({
+            ...item,
+            timestamp: item.timestamp || Date.now(),
+        });
+    }
+}
+
 async function sendToApp(payload) {
-    const urlForCtx = payload.originalUrl || payload.url;
+    const urlForCtx = payload.originalUrl || payload.referrer || payload.url;
 
-    // Attach cookies (skip blob: URLs)
-    if (urlForCtx && !urlForCtx.startsWith("blob:")) {
-        const cookieData    = await getCookiesForUrl(urlForCtx);
-        payload.cookies      = cookieData.cookies;
-        payload.cookieString = cookieData.cookieString;
+    // Attach cookies (skip blob: URLs; merge stream URL + page URL cookies)
+    const cookieUrl = (!payload.url?.startsWith("blob:") && payload.url) ? payload.url : urlForCtx;
+    if (cookieUrl && !cookieUrl.startsWith("blob:")) {
+        const cookieData = await getCookiesForUrl(cookieUrl);
+        let mergedCookieStr = cookieData.cookieString;
+        let mergedCookies = cookieData.cookies;
+        if (urlForCtx && urlForCtx !== cookieUrl && !urlForCtx.startsWith("blob:")) {
+            const pageCookies = await getCookiesForUrl(urlForCtx);
+            if (pageCookies.cookieString) {
+                mergedCookieStr = mergedCookieStr
+                    ? `${mergedCookieStr}; ${pageCookies.cookieString}`
+                    : pageCookies.cookieString;
+                mergedCookies = [...mergedCookies, ...pageCookies.cookies];
+            }
+        }
+        payload.cookies = mergedCookies;
+        payload.cookieString = mergedCookieStr;
 
-        const headersInfo = requestHeadersMap.get(urlForCtx);
+        const headersInfo = requestHeadersMap.get(payload.url) || requestHeadersMap.get(urlForCtx);
         if (headersInfo) {
             payload.requestHeaders  = headersInfo.requestHeaders  || {};
             payload.responseHeaders = headersInfo.responseHeaders || {};
             payload.method          = headersInfo.method;
             payload.statusCode      = headersInfo.statusCode;
-            payload.contentType     = headersInfo.contentType;
+            payload.contentType     = payload.contentType || headersInfo.contentType;
         }
     }
 
+    if (!payload.referrer && payload.originalUrl && !payload.originalUrl.startsWith("blob:")) {
+        payload.referrer = payload.originalUrl;
+    }
+
     // Attach stream manifests if known
-    const hlsInfo   = hlsStreams.get(payload.url);
+    const hlsInfo   = hlsStreams.get(payload.url) || (payload.manifestUrl && hlsStreams.get(payload.manifestUrl));
     if (hlsInfo)   payload.hlsInfo   = hlsInfo;
-    const videoInfo = videoStreams.get(payload.url);
+    const videoInfo = videoStreams.get(payload.url) || (payload.manifestUrl && videoStreams.get(payload.manifestUrl));
     if (videoInfo) payload.videoInfo = videoInfo;
 
     // Always send stream type and download mode
@@ -991,22 +1042,134 @@ function sortQualities(qualities) {
 
 // ─── Message router ───────────────────────────────────────────────────────────
 
+function getMediaForTab(tabId = null, tabUrl = "") {
+    let tabOrigin = "";
+    try { if (tabUrl) tabOrigin = new URL(tabUrl).origin; } catch {}
+
+    const scoped = detectedMedia.filter(item => {
+        if (isSegmentFragmentUrl(item.url)) return false;
+        if (tabId != null && item.tabId === tabId) return true;
+        if (tabUrl && (item.tabUrl === tabUrl || item.referrer === tabUrl)) return true;
+        if (tabOrigin && item.referrer) {
+            try { if (new URL(item.referrer).origin === tabOrigin) return true; } catch {}
+        }
+        if (tabOrigin && !item.tabId) {
+            try { if (new URL(item.url).origin === tabOrigin) return true; } catch {}
+        }
+        return false;
+    });
+
+    const sourceList = scoped.length ? scoped : detectedMedia.filter(m => !isSegmentFragmentUrl(m.url));
+    const rank = m => {
+        const st = (m.streamType || "").toLowerCase();
+        if (st === "hls" || st === "dash") return 3;
+        if (m.videoInfo || m.hlsInfo || (m.contentType || "").startsWith("video/")) return 2;
+        if ((m.contentType || "").startsWith("audio/")) return 1;
+        return 0;
+    };
+
+    const sorted = [...sourceList].sort((a, b) => (rank(b) - rank(a)) || ((b.timestamp || 0) - (a.timestamp || 0)));
+    return sorted.map(item => ({
+        ...item,
+        qualities: sortQualities(buildQualities(item.url)),
+    }));
+}
+
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
     if (msg.type === "GET_MEDIA") {
-        sendResponse({ media: detectedMedia });
+        const finish = (tabId, tabUrl, tabTitle) => {
+            const media = getMediaForTab(tabId, tabUrl);
+            const pageStream = tabUrl ? detectPlatformStream(tabUrl) : null;
+            sendResponse({ media, pageStream, tabUrl, tabTitle });
+        };
+
+        if (msg.tabId || msg.tabUrl) {
+            finish(msg.tabId ?? null, msg.tabUrl || "", msg.tabTitle || "");
+        } else {
+            chrome.tabs.query({ active: true, currentWindow: true }, tabs => {
+                const t = tabs?.[0];
+                finish(t?.id ?? null, t?.url || "", t?.title || "");
+            });
+            return true;
+        }
+        return;
+    }
+
+    if (msg.type === "STREAM_MANIFEST_DETECTED") {
+        const manifestUrl = msg.manifestUrl;
+        const streamType = msg.streamType || detectStreamType(manifestUrl);
+        const tabId = sender?.tab?.id ?? null;
+        const pageUrl = msg.pageUrl || sender?.tab?.url || "";
+        if (manifestUrl) {
+            upsertDetectedMedia({
+                url: manifestUrl,
+                type: "stream",
+                streamType,
+                contentType: streamType === "hls" ? "application/vnd.apple.mpegurl" : "application/dash+xml",
+                tabId,
+                tabUrl: pageUrl,
+                referrer: pageUrl,
+                title: msg.pageTitle || sender?.tab?.title || "",
+                blobUrl: msg.blobUrl || "",
+            });
+            if (streamType === "hls" && !hlsStreams.has(manifestUrl)) {
+                parseHLSPlaylist(manifestUrl, requestHeadersMap.get(manifestUrl)?.requestHeaders || {}).then(info => {
+                    if (info) {
+                        hlsStreams.set(manifestUrl, info);
+                        upsertDetectedMedia({ url: manifestUrl, hlsInfo: info, streamType: "hls", tabId, tabUrl: pageUrl });
+                    }
+                }).catch(() => {});
+            } else if (streamType === "dash" && !videoStreams.has(manifestUrl)) {
+                parseDASHManifest(manifestUrl, requestHeadersMap.get(manifestUrl)?.requestHeaders || {}).then(info => {
+                    if (info) {
+                        videoStreams.set(manifestUrl, info);
+                        upsertDetectedMedia({ url: manifestUrl, videoInfo: info, streamType: "dash", tabId, tabUrl: pageUrl });
+                    }
+                }).catch(() => {});
+            }
+        }
+        sendResponse({ ok: true });
+        return;
+    }
+
+    if (msg.type === "PAGE_MEDIA_DETECTED") {
+        const tabId = sender?.tab?.id ?? msg.tabId ?? null;
+        const pageUrl = msg.pageUrl || sender?.tab?.url || "";
+        const pageTitle = msg.pageTitle || sender?.tab?.title || "";
+        for (const item of (msg.items || [])) {
+            if (!item?.url) continue;
+            const st = item.streamType || detectStreamType(item.url, item.contentType || "");
+            upsertDetectedMedia({
+                url: item.url,
+                type: item.type || "media",
+                streamType: st,
+                contentType: item.contentType || "",
+                contentLength: item.contentLength || 0,
+                title: item.title || pageTitle,
+                tabId,
+                tabUrl: pageUrl,
+                referrer: pageUrl,
+                blobUrl: item.blobUrl || "",
+            });
+        }
+        sendResponse({ ok: true });
         return;
     }
 
     if (msg.type === "DOWNLOAD") {
-        const payload  = msg.payload || {};
+        const payload = { ...(msg.payload || {}) };
         const streamType = detectStreamType(payload.url, payload.contentType);
-        payload.streamType   = streamType || payload.streamType || "";
-        payload.downloadMode = streamTypeToDownloadMode(payload.streamType);
+        payload.streamType = payload.streamType || streamType || "";
+        if (!payload.downloadMode) {
+            payload.downloadMode = payload.streamType === "youtube"
+                ? "ytdlp"
+                : streamTypeToDownloadMode(payload.streamType);
+        }
 
         // Blob URLs need tab context
-        if (payload.url?.startsWith("blob:") && sender.tab?.id) {
-            captureBlobUrl(sender.tab.id, payload.url, payload);
+        if (payload.url?.startsWith("blob:") && (sender.tab?.id || payload.tabId)) {
+            captureBlobUrl(sender.tab?.id || payload.tabId, payload.url, payload);
             sendResponse({ status: "queued_blob" });
             return;
         }
@@ -1017,7 +1180,15 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     if (msg.type === "DOWNLOAD_HIGH") {
-        const queueId = addToQueue(msg.payload, "high");
+        const payload = { ...(msg.payload || {}) };
+        const streamType = detectStreamType(payload.url, payload.contentType);
+        payload.streamType = payload.streamType || streamType || "";
+        if (!payload.downloadMode) {
+            payload.downloadMode = payload.streamType === "youtube"
+                ? "ytdlp"
+                : streamTypeToDownloadMode(payload.streamType);
+        }
+        const queueId = addToQueue(payload, "high");
         sendResponse({ status: "queued", queueId, priority: "high" });
         return;
     }
@@ -1148,7 +1319,11 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
 
 chrome.webRequest.onBeforeSendHeaders.addListener(
     details => {
-        if (!isMediaUrl(details.url)) return;
+        if (details.type === "image" || details.type === "stylesheet" || details.type === "font" || details.type === "script") {
+            return;
+        }
+        const shouldTrack = isMediaUrl(details.url) || details.type === "media" || details.type === "xmlhttprequest" || details.type === "other";
+        if (!shouldTrack) return;
 
         const headers = {};
         for (const h of (details.requestHeaders || [])) {
@@ -1161,6 +1336,7 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
             responseHeaders: null,
             statusCode:      null,
             contentType:     "",
+            tabId:           details.tabId,
             timestamp:       Date.now(),
         });
 
@@ -1175,15 +1351,15 @@ chrome.webRequest.onBeforeSendHeaders.addListener(
 chrome.webRequest.onHeadersReceived.addListener(
     async details => {
         const url = details.url;
-        if (!isMediaUrl(url)) return;
-
-        // Merge response headers
         const respHeaders = {};
         for (const h of (details.responseHeaders || [])) {
             respHeaders[h.name.toLowerCase()] = h.value;
         }
 
         const contentType = (respHeaders["content-type"] || "").split(";")[0].trim();
+        if (!isMediaUrl(url, contentType)) return;
+        if (isSegmentFragmentUrl(url)) return;
+
         const entry = requestHeadersMap.get(url);
 
         if (entry) {
@@ -1192,41 +1368,55 @@ chrome.webRequest.onHeadersReceived.addListener(
             entry.contentType     = contentType;
         }
 
+        const contentLength = parseInt(respHeaders["content-length"] || "0", 10) || 0;
+        // Skip tiny probing blobs/beacons (< 32 KB) when not a playlist manifest
+        const streamType = detectStreamType(url, contentType);
+        if (!streamType && contentLength > 0 && contentLength < 32_768 && (contentType.startsWith("video/") || contentType.startsWith("audio/"))) {
+            return;
+        }
+
+        let tabUrl = "";
+        let tabTitle = "";
+        if (details.tabId >= 0) {
+            try {
+                const tab = await chrome.tabs.get(details.tabId);
+                tabUrl = tab?.url || "";
+                tabTitle = tab?.title || "";
+            } catch {}
+        }
+
         // Build base media item
         const mediaItem = {
             url,
-            type:          "media",
+            type:          streamType ? "stream" : "media",
             contentType,
-            contentLength: respHeaders["content-length"] || 0,
+            contentLength,
             timestamp:     Date.now(),
-            streamType:    detectStreamType(url, contentType),
+            streamType,
+            tabId:         details.tabId >= 0 ? details.tabId : null,
+            tabUrl,
+            title:         tabTitle,
+            referrer:      entry?.requestHeaders?.referer || tabUrl || "",
         };
 
         // Notify content script about detected media (IDM-style detection)
         if (mediaItem.streamType || contentType.startsWith("video/") || contentType.startsWith("audio/")) {
             try {
-                const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-                if (tabs[0]?.id && tabs[0]?.url) {
-                    // Only notify if the detected URL is related to the current tab
-                    const tabUrl = tabs[0].url.toLowerCase();
-                    const urlDomain = new URL(url).hostname.toLowerCase();
-                    const tabDomain = new URL(tabUrl).hostname.toLowerCase();
-                    
-                    if (urlDomain === tabDomain || tabUrl.includes("blob:")) {
-                        chrome.tabs.sendMessage(tabs[0].id, {
-                            type: "MEDIA_URL_DETECTED",
-                            mediaUrl: url,
-                            streamType: mediaItem.streamType,
-                            contentType: contentType
-                        }).catch(() => {}); // Ignore if content script not ready
-                    }
+                const targetTabId = details.tabId >= 0 ? details.tabId : null;
+                if (targetTabId !== null) {
+                    chrome.tabs.sendMessage(targetTabId, {
+                        type: "MEDIA_URL_DETECTED",
+                        mediaUrl: url,
+                        streamType: mediaItem.streamType,
+                        contentType: contentType
+                    }).catch(() => {});
                 }
             } catch (e) {}
         }
 
         // ── Parse HLS ─────────────────────────────────────────────────────────
         const urlLower = url.toLowerCase();
-        if (urlLower.includes(".m3u8") || urlLower.includes(".m3u") ||
+        if (streamType === "hls" || urlLower.includes(".m3u8") || urlLower.includes(".m3u") ||
             contentType === "application/vnd.apple.mpegurl" ||
             contentType === "application/x-mpegurl") {
 
@@ -1238,22 +1428,18 @@ chrome.webRequest.onHeadersReceived.addListener(
                 hlsStreams.set(url, hlsInfo);
                 console.log(`[Spider] HLS detected: ${url} (${hlsInfo.variants?.length} variants)`);
                 
-                // Notify content script about detected stream
-                try {
-                    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-                    if (tabs[0]?.id) {
-                        chrome.tabs.sendMessage(tabs[0].id, {
-                            type: "STREAM_MANIFEST_DETECTED",
-                            manifestUrl: url,
-                            streamType: "hls"
-                        }).catch(() => {}); // Ignore if content script not ready
-                    }
-                } catch (e) {}
+                if (details.tabId >= 0) {
+                    chrome.tabs.sendMessage(details.tabId, {
+                        type: "STREAM_MANIFEST_DETECTED",
+                        manifestUrl: url,
+                        streamType: "hls"
+                    }).catch(() => {});
+                }
             }
         }
 
         // ── Parse DASH ────────────────────────────────────────────────────────
-        else if (urlLower.includes(".mpd") || urlLower.includes("/dash/") ||
+        else if (streamType === "dash" || urlLower.includes(".mpd") || urlLower.includes("/dash/") ||
                  contentType === "application/dash+xml") {
 
             const reqHdrs  = entry?.requestHeaders || {};
@@ -1264,17 +1450,13 @@ chrome.webRequest.onHeadersReceived.addListener(
                 videoStreams.set(url, dashInfo);
                 console.log(`[Spider] DASH detected: ${url} (${dashInfo.variants?.length} representations)`);
                 
-                // Notify content script about detected stream
-                try {
-                    const tabs = await chrome.tabs.query({ active: true, currentWindow: true });
-                    if (tabs[0]?.id) {
-                        chrome.tabs.sendMessage(tabs[0].id, {
-                            type: "STREAM_MANIFEST_DETECTED",
-                            manifestUrl: url,
-                            streamType: "dash"
-                        }).catch(() => {}); // Ignore if content script not ready
-                    }
-                } catch (e) {}
+                if (details.tabId >= 0) {
+                    chrome.tabs.sendMessage(details.tabId, {
+                        type: "STREAM_MANIFEST_DETECTED",
+                        manifestUrl: url,
+                        streamType: "dash"
+                    }).catch(() => {});
+                }
             }
         }
 
@@ -1285,9 +1467,7 @@ chrome.webRequest.onHeadersReceived.addListener(
             videoStreams.set(url, platformInfo);
         }
 
-        // Maintain capped media list
-        if (detectedMedia.length >= MAX_DETECTED_MEDIA) detectedMedia.shift();
-        detectedMedia.push(mediaItem);
+        upsertDetectedMedia(mediaItem);
     },
     { urls: ["<all_urls>"] },
     ["responseHeaders"]

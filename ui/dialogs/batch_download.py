@@ -85,6 +85,11 @@ class BatchDownloadDialog(QDialog):
         save_path = self.path_edit.text().strip() or app_settings.get_download_directory()
         Path(save_path).mkdir(parents=True, exist_ok=True)
 
+        from plugins.yt_dlp_plugin import YtDlpPlugin
+        from plugins.browser_extension import ExtensionIPCHandler
+
+        yt_plugin = YtDlpPlugin()
+
         self.add_btn.setEnabled(False)
         errors: list[str] = []
         for raw in lines:
@@ -93,20 +98,50 @@ class BatchDownloadDialog(QDialog):
             except (UnsupportedProtocolError, ValueError) as e:
                 errors.append(f"{raw[:48]}… — {e}")
                 continue
-            try:
-                meta = await self._engine.probe(url)
-            except Exception as e:
-                errors.append(f"{url[:48]}… — {e}")
-                continue
-            name = meta["filename"] or "download"
-            name = Path(name).name or "download"
-            task = self._queue.create_task(
-                url=meta["url"],
-                filename=name,
-                save_path=save_path,
-                category=category_for_filename(name),
+
+            url_lower = url.lower()
+            is_magnet = url_lower.startswith("magnet:")
+            is_torrent = url_lower.startswith("torrent:") or url_lower.endswith(".torrent")
+            is_video_or_stream = (
+                YtDlpPlugin.is_youtube_url(url)
+                or YtDlpPlugin.is_streaming_url(url)
+                or ExtensionIPCHandler.is_streaming_url(url)
+                or yt_plugin.can_handle(url)
             )
-            task.total_size = int(meta.get("size") or 0)
+
+            if is_magnet or is_torrent:
+                task = self._queue.create_task(
+                    url=url,
+                    filename="torrent_download",
+                    save_path=save_path,
+                    category="Torrents",
+                )
+                task.download_mode = "torrent"
+                task.total_size = 0
+            elif is_video_or_stream:
+                task = self._queue.create_task(
+                    url=url,
+                    filename="video_download",
+                    save_path=save_path,
+                    category="Video",
+                )
+                task.download_mode = "ytdlp"
+                task.total_size = 0
+            else:
+                try:
+                    meta = await self._engine.probe(url)
+                except Exception as e:
+                    errors.append(f"{url[:48]}… — {e}")
+                    continue
+                name = meta["filename"] or "download"
+                name = Path(name).name or "download"
+                task = self._queue.create_task(
+                    url=meta["url"],
+                    filename=name,
+                    save_path=save_path,
+                    category=category_for_filename(name),
+                )
+                task.total_size = int(meta.get("size") or 0)
 
             def _pc(t):
                 self._bridge.task_progress.emit(t.id)

@@ -296,7 +296,7 @@ class PluginContext:
     Built automatically from the global Settings singleton via from_settings().
     """
     proxy:                     Optional[str] = None
-    user_agent:                str           = "Spider-Manager/1.0"
+    user_agent:                str           = ""
     preferred_ext:             str           = "mp4"
     preferred_quality:         str           = "best"
     embed_subs:                bool          = False

@@ -355,16 +355,49 @@ def set_sound_notifications_enabled(enabled: bool) -> None:
     _settings().setValue("sound_notifications_enabled", bool(enabled))
 
 
+def get_cookies_file() -> str:
+    """Get path to Netscape cookies.txt file for yt-dlp/streaming downloads."""
+    return _settings().value("cookies_file", "", type=str) or ""
+
+
+def set_cookies_file(path: str) -> None:
+    """Set path to Netscape cookies.txt file for yt-dlp/streaming downloads."""
+    _settings().setValue("cookies_file", (path or "").strip())
+
+
+def get_preferred_video_quality() -> str:
+    """Get preferred video quality token (best, 2160p, 1080p, 720p, 480p, 360p, audio)."""
+    v = (_settings().value("preferred_video_quality", "best", type=str) or "best").strip()
+    return v or "best"
+
+
+def set_preferred_video_quality(quality: str) -> None:
+    """Set preferred video quality token."""
+    _settings().setValue("preferred_video_quality", (quality or "best").strip())
+
+
+def get_preferred_video_ext() -> str:
+    """Get preferred video container extension (mp4, mkv, webm)."""
+    v = (_settings().value("preferred_video_ext", "mp4", type=str) or "mp4").lower().strip()
+    return v if v in ("mp4", "mkv", "webm") else "mp4"
+
+
+def set_preferred_video_ext(ext: str) -> None:
+    """Set preferred video container extension."""
+    e = (ext or "mp4").lower().strip()
+    _settings().setValue("preferred_video_ext", e if e in ("mp4", "mkv", "webm") else "mp4")
+
+
 def get_settings() -> dict:
     """Get all settings as a dictionary for plugin compatibility."""
     s = _settings()
     return {
         "download_path": get_download_directory(),
-        "preferred_video_ext": "mp4",
-        "preferred_quality": "best",
+        "preferred_video_ext": get_preferred_video_ext(),
+        "preferred_quality": get_preferred_video_quality(),
         "embed_subtitles": False,
         "write_thumbnail": False,
-        "cookies_file": "",
+        "cookies_file": get_cookies_file(),
         "max_concurrent_fragments": 4,
         "stream_segment_timeout": 30.0,
         "prefer_native_hls": False,

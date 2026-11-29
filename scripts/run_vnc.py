@@ -1,0 +1,173 @@
+"""
+Run Spider Manager inside an Xvfb + Openbox + x11vnc + noVNC desktop session.
+"""
+
+from __future__ import annotations
+
+import os
+import signal
+import socket
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+DISPLAY_NUM = os.environ.get("VNC_DISPLAY", ":99")
+SCREEN_GEOMETRY = os.environ.get("VNC_GEOMETRY", "1280x800x24")
+VNC_PORT = int(os.environ.get("VNC_PORT", "5900"))
+WEB_PORT = int(os.environ.get("PORT", "3000"))
+NOVNC_DIR = Path("/usr/share/novnc")
+
+
+def _wait_for_port(host: str, port: int, timeout: float = 10.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.settimeout(0.2)
+            if sock.connect_ex((host, port)) == 0:
+                return True
+        time.sleep(0.1)
+    return False
+
+
+def _wait_for_x_socket(display: str, timeout: float = 10.0) -> bool:
+    disp_num = display.lstrip(":").split(".")[0]
+    sock_path = Path(f"/tmp/.X11-unix/X{disp_num}")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if sock_path.exists():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _cleanup_stale_x(display: str) -> None:
+    disp_num = display.lstrip(":").split(".")[0]
+    for path in (Path(f"/tmp/.X{disp_num}-lock"), Path(f"/tmp/.X11-unix/X{disp_num}")):
+        try:
+            if path.exists():
+                path.unlink()
+        except OSError:
+            pass
+
+
+def main() -> int:
+    procs: list[subprocess.Popen[bytes]] = []
+    stopping = False
+
+    def shutdown(*_args: object) -> None:
+        nonlocal stopping
+        if stopping:
+            return
+        stopping = True
+        for proc in reversed(procs):
+            if proc.poll() is None:
+                try:
+                    proc.terminate()
+                except OSError:
+                    pass
+        deadline = time.monotonic() + 3.0
+        for proc in reversed(procs):
+            if proc.poll() is None:
+                remaining = max(0.1, deadline - time.monotonic())
+                try:
+                    proc.wait(timeout=remaining)
+                except subprocess.TimeoutExpired:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+
+    try:
+        # 1. Start websockify/noVNC first so WEB_PORT binds immediately.
+        websockify_cmd = [
+            "websockify",
+            "--web",
+            str(NOVNC_DIR),
+            f"0.0.0.0:{WEB_PORT}",
+            f"127.0.0.1:{VNC_PORT}",
+        ]
+        ws_proc = subprocess.Popen(websockify_cmd, cwd=str(BASE_DIR))
+        procs.append(ws_proc)
+        _wait_for_port("127.0.0.1", WEB_PORT, timeout=5.0)
+
+        # 2. Start virtual X11 display.
+        _cleanup_stale_x(DISPLAY_NUM)
+        xvfb_cmd = [
+            "Xvfb",
+            DISPLAY_NUM,
+            "-screen",
+            "0",
+            SCREEN_GEOMETRY,
+            "-ac",
+            "+extension",
+            "GLX",
+            "+render",
+            "-noreset",
+        ]
+        xvfb_proc = subprocess.Popen(xvfb_cmd, cwd=str(BASE_DIR))
+        procs.append(xvfb_proc)
+        if not _wait_for_x_socket(DISPLAY_NUM, timeout=10.0):
+            print(f"ERROR: Xvfb failed to start on {DISPLAY_NUM}", file=sys.stderr)
+            shutdown()
+            return 1
+
+        x_env = os.environ.copy()
+        x_env["DISPLAY"] = DISPLAY_NUM
+        x_env["QT_QPA_PLATFORM"] = "xcb"
+        x_env["SPIDER_VNC_CHILD"] = "1"
+        x_env.pop("PORT", None)
+        x_env.pop("HOST", None)
+
+        # 3. Start Openbox window manager.
+        ob_proc = subprocess.Popen(["openbox"], env=x_env, cwd=str(BASE_DIR))
+        procs.append(ob_proc)
+        time.sleep(0.3)
+
+        # 4. Start x11vnc bound to localhost (proxied via websockify).
+        x11vnc_cmd = [
+            "x11vnc",
+            "-display",
+            DISPLAY_NUM,
+            "-rfbport",
+            str(VNC_PORT),
+            "-listen",
+            "127.0.0.1",
+            "-forever",
+            "-shared",
+            "-nopw",
+            "-noxdamage",
+            "-xrandr",
+            "resize",
+            "-quiet",
+        ]
+        vnc_proc = subprocess.Popen(x11vnc_cmd, env=x_env, cwd=str(BASE_DIR))
+        procs.append(vnc_proc)
+        _wait_for_port("127.0.0.1", VNC_PORT, timeout=10.0)
+
+        # 5. Launch Spider Manager GUI inside the Xvfb session.
+        while not stopping:
+            app_proc = subprocess.Popen(
+                [sys.executable, str(BASE_DIR / "main.py")],
+                env=x_env,
+                cwd=str(BASE_DIR),
+            )
+            procs.append(app_proc)
+            code = app_proc.wait()
+            procs.remove(app_proc)
+            if stopping:
+                break
+            print(f"Spider Manager exited with code {code}; restarting in 2s...", flush=True)
+            time.sleep(2.0)
+
+        return 0
+    finally:
+        shutdown()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

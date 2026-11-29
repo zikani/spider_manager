@@ -158,6 +158,8 @@ class DownloadTask:
     stream_segments:     list[StreamSegment]      = field(default_factory=list)
     stream_duration_sec: float                    = 0.0
     is_live:             bool                     = False
+    preferred_quality:   str                      = ""
+    selected_format_id:  str                      = ""
 
     state:               str                      = DownloadState.QUEUED
     speed:               float                    = 0.0
@@ -185,10 +187,10 @@ class DownloadTask:
     @property
     def progress(self) -> float:
         """0–100 % completion."""
-        if self.download_mode in ("stream_hls", "stream_dash"):
+        if self.state == DownloadState.COMPLETED:
+            return 100.0
+        if self.download_mode in ("stream_hls", "stream_dash") and self.stream_segments:
             total = len(self.stream_segments)
-            if total == 0:
-                return 0.0
             done = sum(1 for s in self.stream_segments if s.complete)
             return round(done / total * 100, 2)
         if self.total_size == 0:
@@ -374,18 +376,29 @@ async def ffmpeg_remux_url(
     manifest_url: str,
     output_path: str,
     headers: dict | None = None,
+    proxy: str | None = None,
 ) -> None:
     """
     Ask ffmpeg to pull and mux a remote HLS/DASH manifest directly.
     Used as a fallback when segment-level download fails.
     """
-    header_args: list[str] = []
+    header_lines: list[str] = []
     for key, value in (headers or {}).items():
-        if key.lower() not in ("host",):
-            header_args += ["-headers", f"{key}: {value}\r\n"]
+        if not isinstance(value, (str, int, float)):
+            continue
+        kl = key.lower()
+        if kl in ("host", "content-length", "range") or kl.startswith("response-"):
+            continue
+        header_lines.append(f"{key}: {value}")
+
+    extra_args: list[str] = []
+    if header_lines:
+        extra_args += ["-headers", "\r\n".join(header_lines) + "\r\n"]
+    if proxy:
+        extra_args += ["-http_proxy", proxy]
 
     await _ffmpeg_run(
-        header_args + [
+        extra_args + [
             "-y",
             "-i",       manifest_url,
             "-c",       "copy",
@@ -470,15 +483,50 @@ def _parse_hls_master(text: str, base_url: str) -> list[dict]:
     return variants[:MAX_HLS_VARIANTS]
 
 
+def _select_stream_variant(variants: list[dict], preferred_quality: str = "") -> dict:
+    """Select the best variant matching preferred_quality (e.g. '1080p', '720p', 'worst', 'best')."""
+    if not variants:
+        return {}
+    q = (preferred_quality or "best").lower().strip()
+    ordered = sorted(variants, key=lambda v: (v.get("height", 0), v.get("bandwidth", 0)), reverse=True)
+    if q == "worst":
+        return ordered[-1]
+    m = re.match(r"^(\d+)p", q)
+    if m:
+        target_h = int(m.group(1))
+        with_height = []
+        for v in ordered:
+            h = v.get("height", 0)
+            if not h and isinstance(v.get("resolution"), str):
+                wh = re.match(r"^\d+x(\d+)$", v["resolution"].strip())
+                if wh:
+                    h = int(wh.group(1))
+                else:
+                    rm = re.match(r"(\d+)", v["resolution"].strip())
+                    if rm:
+                        h = int(rm.group(1))
+            with_height.append((h, v))
+        under = [pair for pair in with_height if 0 < pair[0] <= target_h]
+        if under:
+            under.sort(key=lambda pair: (pair[0], pair[1].get("bandwidth", 0)), reverse=True)
+            return under[0][1]
+        nonzero = [pair for pair in with_height if pair[0] > 0]
+        if nonzero:
+            nonzero.sort(key=lambda pair: (abs(pair[0] - target_h), -pair[1].get("bandwidth", 0)))
+            return nonzero[0][1]
+    return ordered[0]
+
+
 def _parse_hls_media(text: str, base_url: str) -> list[dict]:
     """
     Parse an HLS media playlist (.m3u8).
-    Returns list of segment dicts: {url, duration, key_url, key_iv, byterange}
+    Returns list of segment dicts: {url, duration, key_url, key_iv, byterange_start, byterange_length}
     """
     segments:  list[dict]  = []
     current:   dict        = {}
     key_url    = ""
     key_iv     = ""
+    next_offset = 0
 
     for line in text.splitlines():
         line = line.strip()
@@ -486,21 +534,33 @@ def _parse_hls_media(text: str, base_url: str) -> list[dict]:
             continue
 
         if line.startswith("#EXTINF:"):
-            dur_str = line.split(":")[1].rstrip(",").split(",")[0]
-            current["duration"] = float(dur_str) if dur_str else 0.0
+            dur_str = line.split(":", 1)[1].rstrip(",").split(",")[0]
+            try:
+                current["duration"] = float(dur_str) if dur_str else 0.0
+            except ValueError:
+                current["duration"] = 0.0
 
         elif line.startswith("#EXT-X-KEY:"):
-            m = re.search(r'URI="([^"]+)"', line)
-            if m:
-                raw = m.group(1)
-                key_url = raw if raw.startswith("http") else urljoin(base_url, raw)
-            iv_m = re.search(r"IV=0x([0-9a-fA-F]+)", line)
-            key_iv = iv_m.group(1) if iv_m else ""
+            method_m = re.search(r"METHOD=([A-Za-z0-9-]+)", line)
+            method = method_m.group(1).upper() if method_m else ""
+            if method == "NONE":
+                key_url = ""
+                key_iv = ""
+            else:
+                m = re.search(r'URI="([^"]+)"', line)
+                if m:
+                    raw = m.group(1)
+                    key_url = raw if raw.startswith("http") else urljoin(base_url, raw)
+                iv_m = re.search(r"IV=0x([0-9a-fA-F]+)", line)
+                key_iv = iv_m.group(1) if iv_m else ""
 
         elif line.startswith("#EXT-X-BYTERANGE:"):
-            parts = line.split(":")[1].split("@")
-            current["byterange_length"] = int(parts[0])
-            current["byterange_start"]  = int(parts[1]) if len(parts) > 1 else 0
+            parts = line.split(":", 1)[1].split("@")
+            length = int(parts[0])
+            offset = int(parts[1]) if len(parts) > 1 else next_offset
+            current["byterange_length"] = length
+            current["byterange_start"]  = offset
+            next_offset = offset + length
 
         elif not line.startswith("#"):
             seg_url = line if line.startswith("http") else urljoin(base_url, line)
@@ -579,9 +639,12 @@ def _parse_dash_mpd(text: str, base_url: str) -> dict:
 
 
 async def _fetch_aes_key(
-    session: aiohttp.ClientSession, key_url: str, proxy: str | None
+    session: aiohttp.ClientSession,
+    key_url: str,
+    proxy: str | None,
+    headers: dict | None = None,
 ) -> bytes:
-    async with session.get(key_url, proxy=proxy) as resp:
+    async with session.get(key_url, headers=headers or {}, proxy=proxy) as resp:
         resp.raise_for_status()
         return await resp.read()
 
@@ -593,18 +656,36 @@ async def _decrypt_segment(
     session: aiohttp.ClientSession,
     proxy: str | None,
     seg_index: int,
+    headers: dict | None = None,
 ) -> bytes:
-    """AES-128-CBC decrypt an HLS segment."""
-    try:
-        from Crypto.Cipher import AES
-    except ImportError:
-        log.warning("[HLS] pycryptodome not installed — skipping AES decryption")
-        return data
+    """AES-128-CBC decrypt an HLS segment using cryptography or pycryptodome(x)."""
+    key = await _fetch_aes_key(session, key_url, proxy, headers=headers)
+    iv = bytes.fromhex(key_iv.zfill(32)) if key_iv else seg_index.to_bytes(16, "big")
 
-    key = await _fetch_aes_key(session, key_url, proxy)
-    iv  = bytes.fromhex(key_iv.zfill(32)) if key_iv else seg_index.to_bytes(16, "big")
-    cipher = AES.new(key, AES.MODE_CBC, iv)
-    return cipher.decrypt(data)
+    try:
+        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        from cryptography.hazmat.primitives import padding as sym_padding
+
+        decryptor = Cipher(algorithms.AES(key), modes.CBC(iv)).decryptor()
+        padded = decryptor.update(data) + decryptor.finalize()
+        try:
+            unpadder = sym_padding.PKCS7(128).unpadder()
+            return unpadder.update(padded) + unpadder.finalize()
+        except ValueError:
+            return padded
+    except ImportError:
+        pass
+
+    for mod_name in ("Cryptodome.Cipher.AES", "Crypto.Cipher.AES"):
+        try:
+            mod = __import__(mod_name, fromlist=["AES"])
+            cipher = mod.new(key, mod.MODE_CBC, iv)
+            return cipher.decrypt(data)
+        except ImportError:
+            continue
+
+    log.warning("[HLS] No AES library installed — skipping AES decryption")
+    return data
 
 
 
@@ -680,10 +761,11 @@ class DownloadEngine:
                 connect   = CONNECTION_TIMEOUT,
                 sock_read = READ_TIMEOUT,
             )
+            from utils.network_utils import default_user_agent
             self._session = aiohttp.ClientSession(
                 connector = connector,
                 timeout   = timeout,
-                headers   = {"User-Agent": "Spider-Manager/3.0"},
+                headers   = {"User-Agent": default_user_agent()},
             )
         return self._session
 
@@ -1087,14 +1169,35 @@ class DownloadEngine:
 
             media_url = manifest
             if "#EXT-X-STREAM-INF" in manifest_text:
+                if "#EXT-X-MEDIA:TYPE=AUDIO" in manifest_text and "URI=" in manifest_text:
+                    log.info("[HLS] Detected separate audio tracks in master playlist — delegating to yt-dlp")
+                    speed_task.cancel()
+                    try:
+                        await speed_task
+                    except asyncio.CancelledError:
+                        pass
+                    await self._run_ytdlp(task)
+                    return
+
                 variants = _parse_hls_master(manifest_text, manifest)
                 if not variants:
                     raise RuntimeError("HLS master playlist has no variants")
-                media_url = variants[0]["url"]
+                chosen = _select_stream_variant(variants, task.preferred_quality)
+                media_url = chosen["url"]
                 log.info("[HLS] Selected variant: %s (bandwidth=%s)",
-                         variants[0].get("resolution", "?"),
-                         variants[0].get("bandwidth", "?"))
+                         chosen.get("resolution", "?"),
+                         chosen.get("bandwidth", "?"))
                 manifest_text = await self._fetch_text(session, media_url, task.headers, proxy)
+
+            if "#EXT-X-MAP:" in manifest_text or "METHOD=SAMPLE-AES" in manifest_text.upper():
+                log.info("[HLS] Detected fMP4/SAMPLE-AES playlist — delegating to yt-dlp/ffmpeg")
+                speed_task.cancel()
+                try:
+                    await speed_task
+                except asyncio.CancelledError:
+                    pass
+                await self._run_ytdlp(task)
+                return
 
             raw_segs = _parse_hls_media(manifest_text, media_url)
             if not raw_segs:
@@ -1145,13 +1248,17 @@ class DownloadEngine:
                 await ffmpeg_concat_segments(seg_paths, out_path, task.filename)
             except Exception as ffmpeg_err:
                 log.warning("[HLS] ffmpeg concat failed (%s) — trying direct ffmpeg remux", ffmpeg_err)
-                await ffmpeg_remux_url(manifest, out_path, task.headers)
+                await ffmpeg_remux_url(media_url, out_path, task.headers, proxy=proxy)
 
             for s in task.stream_segments:
                 _safe_remove(s.temp_path)
 
             if task.expected_checksum and os.path.exists(out_path):
                 _verify_checksum(out_path, task.expected_checksum)
+
+            if os.path.exists(out_path):
+                task.total_size = max(task.total_size, os.path.getsize(out_path))
+                task.downloaded = task.total_size
 
             task.state        = DownloadState.COMPLETED
             task.completed_at = time.time()
@@ -1160,9 +1267,11 @@ class DownloadEngine:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            task.state = DownloadState.ERROR
-            task.error = str(e)
-            log.error("[HLS] %s failed: %s", task.filename, e)
+            log.warning("[HLS] Native HLS pipeline failed (%s) — falling back to yt-dlp", e)
+            for s in task.stream_segments:
+                _safe_remove(s.temp_path)
+            task.stream_segments.clear()
+            await self._run_ytdlp(task)
         finally:
             speed_task.cancel()
             try:
@@ -1200,7 +1309,13 @@ class DownloadEngine:
 
                 if seg.key_url:
                     data = await _decrypt_segment(
-                        data, seg.key_url, seg.key_iv, session, proxy, seg.index
+                        data,
+                        seg.key_url,
+                        seg.key_iv,
+                        session,
+                        proxy,
+                        seg.index,
+                        headers=task.headers,
                     )
 
                 os.makedirs(os.path.dirname(seg.temp_path) or ".", exist_ok=True)
@@ -1243,13 +1358,33 @@ class DownloadEngine:
 
         try:
             mpd_text = await self._fetch_text(session, manifest, task.headers, proxy)
+            if "<SegmentTemplate" in mpd_text or "<SegmentList" in mpd_text:
+                log.info("[DASH] Detected segmented MPD manifest — delegating to yt-dlp")
+                speed_task.cancel()
+                try:
+                    await speed_task
+                except asyncio.CancelledError:
+                    pass
+                await self._run_ytdlp(task)
+                return
+
             parsed   = _parse_dash_mpd(mpd_text, manifest)
 
             if not parsed["video"]:
                 raise RuntimeError("DASH MPD has no video representations")
 
-            best_video = parsed["video"][0]
+            best_video = _select_stream_variant(parsed["video"], task.preferred_quality)
             best_audio = parsed["audio"][0] if parsed["audio"] else None
+
+            if best_video["url"] == manifest:
+                log.info("[DASH] MPD lacks direct BaseURL — delegating to yt-dlp")
+                speed_task.cancel()
+                try:
+                    await speed_task
+                except asyncio.CancelledError:
+                    pass
+                await self._run_ytdlp(task)
+                return
 
             log.info(
                 "[DASH] Selected video: %dp %d kbps  audio: %s",
@@ -1291,6 +1426,10 @@ class DownloadEngine:
             if task.expected_checksum and os.path.exists(out_path):
                 _verify_checksum(out_path, task.expected_checksum)
 
+            if os.path.exists(out_path):
+                task.total_size = max(task.total_size, os.path.getsize(out_path))
+                task.downloaded = task.total_size
+
             task.state        = DownloadState.COMPLETED
             task.completed_at = time.time()
             log.info("[DASH] Complete: %s", task.filename)
@@ -1298,9 +1437,8 @@ class DownloadEngine:
         except asyncio.CancelledError:
             raise
         except Exception as e:
-            task.state = DownloadState.ERROR
-            task.error = str(e)
-            log.error("[DASH] %s failed: %s", task.filename, e)
+            log.warning("[DASH] Native DASH pipeline failed (%s) — falling back to yt-dlp", e)
+            await self._run_ytdlp(task)
         finally:
             speed_task.cancel()
             try:
@@ -1339,125 +1477,296 @@ class DownloadEngine:
                 await asyncio.sleep(RETRY_DELAY * (2 ** attempt))
 
 
-    async def _run_ytdlp(self, task: DownloadTask):
-        """
-        Run yt-dlp as a subprocess with --newline --print-json progress parsing.
-        Progress lines look like:
-          {"status":"downloading","downloaded_bytes":…,"total_bytes":…,"speed":…,"eta":…}
-        """
-        try:
-            ytdlp_bin = shutil.which("yt-dlp") or shutil.which("yt_dlp") or "yt-dlp"
-            output_tmpl = os.path.join(task.save_path, "%(title)s.%(ext)s")
+    def _build_ytdlp_cmd(self, target_url: str, task: DownloadTask) -> list[str]:
+        """Build the yt-dlp CLI command for a task and target URL."""
+        from config import settings as app_settings
 
-            cmd = [
-                ytdlp_bin,
-                "--no-warnings",
-                "--newline",
-                "--progress-template", "%(progress)j",
-                "--output", output_tmpl,
-                "--no-playlist",
-                task.url,
-            ]
+        ytdlp_bin = shutil.which("yt-dlp") or shutil.which("yt_dlp")
+        cmd_prefix = [ytdlp_bin] if ytdlp_bin else [sys.executable, "-m", "yt_dlp"]
 
-            if task.headers.get("Cookie"):
-                import tempfile
-                cookie_file = tempfile.NamedTemporaryFile(mode='w', suffix='.txt', delete=False)
-                try:
-                    cookie_file.write(task.headers['Cookie'])
-                    cookie_file.close()
-                    cmd += ["--cookies", cookie_file.name]
-                    task._cookie_file = cookie_file.name
-                except (IOError, OSError):
-                    cookie_file.close()
-                    try:
-                        os.unlink(cookie_file.name)
-                    except OSError:
-                        pass
+        generic_names = {"", "video_download", "download", "stream", "blob_stream.mp4", "media.mp4"}
+        raw_stem = Path(task.filename).stem if task.filename else ""
+        if raw_stem and task.filename.lower() not in generic_names and raw_stem.lower() not in generic_names:
+            output_tmpl = os.path.join(task.save_path, f"{sanitize_filename(raw_stem)}.%(ext)s")
+        else:
+            output_tmpl = os.path.join(task.save_path, "%(title).200B.%(ext)s")
 
-            if task.referrer:
-                cmd += ["--referer", task.referrer]
+        ffmpeg_bin = _find_ffmpeg()
+        has_ffmpeg = bool(shutil.which("ffmpeg") or (ffmpeg_bin != "ffmpeg" and os.path.isfile(ffmpeg_bin)))
 
-            proxy = current_proxy()
-            if proxy:
-                cmd += ["--proxy", proxy]
+        pref_quality = (task.preferred_quality or app_settings.get_preferred_video_quality()).lower().strip()
+        pref_ext = app_settings.get_preferred_video_ext().lower().strip()
+        selected_fid = (task.selected_format_id or "").strip()
 
-            # Add impersonation to bypass Cloudflare anti-bot challenges
+        cmd = cmd_prefix + [
+            "--no-warnings",
+            "--no-simulate",
+            "--newline",
+            "--continue",
+            "--no-playlist",
+            "--retries", "5",
+            "--fragment-retries", "10",
+            "--progress-template", "download:%(progress)j",
+            "--print", "after_move:SPIDER_FILEPATH:%(filepath)s",
+            "--output", output_tmpl,
+        ]
+
+        if has_ffmpeg:
+            cmd += ["--ffmpeg-location", ffmpeg_bin]
+
+        # Enable JS runtime for YouTube signature/n-challenge solving
+        if shutil.which("node"):
+            cmd += ["--js-runtimes", "node"]
+        elif shutil.which("deno"):
+            cmd += ["--js-runtimes", "deno"]
+
+        # Format selection & container merge
+        if selected_fid and selected_fid not in ("auto", "best"):
+            if "+" in selected_fid or not has_ffmpeg:
+                cmd += ["-f", f"{selected_fid}/best"]
+            else:
+                cmd += ["-f", f"{selected_fid}+bestaudio/{selected_fid}/best", "--merge-output-format", pref_ext]
+        elif pref_quality == "audio":
+            audio_ext = pref_ext if pref_ext in ("mp3", "aac", "opus", "flac", "m4a", "vorbis") else "mp3"
+            cmd += ["-f", f"bestaudio[ext={audio_ext}]/bestaudio/best"]
+            if has_ffmpeg:
+                cmd += ["-x", "--audio-format", audio_ext]
+        else:
+            height_filter = ""
+            if pref_quality.endswith("p") and pref_quality[:-1].isdigit():
+                height_filter = f"[height<={pref_quality[:-1]}]"
+            if has_ffmpeg:
+                fmt = (
+                    f"bestvideo{height_filter}[ext={pref_ext}]+bestaudio[ext=m4a]"
+                    f"/bestvideo{height_filter}+bestaudio"
+                    f"/best{height_filter}/best"
+                )
+                cmd += ["-f", fmt, "--merge-output-format", pref_ext]
+            else:
+                fmt = f"best{height_filter}[ext={pref_ext}]/best{height_filter}/best"
+                cmd += ["-f", fmt]
+
+        # Netscape cookies.txt from settings (if configured)
+        cookies_file = app_settings.get_cookies_file()
+        if cookies_file and os.path.isfile(cookies_file):
+            cmd += ["--cookies", cookies_file]
+
+        # Pass HTTP headers (including Cookie header string) safely via --add-header
+        has_origin = False
+        for hk, hv in (task.headers or {}).items():
+            if not isinstance(hv, (str, int, float)):
+                continue
+            hl = hk.lower()
+            if hl in ("host", "content-length", "range") or hl.startswith("response-"):
+                continue
+            if hl == "origin":
+                has_origin = True
+            if hl == "referer":
+                if not task.referrer:
+                    cmd += ["--referer", str(hv)]
+                continue
+            cmd += ["--add-header", f"{hk}:{hv}"]
+
+        if task.referrer:
+            cmd += ["--referer", task.referrer]
+            if not has_origin:
+                parsed_ref = urlparse(task.referrer)
+                if parsed_ref.scheme and parsed_ref.netloc:
+                    cmd += ["--add-header", f"Origin:{parsed_ref.scheme}://{parsed_ref.netloc}"]
+
+        proxy = current_proxy()
+        if proxy:
+            cmd += ["--proxy", proxy]
+
+        # Use curl_cffi impersonation only for non-YouTube URLs where generic Cloudflare bypass helps
+        url_lower = target_url.lower()
+        is_youtube = "youtube.com" in url_lower or "youtu.be" in url_lower
+        if not is_youtube:
             cmd += ["--extractor-args", "generic:impersonate"]
 
-            log.info("[yt-dlp] Starting: %s", task.url)
+        # Speed limit support (bytes/s -> yt-dlp -r)
+        limit_bps = getattr(self.speed_limiter, "limit_bps", 0) or 0
+        if limit_bps > 0:
+            cmd += ["--limit-rate", str(int(limit_bps))]
+
+        cmd.append(target_url)
+        return cmd
+
+    async def _exec_ytdlp_url(self, target_url: str, task: DownloadTask) -> tuple[int, str, str]:
+        """Execute yt-dlp subprocess for target_url and return (returncode, final_filepath, stderr_tail)."""
+        import json as _json
+
+        cmd = self._build_ytdlp_cmd(target_url, task)
+        log.info("[yt-dlp] Starting: %s", target_url)
+
+        if sys.platform == "win32":
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = subprocess.SW_HIDE
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                startupinfo=startupinfo,
+            )
+        else:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+
+        final_filepath: str = ""
+        stderr_chunks: list[str] = []
+        max_dl_seen = 0
+
+        async def _read_progress():
+            nonlocal final_filepath, max_dl_seen
+            assert proc.stdout is not None
+            async for line in proc.stdout:
+                raw = line.decode(errors="replace").strip()
+                if not raw:
+                    continue
+                if raw.startswith("SPIDER_FILEPATH:"):
+                    fp = raw.split("SPIDER_FILEPATH:", 1)[1].strip()
+                    if fp:
+                        final_filepath = fp
+                        task.filename = os.path.basename(fp)
+                        task._fire_state()
+                    continue
+                try:
+                    obj = _json.loads(raw)
+                except (_json.JSONDecodeError, ValueError):
+                    log.debug("[yt-dlp] %s", raw)
+                    continue
+
+                status = obj.get("status")
+                dl_bytes = int(obj.get("downloaded_bytes") or 0)
+                total_bytes = int(obj.get("total_bytes") or obj.get("total_bytes_estimate") or 0)
+                frag_idx = int(obj.get("fragment_index") or 0)
+                frag_cnt = int(obj.get("fragment_count") or 0)
+
+                if total_bytes <= 0 and frag_cnt > 0 and frag_idx > 0 and dl_bytes > 0:
+                    total_bytes = max(dl_bytes, int(dl_bytes * frag_cnt / frag_idx))
+
+                if dl_bytes > 0:
+                    max_dl_seen = max(max_dl_seen, dl_bytes)
+                    task.downloaded = max_dl_seen
+                if total_bytes > 0:
+                    task.total_size = max(task.total_size, total_bytes)
+                if status == "finished" and task.total_size > 0:
+                    task.downloaded = max(task.downloaded, task.total_size)
+
+                task.speed = float(obj.get("speed") or 0.0)
+                task.eta = int(obj.get("eta") or 0)
+                task.peak_speed = max(task.peak_speed, task.speed)
+                task._fire_progress()
+
+        async def _read_stderr():
+            assert proc.stderr is not None
+            async for line in proc.stderr:
+                txt = line.decode(errors="replace").rstrip()
+                if txt:
+                    stderr_chunks.append(txt)
+                    if len(stderr_chunks) > 100:
+                        stderr_chunks.pop(0)
+
+        try:
+            await asyncio.gather(_read_progress(), _read_stderr())
+            await proc.wait()
+        except asyncio.CancelledError:
+            if proc.returncode is None:
+                try:
+                    proc.kill()
+                except (ProcessLookupError, OSError):
+                    pass
+            raise
+
+        return proc.returncode or 0, final_filepath, "\n".join(stderr_chunks)[-1200:]
+
+    async def _run_ytdlp(self, task: DownloadTask):
+        """
+        Run yt-dlp as a subprocess with real-time JSON progress parsing,
+        ffmpeg merging, JS runtime support, custom headers/cookies,
+        stream_manifest_url fallback, and ffmpeg direct remux fallback.
+        """
+        try:
+            os.makedirs(task.save_path, exist_ok=True)
             task.state      = DownloadState.DOWNLOADING
             task.started_at = task.started_at or time.time()
 
-            if sys.platform == "win32":
-                startupinfo = subprocess.STARTUPINFO()
-                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-                startupinfo.wShowWindow = subprocess.SW_HIDE
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                    startupinfo=startupinfo,
-                )
-            else:
-                proc = await asyncio.create_subprocess_exec(
-                    *cmd,
-                    stdout=asyncio.subprocess.PIPE,
-                    stderr=asyncio.subprocess.PIPE,
-                )
+            candidates = [task.url]
+            if (
+                task.stream_manifest_url
+                and task.stream_manifest_url != task.url
+                and task.stream_manifest_url.startswith(("http://", "https://"))
+            ):
+                candidates.append(task.stream_manifest_url)
 
-            import json as _json
+            rc = 1
+            final_filepath = ""
+            err_text = ""
 
-            async def _read_progress():
-                async for line in proc.stdout:
-                    raw = line.decode(errors="replace").strip()
-                    if not raw:
-                        continue
+            for idx, target_url in enumerate(candidates):
+                if idx > 0:
+                    log.info("[yt-dlp] Primary URL failed, retrying with manifest fallback: %s", target_url)
+                rc, final_filepath, err_text = await self._exec_ytdlp_url(target_url, task)
+                if rc == 0:
+                    break
+
+            # Last-resort ffmpeg remux for raw HLS/DASH manifest URLs if yt-dlp exited non-zero
+            if rc != 0:
+                stream_fallback = next(
+                    (
+                        u for u in candidates
+                        if any(ind in u.lower() for ind in (".m3u8", ".mpd", "/hls/", "/dash/"))
+                    ),
+                    "",
+                )
+                if stream_fallback:
                     try:
-                        obj = _json.loads(raw)
-                        if "downloaded_bytes" in obj:
-                            task.downloaded = int(obj.get("downloaded_bytes") or 0)
-                            task.total_size = int(obj.get("total_bytes") or task.total_size)
-                            task.speed      = float(obj.get("speed") or 0.0)
-                            task.eta        = int(obj.get("eta") or 0)
-                            task.peak_speed = max(task.peak_speed, task.speed)
-                            task._fire_progress()
-                    except (_json.JSONDecodeError, ValueError):
-                        log.debug("[yt-dlp] %s", raw)
+                        log.info("[yt-dlp] Attempting direct ffmpeg remux fallback for %s", stream_fallback)
+                        task.state = DownloadState.MERGING
+                        task._fire_state()
+                        out_name = task.filename if "." in (task.filename or "") else f"{task.filename or 'stream'}.mp4"
+                        if not out_name.lower().endswith((".mp4", ".mkv", ".ts")):
+                            out_name = f"{Path(out_name).stem}.mp4"
+                        task.filename = sanitize_filename(out_name)
+                        out_path = task.full_path
+                        await ffmpeg_remux_url(stream_fallback, out_path, task.headers, proxy=current_proxy())
+                        if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+                            rc = 0
+                            final_filepath = out_path
+                    except Exception as remux_exc:
+                        log.warning("[yt-dlp] Direct ffmpeg remux fallback failed: %s", remux_exc)
 
-            progress_task = asyncio.create_task(_read_progress())
-
-            try:
-                await proc.wait()
-            finally:
-                progress_task.cancel()
-                try:
-                    await progress_task
-                except asyncio.CancelledError:
-                    pass
-
-            if proc.returncode == 0:
+            if rc == 0:
+                if final_filepath and os.path.exists(final_filepath):
+                    task.filename = os.path.basename(final_filepath)
+                    actual_size = os.path.getsize(final_filepath)
+                    if actual_size > 0:
+                        task.total_size = actual_size
+                        task.downloaded = actual_size
+                elif task.total_size > 0:
+                    task.downloaded = task.total_size
+                task.speed        = 0.0
+                task.eta          = 0
                 task.state        = DownloadState.COMPLETED
                 task.completed_at = time.time()
-                log.info("[yt-dlp] Complete: %s", task.url)
+                log.info("[yt-dlp] Complete: %s -> %s", task.url, task.filename)
             else:
-                stderr_data = await proc.stderr.read()
-                err_text    = stderr_data.decode(errors="replace")[-1000:]
+                if "sign in to confirm" in err_text.lower() or "not a bot" in err_text.lower():
+                    err_text = (
+                        f"{err_text}\n\n"
+                        "Tip: YouTube flagged this IP for bot verification. "
+                        "Configure a Netscape cookies.txt file (or a residential proxy) "
+                        "in Preferences -> Downloads / Proxy."
+                    )
                 task.state  = DownloadState.ERROR
-                task.error  = f"yt-dlp exit {proc.returncode}: {err_text}"
+                task.error  = f"yt-dlp exit {rc}: {err_text}"
                 log.error("[yt-dlp] %s", task.error)
 
-            # Cleanup temporary cookie file
-            if hasattr(task, '_cookie_file'):
-                try:
-                    os.unlink(task._cookie_file)
-                except OSError:
-                    pass
-
         except asyncio.CancelledError:
-            try:
-                proc.kill()
-            except (ProcessLookupError, OSError):
-                pass
             raise
         except Exception as e:
             task.state = DownloadState.ERROR

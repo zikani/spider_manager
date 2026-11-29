@@ -204,7 +204,45 @@ class PreferencesDialog(QDialog):
         self.speed_limit_spin.setSuffix(" KB/s")
         self.speed_limit_spin.setValue(app_settings.get_speed_limit_kb())
         form.addRow(self.speed_limit_enabled, self.speed_limit_spin)
-        
+
+        self.video_quality_combo = QComboBox()
+        for q_val, q_label in [
+            ("best", "Best Available"),
+            ("2160p", "2160p (4K)"),
+            ("1080p", "1080p (Full HD)"),
+            ("720p", "720p (HD)"),
+            ("480p", "480p"),
+            ("360p", "360p"),
+            ("audio", "Audio Only"),
+        ]:
+            self.video_quality_combo.addItem(q_label, q_val)
+        cur_q = app_settings.get_preferred_video_quality()
+        for i in range(self.video_quality_combo.count()):
+            if self.video_quality_combo.itemData(i) == cur_q:
+                self.video_quality_combo.setCurrentIndex(i)
+                break
+        form.addRow("Preferred video quality:", self.video_quality_combo)
+
+        self.video_ext_combo = QComboBox()
+        for ext_val in ("mp4", "mkv", "webm"):
+            self.video_ext_combo.addItem(ext_val.upper(), ext_val)
+        cur_ext = app_settings.get_preferred_video_ext()
+        for i in range(self.video_ext_combo.count()):
+            if self.video_ext_combo.itemData(i) == cur_ext:
+                self.video_ext_combo.setCurrentIndex(i)
+                break
+        form.addRow("Preferred video format:", self.video_ext_combo)
+
+        cookies_row = QHBoxLayout()
+        self.cookies_file_edit = QLineEdit(app_settings.get_cookies_file())
+        self.cookies_file_edit.setPlaceholderText("Optional Netscape cookies.txt (for YouTube / age-gated sites)")
+        cookies_browse_btn = QPushButton("Browse...")
+        cookies_browse_btn.setIcon(icons.get_icon(Icons.FOLDER_OPEN))
+        cookies_browse_btn.clicked.connect(self._browse_cookies_file)
+        cookies_row.addWidget(self.cookies_file_edit)
+        cookies_row.addWidget(cookies_browse_btn)
+        form.addRow("yt-dlp Cookies file:", cookies_row)
+
         self._tabs.addTab(w, "Downloads")
 
     def _build_connection_tab(self):
@@ -425,6 +463,16 @@ class PreferencesDialog(QDialog):
         if d:
             self.path_label.setText(d)
 
+    def _browse_cookies_file(self):
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select Netscape cookies.txt file",
+            self.cookies_file_edit.text() or app_settings.get_download_directory(),
+            "Cookies Files (*.txt);;All Files (*)",
+        )
+        if path:
+            self.cookies_file_edit.setText(path)
+
     def _save(self):
         app_settings.set_launch_on_startup(self.launch_startup.isChecked())
         app_settings.set_clipboard_monitor(self.auto_clipboard.isChecked())
@@ -440,6 +488,12 @@ class PreferencesDialog(QDialog):
         
         speed_kb = self.speed_limit_spin.value()
         app_settings.set_speed_limit_kb(speed_kb)
+
+        q_data = self.video_quality_combo.currentData()
+        app_settings.set_preferred_video_quality(q_data if isinstance(q_data, str) else "best")
+        ext_data = self.video_ext_combo.currentData()
+        app_settings.set_preferred_video_ext(ext_data if isinstance(ext_data, str) else "mp4")
+        app_settings.set_cookies_file(self.cookies_file_edit.text().strip())
         
         app_settings.set_segment_count(self.segments_spin.value())
         app_settings.set_max_concurrent(self.concurrent_spin.value())

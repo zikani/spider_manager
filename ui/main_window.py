@@ -794,14 +794,53 @@ class SpiderMainWindow(QMainWindow):
             
             plugin = YtDlpPlugin()
             can_handle = plugin.can_handle(url)
-            is_youtube = "youtube.com" in url_lower or "youtu.be" in url_lower
-            
+            is_youtube = YtDlpPlugin.is_youtube_url(url)
+
             if is_youtube or is_streaming or can_handle:
-                dlg = DownloadFileInfoDialog(self, url, "video_download", 0)
+                probed_name = "video_download"
+                probed_size = 0
+                probed_formats = []
+                probed_stream_type = "youtube" if is_youtube else ""
+                probed_manifest_url = ""
+                probed_duration = 0.0
+                try:
+                    from plugins.plugin_base import PluginContext
+                    ctx = PluginContext.from_settings()
+                    res = await asyncio.wait_for(plugin.process(url, ctx), timeout=12.0)
+                    if res.filename:
+                        probed_name = res.filename
+                    if res.size and res.size > 0:
+                        probed_size = int(res.size)
+                    probed_formats = list(res.all_formats or [])
+                    probed_stream_type = res.stream_type or probed_stream_type or "ytdlp"
+                    probed_manifest_url = res.stream_manifest_url or ""
+                    probed_duration = float(res.duration_sec or 0.0)
+                except Exception:
+                    pass
+                dlg = DownloadFileInfoDialog(
+                    self,
+                    url,
+                    probed_name,
+                    probed_size,
+                    category="Video",
+                    stream_type=probed_stream_type,
+                    formats=probed_formats,
+                    duration_sec=probed_duration,
+                )
                 if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
-                    from config.settings import get_download_directory
-                    await self._handle_streaming_download_with_queue(url, info["filename"], info["save_path"], "", {})
+                    await self._handle_streaming_download_with_queue(
+                        url,
+                        info["filename"],
+                        info["save_path"],
+                        "",
+                        {},
+                        total_size=probed_size,
+                        preferred_quality=info.get("selected_quality", ""),
+                        selected_format_id=info.get("selected_format_id", ""),
+                        stream_manifest_url=probed_manifest_url,
+                        stream_type=probed_stream_type,
+                    )
                 return
             
             meta = await self._engine.probe(url)
@@ -854,17 +893,27 @@ class SpiderMainWindow(QMainWindow):
         url = download_info.get("url")
         filename = download_info.get("filename")
         referrer = download_info.get("referrer", "")
-        cookie_string = download_info.get("cookie_string")
         save_path = download_info.get("save_path")
         headers = download_info.get("headers", {})
         is_streaming = download_info.get("is_streaming", False)
         hls_info = download_info.get("hls_info")
         video_info = download_info.get("video_info")
+        extra_meta = {
+            "selected_quality": download_info.get("selected_quality", ""),
+            "selected_format_id": download_info.get("selected_format_id", ""),
+            "stream_manifest_url": download_info.get("stream_manifest_url", ""),
+            "stream_type": download_info.get("stream_type", ""),
+            "download_mode": download_info.get("download_mode", ""),
+        }
 
         # Use ensure_future to schedule the async task
-        asyncio.ensure_future(self._handle_intercepted_download(url, filename, save_path, referrer, headers, is_streaming, hls_info, video_info))
+        asyncio.ensure_future(
+            self._handle_intercepted_download(
+                url, filename, save_path, referrer, headers, is_streaming, hls_info, video_info, extra_meta
+            )
+        )
 
-    async def _handle_intercepted_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, is_streaming: bool = False, hls_info: dict = None, video_info: dict = None):
+    async def _handle_intercepted_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, is_streaming: bool = False, hls_info: dict = None, video_info: dict = None, extra_meta: dict = None):
         """Handle intercepted download by showing dialog and adding to queue."""
         try:
             from plugins.yt_dlp_plugin import YtDlpPlugin
@@ -897,12 +946,66 @@ class SpiderMainWindow(QMainWindow):
             log.info(f"Plugin can_handle: yt={yt_can_handle}, ftp={ftp_can_handle}, torrent={torrent_can_handle}")
             
             # Handle streaming/video downloads
+            extra_meta = extra_meta or {}
             if is_youtube or is_streaming or hls_info or video_info or yt_can_handle:
                 log.info("Routing to streaming/video download handler")
-                dlg = DownloadFileInfoDialog(self, url, filename or "video_download", 0)
+                probed_name = filename or "video_download"
+                probed_size = 0
+                probed_formats = []
+                if isinstance(hls_info, dict) and hls_info.get("variants"):
+                    probed_formats = list(hls_info["variants"])
+                elif isinstance(video_info, dict):
+                    probed_formats = list(video_info.get("variants") or video_info.get("qualities") or [])
+                probed_stream_type = extra_meta.get("stream_type") or ("youtube" if is_youtube else ("hls" if hls_info else ""))
+                probed_manifest_url = extra_meta.get("stream_manifest_url") or ""
+                probed_duration = 0.0
+                if not filename or filename == "video_download" or not probed_formats:
+                    try:
+                        from plugins.plugin_base import PluginContext
+                        ctx = PluginContext.from_settings()
+                        ctx.extra = {"headers": headers or {}, "referrer": referrer or ""}
+                        res = await asyncio.wait_for(yt_plugin.process(url, ctx), timeout=10.0)
+                        if res.filename and (not filename or filename == "video_download"):
+                            probed_name = res.filename
+                        if res.size and res.size > 0:
+                            probed_size = int(res.size)
+                        if res.all_formats and not probed_formats:
+                            probed_formats = list(res.all_formats)
+                        if res.stream_type and not probed_stream_type:
+                            probed_stream_type = res.stream_type
+                        if res.stream_manifest_url and not probed_manifest_url:
+                            probed_manifest_url = res.stream_manifest_url
+                        probed_duration = float(res.duration_sec or 0.0)
+                    except Exception:
+                        pass
+                dlg = DownloadFileInfoDialog(
+                    self,
+                    url,
+                    probed_name,
+                    probed_size,
+                    category="Video",
+                    stream_type=probed_stream_type,
+                    formats=probed_formats,
+                    duration_sec=probed_duration,
+                    selected_quality=extra_meta.get("selected_quality", ""),
+                )
                 if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
-                    await self._handle_streaming_download_with_queue(url, info["filename"], info["save_path"], referrer, headers, hls_info, video_info)
+                    await self._handle_streaming_download_with_queue(
+                        url,
+                        info["filename"],
+                        info["save_path"],
+                        referrer,
+                        headers,
+                        hls_info,
+                        video_info,
+                        total_size=probed_size,
+                        preferred_quality=info.get("selected_quality") or extra_meta.get("selected_quality", ""),
+                        selected_format_id=info.get("selected_format_id") or extra_meta.get("selected_format_id", ""),
+                        stream_manifest_url=probed_manifest_url,
+                        stream_type=probed_stream_type,
+                        download_mode=extra_meta.get("download_mode", ""),
+                    )
                 return
             
             # Handle FTP downloads
@@ -1031,38 +1134,72 @@ class SpiderMainWindow(QMainWindow):
             from PyQt6.QtWidgets import QMessageBox
             QMessageBox.warning(self, "Error", f"Failed to handle direct download: {str(e)}")
 
-    async def _handle_streaming_download_with_queue(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, hls_info: dict = None, video_info: dict = None):
-        """Handle streaming download using yt-dlp through the download queue."""
+    async def _handle_streaming_download_with_queue(
+        self,
+        url: str,
+        filename: str,
+        save_path: str,
+        referrer: str,
+        headers: dict,
+        hls_info: dict = None,
+        video_info: dict = None,
+        total_size: int = 0,
+        preferred_quality: str = "",
+        selected_format_id: str = "",
+        stream_manifest_url: str = "",
+        stream_type: str = "",
+        download_mode: str = "",
+    ):
+        """Handle streaming download through the download queue."""
         try:
+            from config.settings import get_download_directory
+            target_dir = save_path or get_download_directory()
+            Path(target_dir).mkdir(parents=True, exist_ok=True)
+
             task = self._queue.create_task(
                 url=url,
-                filename=filename,
-                save_path=save_path,
+                filename=filename or "video_download",
+                save_path=target_dir,
                 category="Video",
                 referrer=referrer,
                 headers=headers
             )
-            
-            task.download_mode = "ytdlp"
-            task.total_size = 0
-            
+
+            task.preferred_quality = preferred_quality or ""
+            task.selected_format_id = selected_format_id or ""
+            task.stream_manifest_url = stream_manifest_url or ""
+            task.stream_type = stream_type or ""
+
+            url_lower = url.lower()
+            if url_lower.startswith("blob:") and referrer:
+                task.download_mode = "blob"
+            elif download_mode in ("stream_hls", "stream_dash") and not selected_format_id:
+                task.download_mode = download_mode
+            elif (".m3u8" in url_lower or stream_type == "hls") and not selected_format_id:
+                task.download_mode = "stream_hls"
+            elif (".mpd" in url_lower or stream_type == "dash") and not selected_format_id:
+                task.download_mode = "stream_dash"
+            else:
+                task.download_mode = "ytdlp"
+            task.total_size = int(total_size or 0)
+
             def _pc(t): self._bridge.task_progress.emit(t.id)
-            def _sc(t): 
-                self._bridge.tasks_changed.emit(); 
+            def _sc(t):
+                self._bridge.tasks_changed.emit()
                 self._bridge.stats_changed.emit()
             task.progress_callback = _pc
             task.state_callback = _sc
-            
+
             await self._queue.add(task)
             self._bridge.tasks_changed.emit()
-            
+
             prog_dlg = DownloadProgressDialog(self, task, self._bridge, self._queue)
             prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
             prog_dlg.show()
-                
+
         except Exception as e:
             from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Streaming Download Error", 
+            QMessageBox.warning(self, "Streaming Download Error",
                 f"Failed to queue streaming download: {str(e)}")
 
     async def _handle_torrent_download_with_queue(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, protocol_options: dict = None):

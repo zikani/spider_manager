@@ -252,25 +252,48 @@ class YtDlpPlugin(SpiderPlugin):
 
 
     @staticmethod
+    def is_youtube_url(url: str) -> bool:
+        """Detect YouTube / YouTube Music / youtu.be URLs."""
+        if not url:
+            return False
+        try:
+            host = (urlparse(url).hostname or "").lower().removeprefix("www.").removeprefix("m.")
+        except Exception:
+            return False
+        return host in (
+            "youtube.com",
+            "youtu.be",
+            "music.youtube.com",
+            "youtube-nocookie.com",
+            "yt.be",
+        ) or host.endswith(".youtube.com")
+
+    @staticmethod
     def is_streaming_url(url: str) -> bool:
         """Detect if URL is a direct streaming media URL (HLS, DASH, etc.)."""
         if not url:
             return False
         url_lower = url.lower()
-        streaming_indicators = [
-            '.m3u8', '.m3u',
-            '.mpd',
-            '.f4m',
-            'blob:',
-            'manifest',
-            'master.m3u8',
-            'playlist.m3u8',
-            'stream',
-            'hls',
-            'dash',
-            'googlevideo.com',
-            'videoplayback',
-        ]
+        streaming_indicators = (
+            ".m3u8",
+            ".m3u",
+            ".mpd",
+            ".f4m",
+            "blob:",
+            "master.m3u8",
+            "playlist.m3u8",
+            "index.m3u8",
+            "manifest.m3u8",
+            "manifest.mpd",
+            "/hls/",
+            "hls/stream",
+            "hls/live",
+            "hls/vod",
+            "/dash/",
+            "dash/manifest",
+            "googlevideo.com",
+            "videoplayback",
+        )
         return any(indicator in url_lower for indicator in streaming_indicators)
 
     def can_handle(self, url: str) -> bool:
@@ -299,21 +322,27 @@ class YtDlpPlugin(SpiderPlugin):
         except Exception:
             return False
 
-        host_stripped = host.removeprefix("www.")
+        host_stripped = host.lower().removeprefix("www.").removeprefix("m.")
         for domain in _YT_DLP_DOMAINS:
             if host_stripped == domain or host_stripped.endswith("." + domain):
                 return True
+
+        # Skip slow extractor scan for obvious binary/archive/document extensions
+        path_lower = (urlparse(url).path or "").lower()
+        if path_lower.endswith((
+            ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar", ".iso",
+            ".exe", ".msi", ".dmg", ".deb", ".rpm", ".apk", ".pdf", ".torrent",
+        )):
+            return False
 
         cached = self._cache_get(url)
         if cached is not None:
             return True
         try:
             import yt_dlp
-            with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True}) as ydl:
-                ie_key = ydl._ies_instances
-                for ie in ie_key.values():
-                    if ie.suitable(url) and ie.ie_key() != "Generic":
-                        return True
+            for ie_cls in yt_dlp.extractor.gen_extractor_classes():
+                if getattr(ie_cls, "IE_NAME", "generic") != "generic" and ie_cls.suitable(url):
+                    return True
         except Exception:
             pass
         return False
@@ -341,6 +370,8 @@ class YtDlpPlugin(SpiderPlugin):
             extra_opts:      Arbitrary yt-dlp option overrides (advanced users).
             is_streaming:    True if this is a streaming URL (HLS/DASH).
         """
+        import shutil
+
         opts: dict = {
             "quiet":             True,
             "no_warnings":       True,
@@ -357,11 +388,34 @@ class YtDlpPlugin(SpiderPlugin):
             "concurrent_fragment_downloads": ctx.max_concurrent_fragments,
         }
 
+        ffmpeg_loc = ctx.ffmpeg_path or shutil.which("ffmpeg")
+        if ffmpeg_loc:
+            opts["ffmpeg_location"] = ffmpeg_loc
+
+        js_runtimes: dict[str, dict] = {}
+        if shutil.which("deno"):
+            js_runtimes["deno"] = {}
+        if shutil.which("node"):
+            js_runtimes["node"] = {}
+        if js_runtimes:
+            opts["js_runtimes"] = js_runtimes
+
         if ctx.proxy:
             opts["proxy"] = ctx.proxy
 
-        if ctx.user_agent:
-            opts["http_headers"] = {"User-Agent": ctx.user_agent}
+        http_headers: dict[str, str] = {}
+        extra_headers = ctx.extra.get("headers") if isinstance(ctx.extra, dict) else None
+        if isinstance(extra_headers, dict):
+            for hk, hv in extra_headers.items():
+                if hk.lower() not in ("host", "content-length", "range") and not hk.lower().startswith("response-"):
+                    http_headers[hk] = str(hv)
+        if ctx.user_agent and "User-Agent" not in http_headers and "user-agent" not in {k.lower() for k in http_headers}:
+            if "Spider-Manager" not in ctx.user_agent and is_streaming:
+                http_headers["User-Agent"] = ctx.user_agent
+        if isinstance(ctx.extra, dict) and ctx.extra.get("referrer"):
+            http_headers.setdefault("Referer", str(ctx.extra["referrer"]))
+        if http_headers:
+            opts["http_headers"] = http_headers
 
         if ctx.cookies_file and os.path.isfile(ctx.cookies_file):
             opts["cookiefile"] = ctx.cookies_file
@@ -391,19 +445,9 @@ class YtDlpPlugin(SpiderPlugin):
             opts["sleep_interval"] = playlist_sleep
             opts["max_sleep_interval"] = playlist_sleep * 2
 
-        # Enable impersonation for generic extractor to bypass Cloudflare
-
-
-        # This can be overridden by ctx.extra["extractor_args"]
-
-
         extractor_args = ctx.extra.get("extractor_args")
-
-
         if extractor_args:
             opts["extractor_args"] = extractor_args
-
-
         else:
             opts["extractor_args"] = {"generic": ["impersonate"]}
 
