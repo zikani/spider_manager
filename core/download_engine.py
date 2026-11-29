@@ -161,6 +161,17 @@ class DownloadTask:
     preferred_quality:   str                      = ""
     selected_format_id:  str                      = ""
 
+    torrent_info_hash:   str                      = ""
+    torrent_peers:       int                      = 0
+    torrent_seeds:       int                      = 0
+    torrent_upload_rate: float                    = 0.0
+    torrent_uploaded:    int                      = 0
+    torrent_ratio:       float                    = 0.0
+    torrent_status_text: str                      = ""
+    torrent_files:       list[dict]               = field(default_factory=list)
+    torrent_trackers:    list[str]                = field(default_factory=list)
+    torrent_selected_files: list[int]             = field(default_factory=list)
+
     state:               str                      = DownloadState.QUEUED
     speed:               float                    = 0.0
     peak_speed:          float                    = 0.0
@@ -716,6 +727,7 @@ class DownloadEngine:
         self.speed_limiter = speed_limiter or SpeedLimiter()
 
         self._active: dict[str, tuple[asyncio.Task, DownloadTask]] = {}
+        self._torrent_handles: dict[str, object] = {}
         self._session: Optional[aiohttp.ClientSession] = None
         
         # Initialize protocol registry
@@ -887,6 +899,13 @@ class DownloadEngine:
                 pass
 
         self._cleanup_temp_files(task)
+        handle = self._torrent_handles.pop(task.id, None)
+        if handle is not None:
+            try:
+                from plugins.torrent_plugin import TorrentPlugin
+                TorrentPlugin.remove_handle(handle, delete_files=False)
+            except Exception:
+                pass
         task._fire_state()
 
     def _cleanup_temp_files(self, task: DownloadTask):
@@ -897,13 +916,26 @@ class DownloadEngine:
             _safe_remove(seg.temp_path)
 
 
-    def set_speed_limit(self, task_id: str, limit_kbps: int):
+    def set_speed_limit(self, task_id_or_limit, limit_kbps: int | None = None):
         """
-        Update the global speed limiter ceiling.
-        (Per-task limiting would require per-task SpeedLimiter instances;
-         this sets the shared limiter used by all active downloads.)
+        Update the global speed limiter ceiling (and any active torrent handles).
+        Accepts either ``set_speed_limit(limit_kbps)`` or ``set_speed_limit(task_id, limit_kbps)``.
         """
-        self.speed_limiter.set_limit(limit_kbps * 1024 if limit_kbps > 0 else 0)
+        if limit_kbps is None:
+            target_id = None
+            kbps = int(task_id_or_limit or 0)
+        else:
+            target_id = str(task_id_or_limit)
+            kbps = int(limit_kbps or 0)
+        bps = kbps * 1024 if kbps > 0 else 0
+        self.speed_limiter.set_limit(bps)
+        for tid, handle in list(self._torrent_handles.items()):
+            if target_id and tid != target_id:
+                continue
+            try:
+                handle.set_download_limit(bps)
+            except Exception:
+                pass
 
 
     async def close(self):
@@ -1799,28 +1831,79 @@ class DownloadEngine:
         Delegates to the plugin's download_torrent method which uses libtorrent.
         """
         from plugins.plugin_base import PluginContext
-        from plugins.torrent_plugin import TorrentPlugin
+        from plugins.torrent_plugin import TorrentPlugin, parse_magnet_uri_basic
 
-        task.state      = DownloadState.DOWNLOADING
+        task.state = DownloadState.DOWNLOADING
         task.started_at = task.started_at or time.time()
+        task.torrent_status_text = (
+            "Fetching metadata..." if task.url.lower().startswith("magnet:") else "Connecting to peers..."
+        )
+
+        if task.url.lower().startswith("magnet:") and not task.torrent_info_hash:
+            basic = parse_magnet_uri_basic(task.url)
+            task.torrent_info_hash = basic.get("info_hash", "")
+            if basic.get("tr") and not task.torrent_trackers:
+                task.torrent_trackers = list(basic["tr"])
+            if basic.get("dn") and task.filename in ("", "torrent_download", "download"):
+                task.filename = sanitize_filename(basic["dn"])
 
         os.makedirs(task.save_path, exist_ok=True)
 
         plugin = TorrentPlugin()
         ctx = PluginContext.from_settings()
         ctx.output_dir = task.save_path
+        ctx.extra["headers"] = {
+            k: v for k, v in (task.headers or {}).items()
+            if k != "torrent_options" and isinstance(v, str)
+        }
+        if task.torrent_selected_files:
+            ctx.extra["selected_files"] = list(task.torrent_selected_files)
 
         # Extract torrent options from task if available
-        if hasattr(task, 'headers') and 'torrent_options' in task.headers:
-            ctx.extra.update(task.headers['torrent_options'])
+        if hasattr(task, "headers") and isinstance(task.headers, dict) and "torrent_options" in task.headers:
+            topts = task.headers["torrent_options"]
+            if isinstance(topts, dict):
+                ctx.extra.update(topts)
+
+        def _on_handle(handle):
+            self._torrent_handles[task.id] = handle
+            cur_limit = getattr(self.speed_limiter, "limit_bps", 0) or 0
+            if cur_limit > 0:
+                try:
+                    handle.set_download_limit(int(cur_limit))
+                except Exception:
+                    pass
 
         def progress_callback(progress_data):
             """Update task from libtorrent progress callbacks."""
-            task.downloaded = progress_data.get('downloaded', 0)
-            if task.total_size == 0:
-                task.total_size = progress_data.get('total', 0)
-            task.speed = progress_data.get('download_rate', 0) / 1024  # Convert to KB/s
-            task.eta = int((task.total_size - task.downloaded) / task.speed) if task.speed > 0 else 0
+            if progress_data.get("has_metadata"):
+                resolved_name = (progress_data.get("name") or "").strip()
+                if resolved_name and task.filename in ("", "torrent_download", "download") or (
+                    resolved_name and task.url.lower().startswith("magnet:") and task.filename.startswith("magnet_")
+                ):
+                    task.filename = sanitize_filename(resolved_name)
+                if progress_data.get("info_hash"):
+                    task.torrent_info_hash = progress_data["info_hash"]
+                if progress_data.get("trackers"):
+                    task.torrent_trackers = list(progress_data["trackers"])
+                if progress_data.get("files"):
+                    task.torrent_files = list(progress_data["files"])
+
+            total = int(progress_data.get("total", 0) or 0)
+            if total > 0:
+                task.total_size = total
+            task.downloaded = int(progress_data.get("downloaded", 0) or 0)
+            dl_rate = float(progress_data.get("download_rate", 0.0) or 0.0)
+            task.speed = dl_rate  # bytes/sec
+            task.peak_speed = max(task.peak_speed, dl_rate)
+            task.eta = int((task.total_size - task.downloaded) / dl_rate) if (dl_rate > 0 and task.total_size > task.downloaded) else 0
+
+            task.torrent_peers = int(progress_data.get("num_peers", 0) or 0)
+            task.torrent_seeds = int(progress_data.get("num_seeds", 0) or 0)
+            task.torrent_upload_rate = float(progress_data.get("upload_rate", 0.0) or 0.0)
+            task.torrent_uploaded = int(progress_data.get("all_time_upload", 0) or 0)
+            task.torrent_ratio = float(progress_data.get("ratio", 0.0) or 0.0)
+            task.torrent_status_text = str(progress_data.get("status_text") or "Downloading")
             task._fire_progress()
 
         try:
@@ -1830,21 +1913,33 @@ class DownloadEngine:
                 save_path=save_path,
                 ctx=ctx,
                 progress_callback=progress_callback,
+                handle_callback=_on_handle,
             )
 
-            task.state        = DownloadState.COMPLETED
+            task.state = DownloadState.COMPLETED
             task.completed_at = time.time()
-            task.downloaded   = task.total_size
+            task.torrent_status_text = "Completed"
+            task.speed = 0.0
+            task.eta = 0
+            if task.total_size > 0:
+                task.downloaded = task.total_size
             log.info("[torrent] Complete: %s", task.filename)
 
         except asyncio.CancelledError:
-            task.state = DownloadState.CANCELLED
-            log.info("[torrent] Cancelled: %s", task.filename)
+            if task.state != DownloadState.CANCELLED:
+                task.state = DownloadState.PAUSED
+                task.torrent_status_text = "Paused"
+            else:
+                task.torrent_status_text = "Cancelled"
+            log.info("[torrent] Stopped (%s): %s", task.state, task.filename)
             raise
         except Exception as e:
             task.state = DownloadState.ERROR
             task.error = str(e)
+            task.torrent_status_text = "Error"
             log.error("[torrent] %s failed: %s", task.filename, e)
+        finally:
+            self._torrent_handles.pop(task.id, None)
 
 
     @staticmethod

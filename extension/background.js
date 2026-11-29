@@ -46,6 +46,7 @@ const STREAM_CONTENT_TYPES = {
     "video/mp2t":                     "hls",
     "application/f4m+xml":            "hds",
     "application/vnd.ms-sstr+xml":    "smooth",
+    "application/x-bittorrent":       "torrent",
 };
 
 // ─── State ────────────────────────────────────────────────────────────────────
@@ -117,16 +118,34 @@ function isMediaUrl(url = "", contentType = "") {
     const ct = (contentType || "").toLowerCase().split(";")[0].trim();
     if (ct.startsWith("video/") || ct.startsWith("audio/")) return true;
     if (Object.keys(STREAM_CONTENT_TYPES).includes(ct)) return true;
-    if (["mpegurl", "dash+xml", "f4m+xml", "ms-sstr+xml"].some(p => ct.includes(p))) return true;
+    if (["mpegurl", "dash+xml", "f4m+xml", "ms-sstr+xml", "bittorrent"].some(p => ct.includes(p))) return true;
 
     return false;
+}
+
+function parseMagnetMeta(url = "") {
+    const out = { dn: "", infoHash: "", trackerCount: 0, trackers: [] };
+    if (!url || !String(url).toLowerCase().startsWith("magnet:")) return out;
+    try {
+        const qIdx = url.indexOf("?");
+        const query = qIdx >= 0 ? url.slice(qIdx + 1) : "";
+        const params = new URLSearchParams(query);
+        const xt = params.get("xt") || "";
+        const m = xt.match(/urn:(?:btih|btmh):([a-zA-Z0-9]+)/i);
+        if (m) out.infoHash = m[1].toLowerCase();
+        out.dn = (params.get("dn") || "").trim();
+        out.trackers = params.getAll("tr").filter(Boolean);
+        out.trackerCount = out.trackers.length;
+    } catch {}
+    return out;
 }
 
 // ─── Stream type detection ────────────────────────────────────────────────────
 
 function detectStreamType(url = "", contentType = "") {
     if (!url) return "";
-    const urlLower = url.toLowerCase();
+    const urlLower = url.trim().toLowerCase();
+    const pathOnly = urlLower.split("?")[0].split("#")[0];
 
     if (urlLower.startsWith("blob:")) return "blob";
 
@@ -136,8 +155,8 @@ function detectStreamType(url = "", contentType = "") {
     // Magnet links
     if (urlLower.startsWith("magnet:")) return "magnet";
 
-    // Torrent files
-    if (urlLower.endsWith(".torrent")) return "torrent";
+    // Torrent files (with or without query params)
+    if (urlLower.startsWith("torrent:") || pathOnly.endsWith(".torrent")) return "torrent";
 
     // HLS (enhanced detection)
     if (urlLower.includes(".m3u8") || urlLower.includes(".m3u") ||
@@ -165,14 +184,14 @@ function detectStreamType(url = "", contentType = "") {
 
 function streamTypeToDownloadMode(streamType) {
     return {
-        hls:    "stream_hls",
-        dash:   "stream_dash",
-        hds:    "stream_hls",
-        smooth: "stream_hls",
-        blob:   "blob",
-        ftp:    "direct",
-        magnet: "direct",
-        torrent: "direct",
+        hls:     "stream_hls",
+        dash:    "stream_dash",
+        hds:     "stream_hls",
+        smooth:  "stream_hls",
+        blob:    "blob",
+        ftp:     "direct",
+        magnet:  "torrent",
+        torrent: "torrent",
     }[streamType] || "direct";
 }
 
@@ -791,6 +810,7 @@ function upsertDetectedMedia(item) {
             streamType: item.streamType || prev.streamType || "",
             hlsInfo: item.hlsInfo || prev.hlsInfo,
             videoInfo: item.videoInfo || prev.videoInfo,
+            magnetMeta: item.magnetMeta || prev.magnetMeta || null,
             title: item.title || prev.title || "",
             tabId: item.tabId ?? prev.tabId,
             tabUrl: item.tabUrl || prev.tabUrl || "",
@@ -808,14 +828,15 @@ function upsertDetectedMedia(item) {
 
 async function sendToApp(payload) {
     const urlForCtx = payload.originalUrl || payload.referrer || payload.url;
+    const isNonHttpUrl = u => !u || u.startsWith("blob:") || u.startsWith("magnet:") || u.startsWith("torrent:");
 
-    // Attach cookies (skip blob: URLs; merge stream URL + page URL cookies)
-    const cookieUrl = (!payload.url?.startsWith("blob:") && payload.url) ? payload.url : urlForCtx;
-    if (cookieUrl && !cookieUrl.startsWith("blob:")) {
+    // Attach cookies (skip blob:/magnet:/torrent: URLs; merge stream URL + page URL cookies)
+    const cookieUrl = (!isNonHttpUrl(payload.url)) ? payload.url : urlForCtx;
+    if (cookieUrl && !isNonHttpUrl(cookieUrl)) {
         const cookieData = await getCookiesForUrl(cookieUrl);
         let mergedCookieStr = cookieData.cookieString;
         let mergedCookies = cookieData.cookies;
-        if (urlForCtx && urlForCtx !== cookieUrl && !urlForCtx.startsWith("blob:")) {
+        if (urlForCtx && urlForCtx !== cookieUrl && !isNonHttpUrl(urlForCtx)) {
             const pageCookies = await getCookiesForUrl(urlForCtx);
             if (pageCookies.cookieString) {
                 mergedCookieStr = mergedCookieStr
@@ -837,7 +858,7 @@ async function sendToApp(payload) {
         }
     }
 
-    if (!payload.referrer && payload.originalUrl && !payload.originalUrl.startsWith("blob:")) {
+    if (!payload.referrer && payload.originalUrl && !isNonHttpUrl(payload.originalUrl)) {
         payload.referrer = payload.originalUrl;
     }
 
@@ -918,8 +939,18 @@ async function captureBlobUrl(tabId, blobUrl, meta = {}) {
 function buildQualities(url) {
     /**
      * Returns a normalised quality array for a given URL.
-     * Checks (in order): HLS map → DASH map → YouTube → detected media list → direct fallback.
+     * Checks (in order): Torrent/Magnet → HLS map → DASH map → YouTube → detected media list → direct fallback.
      */
+    const st = detectStreamType(url || "");
+    if (st === "magnet" || st === "torrent") {
+        const meta = st === "magnet" ? parseMagnetMeta(url) : {};
+        return [{
+            url,
+            label: meta.dn || "Torrent Swarm",
+            resolution: "BitTorrent",
+            type: st.toUpperCase(),
+        }];
+    }
 
     // 1. HLS
     for (const [storedUrl, info] of hlsStreams.entries()) {
@@ -1063,6 +1094,7 @@ function getMediaForTab(tabId = null, tabUrl = "") {
     const rank = m => {
         const st = (m.streamType || "").toLowerCase();
         if (st === "hls" || st === "dash") return 3;
+        if (st === "magnet" || st === "torrent") return 2;
         if (m.videoInfo || m.hlsInfo || (m.contentType || "").startsWith("video/")) return 2;
         if ((m.contentType || "").startsWith("audio/")) return 1;
         return 0;
@@ -1140,17 +1172,19 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         for (const item of (msg.items || [])) {
             if (!item?.url) continue;
             const st = item.streamType || detectStreamType(item.url, item.contentType || "");
+            const magnetMeta = st === "magnet" ? (item.magnetMeta || parseMagnetMeta(item.url)) : null;
             upsertDetectedMedia({
                 url: item.url,
-                type: item.type || "media",
+                type: item.type || (st === "magnet" || st === "torrent" ? "torrent" : "media"),
                 streamType: st,
-                contentType: item.contentType || "",
+                contentType: item.contentType || (st === "torrent" ? "application/x-bittorrent" : ""),
                 contentLength: item.contentLength || 0,
-                title: item.title || pageTitle,
+                title: item.title || magnetMeta?.dn || pageTitle,
                 tabId,
                 tabUrl: pageUrl,
                 referrer: pageUrl,
                 blobUrl: item.blobUrl || "",
+                ...(magnetMeta ? { magnetMeta } : {}),
             });
         }
         sendResponse({ ok: true });
@@ -1161,7 +1195,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const payload = { ...(msg.payload || {}) };
         const streamType = detectStreamType(payload.url, payload.contentType);
         payload.streamType = payload.streamType || streamType || "";
-        if (!payload.downloadMode) {
+        if (payload.streamType === "magnet" && !payload.magnetMeta) {
+            payload.magnetMeta = parseMagnetMeta(payload.url);
+        }
+        if (payload.streamType === "magnet" && (!payload.filename || payload.filename === "download") && payload.magnetMeta?.dn) {
+            payload.filename = sanitizeFilenameBasic(payload.magnetMeta.dn);
+        }
+        if (!payload.downloadMode || (payload.downloadMode === "direct" && (payload.streamType === "magnet" || payload.streamType === "torrent"))) {
             payload.downloadMode = payload.streamType === "youtube"
                 ? "ytdlp"
                 : streamTypeToDownloadMode(payload.streamType);
@@ -1183,7 +1223,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const payload = { ...(msg.payload || {}) };
         const streamType = detectStreamType(payload.url, payload.contentType);
         payload.streamType = payload.streamType || streamType || "";
-        if (!payload.downloadMode) {
+        if (payload.streamType === "magnet" && !payload.magnetMeta) {
+            payload.magnetMeta = parseMagnetMeta(payload.url);
+        }
+        if (payload.streamType === "magnet" && (!payload.filename || payload.filename === "download") && payload.magnetMeta?.dn) {
+            payload.filename = sanitizeFilenameBasic(payload.magnetMeta.dn);
+        }
+        if (!payload.downloadMode || (payload.downloadMode === "direct" && (payload.streamType === "magnet" || payload.streamType === "torrent"))) {
             payload.downloadMode = payload.streamType === "youtube"
                 ? "ytdlp"
                 : streamTypeToDownloadMode(payload.streamType);
@@ -1310,8 +1356,14 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     if (streamType) {
         payload.streamType = streamType;
         payload.downloadMode = streamTypeToDownloadMode(streamType);
+        if (streamType === "magnet") {
+            payload.magnetMeta = parseMagnetMeta(url);
+            if (payload.magnetMeta.dn) {
+                payload.filename = sanitizeFilenameBasic(payload.magnetMeta.dn);
+            }
+        }
     }
-    
+
     addToQueue(payload, "high");
 });
 
@@ -1399,8 +1451,9 @@ chrome.webRequest.onHeadersReceived.addListener(
             referrer:      entry?.requestHeaders?.referer || tabUrl || "",
         };
 
-        // Notify content script about detected media (IDM-style detection)
-        if (mediaItem.streamType || contentType.startsWith("video/") || contentType.startsWith("audio/")) {
+        // Notify content script about detected video/audio media (skip background .torrent files)
+        const isVideoAudioStream = (mediaItem.streamType && mediaItem.streamType !== "torrent" && mediaItem.streamType !== "magnet");
+        if (isVideoAudioStream || contentType.startsWith("video/") || contentType.startsWith("audio/")) {
             try {
                 const targetTabId = details.tabId >= 0 ? details.tabId : null;
                 if (targetTabId !== null) {

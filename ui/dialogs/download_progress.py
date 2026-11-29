@@ -78,12 +78,17 @@ class DownloadProgressDialog(QDialog):
         self.speed_lbl    = QLabel(f"Transfer rate: {humanize.naturalsize(self.task.speed, binary=True)}/sec")
         self.eta_lbl      = QLabel(f"Time left: {self._fmt_eta(self.task.eta)}")
         self.resume_lbl   = QLabel("Resume capability: Yes")
+        self.torrent_swarm_lbl = QLabel("")
+        self.torrent_swarm_lbl.setWordWrap(True)
+        self.torrent_swarm_lbl.setVisible(getattr(self.task, "download_mode", "") == "torrent")
         self.error_lbl    = QLabel("")
 
         for lbl in (self.status_lbl, self.size_lbl, self.downloaded_lbl,
-                    self.speed_lbl, self.eta_lbl, self.resume_lbl, self.error_lbl):
+                    self.speed_lbl, self.eta_lbl, self.resume_lbl,
+                    self.torrent_swarm_lbl, self.error_lbl):
             lbl.setStyleSheet("font-family: 'Segoe UI'; font-size: 12px;")
             info_grid.addWidget(lbl)
+        self.torrent_swarm_lbl.setStyleSheet("font-family: 'Segoe UI'; font-size: 12px; color: #58a6ff;")
         status_layout.addLayout(info_grid)
 
         self.progress_bar = QProgressBar()
@@ -102,12 +107,21 @@ class DownloadProgressDialog(QDialog):
         """)
         status_layout.addWidget(self.progress_bar)
 
-        status_layout.addWidget(QLabel("Start positions and download progress by connections"))
+        self.conn_title_lbl = QLabel(
+            "Torrent files and download progress"
+            if getattr(self.task, "download_mode", "") == "torrent"
+            else "Start positions and download progress by connections"
+        )
+        status_layout.addWidget(self.conn_title_lbl)
         self.conn_table = QTableWidget()
         self.conn_table.setColumnCount(4)
-        self.conn_table.setHorizontalHeaderLabels(["Segment", "Range", "Downloaded", "Status"])
+        self.conn_table.setHorizontalHeaderLabels(
+            ["File", "Size", "Downloaded", "Status"]
+            if getattr(self.task, "download_mode", "") == "torrent"
+            else ["Segment", "Range", "Downloaded", "Status"]
+        )
         self.conn_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
-        self.conn_table.setFixedHeight(150)
+        self.conn_table.setFixedHeight(160)
         status_layout.addWidget(self.conn_table)
 
         speed_tab = QWidget()
@@ -169,12 +183,15 @@ class DownloadProgressDialog(QDialog):
 
         btn_style = """
             QPushButton {
-                padding: 6px 12px; border: 1px solid
-                background-color:
+                padding: 6px 12px;
+                border: 1px solid #30363d;
+                border-radius: 4px;
+                background-color: #21262d;
+                color: #c9d1d9;
             }
-            QPushButton:hover { background-color:
-            QPushButton:pressed { background-color:
-            QPushButton:disabled { background-color:
+            QPushButton:hover { background-color: #30363d; }
+            QPushButton:pressed { background-color: #161b22; }
+            QPushButton:disabled { color: #6e7681; background-color: #161b22; }
         """
         for b in (self.details_btn, self.pause_btn, self.cancel_btn,
                   self.open_btn, self.open_folder_btn):
@@ -235,8 +252,18 @@ class DownloadProgressDialog(QDialog):
 
         self.progress_bar.setValue(int(self.task.progress))
 
-        self.status_lbl.setText(f"Status: {self.task.state.title()}")
-        self.size_lbl.setText(f"File size: {humanize.naturalsize(self.task.total_size, binary=True)}")
+        is_torrent = getattr(self.task, "download_mode", "") == "torrent"
+        swarm_status = getattr(self.task, "torrent_status_text", "") or ""
+        if is_torrent and swarm_status and self.task.state == DownloadState.DOWNLOADING:
+            self.status_lbl.setText(f"Status: {self.task.state.title()} ({swarm_status})")
+        else:
+            self.status_lbl.setText(f"Status: {self.task.state.title()}")
+
+        if is_torrent and self.task.total_size <= 0:
+            self.size_lbl.setText("Total size: Fetching metadata…")
+        else:
+            self.size_lbl.setText(f"File size: {humanize.naturalsize(self.task.total_size, binary=True)}")
+
         self.downloaded_lbl.setText(
             f"Downloaded: {humanize.naturalsize(self.task.downloaded, binary=True)} "
             f"({self.task.progress:.2f}%)"
@@ -246,12 +273,32 @@ class DownloadProgressDialog(QDialog):
         )
         self.eta_lbl.setText(f"Time left: {self._fmt_eta(self.task.eta)}")
 
-        if hasattr(self.task, 'supports_resume'):
-            self.resume_lbl.setText(
-                f"Resume capability: {'Yes' if self.task.supports_resume else 'No'}"
-            )
+        if is_torrent:
+            self.resume_lbl.setText("Resume capability: Yes (BitTorrent piece verification)")
+            seeds = int(getattr(self.task, "torrent_seeds", 0) or 0)
+            peers = int(getattr(self.task, "torrent_peers", 0) or 0)
+            up_rate = float(getattr(self.task, "torrent_upload_rate", 0.0) or 0.0)
+            uploaded = int(getattr(self.task, "torrent_uploaded", 0) or 0)
+            ratio = float(getattr(self.task, "torrent_ratio", 0.0) or 0.0)
+            ih = getattr(self.task, "torrent_info_hash", "") or ""
+            swarm_parts = [
+                f"Seeds: {seeds}",
+                f"Peers: {peers}",
+                f"Up: {humanize.naturalsize(up_rate, binary=True)}/s",
+                f"Uploaded: {humanize.naturalsize(uploaded, binary=True)} (Ratio: {ratio:.2f})",
+            ]
+            if ih:
+                swarm_parts.append(f"Hash: {ih[:12]}…")
+            self.torrent_swarm_lbl.setText(" • ".join(swarm_parts))
+            self.torrent_swarm_lbl.setVisible(True)
         else:
-            self.resume_lbl.setText("Resume capability: Unknown")
+            self.torrent_swarm_lbl.setVisible(False)
+            if hasattr(self.task, 'supports_resume'):
+                self.resume_lbl.setText(
+                    f"Resume capability: {'Yes' if self.task.supports_resume else 'No'}"
+                )
+            else:
+                self.resume_lbl.setText("Resume capability: Unknown")
 
         if self.task.state == DownloadState.ERROR and self.task.error:
             self.error_lbl.setText(f"Error: {self.task.error}")
@@ -377,6 +424,57 @@ class DownloadProgressDialog(QDialog):
     def _update_connection_table(self):
         self.conn_table.setUpdatesEnabled(False)
         self.conn_table.setRowCount(0)
+
+        if getattr(self.task, "download_mode", "") == "torrent":
+            self.conn_title_lbl.setText("Torrent files and download progress")
+            self.conn_table.setHorizontalHeaderLabels(["File", "Size", "Downloaded", "Status"])
+            tfiles = list(getattr(self.task, "torrent_files", []) or [])
+            if not tfiles:
+                self.conn_table.setRowCount(1)
+                self.conn_table.setItem(0, 0, QTableWidgetItem(self.task.filename or "Torrent"))
+                self.conn_table.setItem(0, 1, QTableWidgetItem(
+                    humanize.naturalsize(self.task.total_size, binary=True) if self.task.total_size > 0 else "Pending"
+                ))
+                self.conn_table.setItem(0, 2, QTableWidgetItem(
+                    humanize.naturalsize(self.task.downloaded, binary=True)
+                ))
+                status_txt = getattr(self.task, "torrent_status_text", "") or self.task.state.title()
+                self.conn_table.setItem(0, 3, QTableWidgetItem(status_txt))
+                self.conn_table.setUpdatesEnabled(True)
+                return
+
+            selected_raw = getattr(self.task, "torrent_selected_files", None)
+            selected_set = {int(idx) for idx in selected_raw} if selected_raw else None
+            self.conn_table.setRowCount(len(tfiles))
+            for i, f in enumerate(tfiles):
+                fpath = str(f.get("path") or f"file_{i}")
+                fsize = int(f.get("size") or 0)
+                fdl = int(f.get("downloaded") or 0)
+                f_idx = int(f.get("index", i))
+                prio = int(f.get("priority", 4))
+                is_skipped = (prio == 0) or (selected_set is not None and f_idx not in selected_set)
+                self.conn_table.setItem(i, 0, QTableWidgetItem(fpath))
+                self.conn_table.setItem(i, 1, QTableWidgetItem(
+                    humanize.naturalsize(fsize, binary=True) if fsize > 0 else "0 B"
+                ))
+                self.conn_table.setItem(i, 2, QTableWidgetItem(
+                    humanize.naturalsize(fdl, binary=True)
+                ))
+                if is_skipped:
+                    st = "Skipped"
+                elif fsize > 0 and fdl >= fsize:
+                    st = "Completed"
+                elif fsize > 0:
+                    pct = min(100.0, fdl / fsize * 100.0)
+                    st = f"Downloading ({pct:.1f}%)"
+                else:
+                    st = self.task.state.title()
+                self.conn_table.setItem(i, 3, QTableWidgetItem(st))
+            self.conn_table.setUpdatesEnabled(True)
+            return
+
+        self.conn_title_lbl.setText("Start positions and download progress by connections")
+        self.conn_table.setHorizontalHeaderLabels(["Segment", "Range", "Downloaded", "Status"])
 
         if not self.task.segments:
             self.conn_table.setRowCount(1)

@@ -29,8 +29,13 @@ def normalize_url(url: str) -> str:
     parsed = urlparse(u)
     scheme = (parsed.scheme or "").lower()
     
-    # Allow magnet and torrent schemes to pass through
+    # Allow magnet, torrent schemes, and local .torrent file paths to pass through
     if scheme in ("magnet", "torrent"):
+        return u
+    import os
+    if u.lower().endswith(".torrent") and (
+        scheme == "file" or u.startswith("/") or os.path.isfile(u)
+    ):
         return u
     
     if not parsed.scheme:

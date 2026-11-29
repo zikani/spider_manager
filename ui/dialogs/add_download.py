@@ -1,4 +1,4 @@
-"""Add single download: probe URL and enqueue."""
+"""Add single download: probe URL, streaming video, or torrent/magnet and enqueue."""
 
 from pathlib import Path
 
@@ -13,6 +13,8 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QMessageBox,
     QComboBox,
+    QListWidget,
+    QListWidgetItem,
 )
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
@@ -43,30 +45,37 @@ class AddDownloadDialog(QDialog):
         self._bridge = bridge
         self._initial_url = (initial_url or "").strip()
         self._probed_result = None
+        self._torrent_meta: dict = {}
+        self._torrent_options: dict = {}
+        self.added_task = None
         self._detect_timer = QTimer(self)
         self._detect_timer.setSingleShot(True)
         self._detect_timer.setInterval(650)
         self._detect_timer.timeout.connect(self._on_detect_clicked)
         self.setWindowTitle("Add download")
-        self.setMinimumWidth(520)
+        self.setMinimumWidth(560)
         self._build()
         if self._initial_url:
             self._detect_timer.start(150)
 
     def _build(self):
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("URL"))
+        layout.addWidget(QLabel("URL / Magnet / .torrent File"))
         url_row = QHBoxLayout()
         self.url_edit = QLineEdit()
-        self.url_edit.setPlaceholderText("https://…")
+        self.url_edit.setPlaceholderText("https://…, magnet:?xt=urn:btih:…, or path/to/file.torrent")
         if self._initial_url:
             self.url_edit.setText(self._initial_url)
         self.url_edit.textChanged.connect(self._on_url_changed)
         self.detect_btn = QPushButton("Detect")
-        self.detect_btn.setToolTip("Detect streaming video, manifest, or file info")
+        self.detect_btn.setToolTip("Detect streaming video, manifest, torrent/magnet metadata, or file info")
         self.detect_btn.clicked.connect(self._on_detect_clicked)
+        self.open_torrent_btn = QPushButton("Open .torrent")
+        self.open_torrent_btn.setToolTip("Select a local .torrent file")
+        self.open_torrent_btn.clicked.connect(self._browse_torrent_file)
         url_row.addWidget(self.url_edit, stretch=1)
         url_row.addWidget(self.detect_btn)
+        url_row.addWidget(self.open_torrent_btn)
         layout.addLayout(url_row)
 
         self.stream_status_label = QLabel("")
@@ -82,6 +91,23 @@ class AddDownloadDialog(QDialog):
         self.quality_combo.setVisible(False)
         layout.addWidget(self.quality_label)
         layout.addWidget(self.quality_combo)
+
+        # Torrent / Magnet controls (hidden unless torrent/magnet entered)
+        torrent_hdr = QHBoxLayout()
+        self.torrent_files_label = QLabel("Torrent Files")
+        self.torrent_options_btn = QPushButton("Torrent Options…")
+        self.torrent_options_btn.clicked.connect(self._open_torrent_options)
+        torrent_hdr.addWidget(self.torrent_files_label)
+        torrent_hdr.addStretch()
+        torrent_hdr.addWidget(self.torrent_options_btn)
+        self.torrent_files_label.setVisible(False)
+        self.torrent_options_btn.setVisible(False)
+        layout.addLayout(torrent_hdr)
+
+        self.torrent_files_list = QListWidget()
+        self.torrent_files_list.setMaximumHeight(120)
+        self.torrent_files_list.setVisible(False)
+        layout.addWidget(self.torrent_files_list)
 
         layout.addWidget(QLabel("Save to"))
         path_row = QHBoxLayout()
@@ -111,6 +137,33 @@ class AddDownloadDialog(QDialog):
         btn_row.addWidget(self.ok_btn)
         layout.addLayout(btn_row)
 
+    @staticmethod
+    def _is_torrent_url(url: str) -> bool:
+        if not url:
+            return False
+        u = url.strip().lower()
+        path_only = u.split("?", 1)[0]
+        return u.startswith(("magnet:", "torrent:")) or path_only.endswith(".torrent")
+
+    def _browse_torrent_file(self):
+        fpath, _ = QFileDialog.getOpenFileName(
+            self,
+            "Select .torrent file",
+            app_settings.get_download_directory(),
+            "Torrent Files (*.torrent);;All Files (*)",
+        )
+        if fpath:
+            self.url_edit.setText(fpath)
+            self._detect_timer.start(50)
+
+    def _open_torrent_options(self):
+        from ui.dialogs.protocol_options_dialog import ProtocolOptionsDialog
+        dlg = ProtocolOptionsDialog("torrent", self)
+        if self._torrent_options:
+            dlg.set_options(self._torrent_options)
+        if dlg.exec() == ProtocolOptionsDialog.DialogCode.Accepted:
+            self._torrent_options = dlg.get_options()
+
     def _populate_default_qualities(self, formats: list | None = None):
         self.quality_combo.clear()
         self.quality_combo.addItem("Best Available (Auto)", {"quality": "best", "format_id": ""})
@@ -133,14 +186,26 @@ class AddDownloadDialog(QDialog):
 
     def _on_url_changed(self, text: str):
         self._probed_result = None
+        self._torrent_meta = {}
         cleaned = (text or "").strip()
-        if cleaned.startswith(("http://", "https://")) and len(cleaned) > 10:
+        if self._is_torrent_url(cleaned):
+            self.quality_label.setVisible(False)
+            self.quality_combo.setVisible(False)
+            self.torrent_options_btn.setVisible(True)
+            self._detect_timer.start()
+        elif cleaned.startswith(("http://", "https://")) and len(cleaned) > 10:
+            self.torrent_files_label.setVisible(False)
+            self.torrent_options_btn.setVisible(False)
+            self.torrent_files_list.setVisible(False)
             self._detect_timer.start()
         else:
             self._detect_timer.stop()
             self.stream_status_label.setVisible(False)
             self.quality_label.setVisible(False)
             self.quality_combo.setVisible(False)
+            self.torrent_files_label.setVisible(False)
+            self.torrent_options_btn.setVisible(False)
+            self.torrent_files_list.setVisible(False)
 
     def _on_detect_clicked(self):
         self._do_detect()
@@ -155,6 +220,94 @@ class AddDownloadDialog(QDialog):
         except Exception:
             return
 
+        # ── Torrent / Magnet detection ──
+        if self._is_torrent_url(url):
+            import asyncio as _asyncio
+            import humanize
+            from plugins.torrent_plugin import TorrentPlugin, parse_magnet_uri_basic
+            from plugins.plugin_base import PluginContext
+
+            self.quality_label.setVisible(False)
+            self.quality_combo.setVisible(False)
+            self.torrent_options_btn.setVisible(True)
+
+            is_magnet = url.lower().startswith("magnet:")
+            if is_magnet:
+                basic = parse_magnet_uri_basic(url)
+                self._torrent_meta = {
+                    "name": basic.get("dn") or "",
+                    "info_hash": basic.get("info_hash") or "",
+                    "trackers": list(basic.get("tr") or []),
+                    "files": [],
+                    "size": 0,
+                }
+                if basic.get("dn") and not self.name_edit.text().strip():
+                    self.name_edit.setText(basic["dn"])
+                parts = ["Magnet link detected"]
+                if basic.get("info_hash"):
+                    parts.append(f"Hash: {basic['info_hash'][:12]}…")
+                if basic.get("tr"):
+                    parts.append(f"{len(basic['tr'])} tracker(s)")
+                self.stream_status_label.setStyleSheet("color: #3fb950; font-size: 11px;")
+                self.stream_status_label.setText(" • ".join(parts) + " — resolving peer metadata…")
+                self.stream_status_label.setVisible(True)
+            else:
+                self.stream_status_label.setStyleSheet("color: #58a6ff; font-size: 11px;")
+                self.stream_status_label.setText("Reading .torrent metadata…")
+                self.stream_status_label.setVisible(True)
+
+            self.detect_btn.setEnabled(False)
+            try:
+                plugin = TorrentPlugin()
+                ctx = PluginContext.from_settings()
+                timeout = 12.0 if not is_magnet else 10.0
+                meta = await _asyncio.wait_for(plugin.get_metadata(url, ctx), timeout=timeout)
+                if meta and (meta.get("name") or meta.get("files")):
+                    self._torrent_meta = meta
+                    if meta.get("name") and not self.name_edit.text().strip():
+                        self.name_edit.setText(meta["name"])
+                    files = meta.get("files") or []
+                    self.torrent_files_list.clear()
+                    if files:
+                        for idx, f in enumerate(files):
+                            sz = int(f.get("size") or 0)
+                            sz_txt = humanize.naturalsize(sz, binary=True) if sz > 0 else "Unknown"
+                            it = QListWidgetItem(f"{f.get('path', f'file_{idx}')}  ({sz_txt})")
+                            it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                            it.setCheckState(Qt.CheckState.Checked)
+                            it.setData(Qt.ItemDataRole.UserRole, int(f.get("index", idx)))
+                            self.torrent_files_list.addItem(it)
+                        self.torrent_files_label.setVisible(True)
+                        self.torrent_files_list.setVisible(True)
+
+                    parts = ["Torrent resolved"]
+                    if meta.get("name"):
+                        parts.append(meta["name"])
+                    if meta.get("size"):
+                        parts.append(humanize.naturalsize(meta["size"], binary=True))
+                    if files:
+                        parts.append(f"{len(files)} file(s)")
+                    self.stream_status_label.setStyleSheet("color: #3fb950; font-size: 11px;")
+                    self.stream_status_label.setText(" • ".join(parts))
+                elif is_magnet:
+                    self.stream_status_label.setStyleSheet("color: #3fb950; font-size: 11px;")
+                    msg = ["Magnet ready"]
+                    if self._torrent_meta.get("info_hash"):
+                        msg.append(f"Hash: {self._torrent_meta['info_hash'][:12]}…")
+                    if self._torrent_meta.get("trackers"):
+                        msg.append(f"{len(self._torrent_meta['trackers'])} tracker(s)")
+                    msg.append("Full metadata will resolve on download")
+                    self.stream_status_label.setText(" • ".join(msg))
+            except Exception:
+                self.stream_status_label.setStyleSheet("color: #d29922; font-size: 11px;")
+                self.stream_status_label.setText(
+                    "Torrent/magnet queued mode ready — metadata will resolve from peers on start."
+                )
+            finally:
+                self.detect_btn.setEnabled(True)
+            return
+
+        # ── Streaming video detection ──
         from plugins.yt_dlp_plugin import YtDlpPlugin
         from plugins.browser_extension import ExtensionIPCHandler
         from plugins.plugin_base import PluginContext
@@ -235,13 +388,36 @@ class AddDownloadDialog(QDialog):
         save_path = self.path_edit.text().strip() or app_settings.get_download_directory()
         Path(save_path).mkdir(parents=True, exist_ok=True)
 
-        # Detect magnet/torrent URLs and handle them specially
+        # Detect magnet/torrent URLs and local .torrent files
         url_lower = url.lower()
         is_magnet = url_lower.startswith("magnet:")
-        is_torrent = url_lower.startswith("torrent:") or url_lower.endswith(".torrent")
+        is_torrent = self._is_torrent_url(url)
 
         if is_magnet or is_torrent:
-            raw_name = self.name_edit.text().strip() or "torrent_download"
+            from plugins.torrent_plugin import TorrentPlugin, parse_magnet_uri_basic
+            from plugins.plugin_base import PluginContext
+            import asyncio as _asyncio
+
+            meta = dict(self._torrent_meta or {})
+            if is_magnet and not meta.get("info_hash"):
+                basic = parse_magnet_uri_basic(url)
+                meta.setdefault("name", basic.get("dn", ""))
+                meta.setdefault("info_hash", basic.get("info_hash", ""))
+                meta.setdefault("trackers", basic.get("tr", []))
+            elif not is_magnet and not meta.get("files"):
+                try:
+                    plugin = TorrentPlugin()
+                    ctx = PluginContext.from_settings()
+                    meta = await _asyncio.wait_for(plugin.get_metadata(url, ctx), timeout=10.0)
+                except Exception:
+                    pass
+
+            default_name = (
+                meta.get("name")
+                or (f"magnet_{meta['info_hash'][:12]}" if meta.get("info_hash") else "")
+                or (Path(url).stem if url_lower.endswith(".torrent") else "torrent_download")
+            )
+            raw_name = self.name_edit.text().strip() or default_name or "torrent_download"
             name = sanitize_filename(Path(raw_name).name)
 
             task = self._queue.create_task(
@@ -251,7 +427,21 @@ class AddDownloadDialog(QDialog):
                 category="Torrents",
             )
             task.download_mode = "torrent"
-            task.total_size = 0
+            task.total_size = int(meta.get("size") or 0)
+            task.torrent_info_hash = str(meta.get("info_hash") or "")
+            task.torrent_trackers = list(meta.get("trackers") or [])
+            task.torrent_files = list(meta.get("files") or [])
+
+            if self.torrent_files_list.count() > 0:
+                sel = []
+                for i in range(self.torrent_files_list.count()):
+                    it = self.torrent_files_list.item(i)
+                    if it.checkState() == Qt.CheckState.Checked:
+                        sel.append(int(it.data(Qt.ItemDataRole.UserRole)))
+                task.torrent_selected_files = sel
+
+            if self._torrent_options:
+                task.headers["torrent_options"] = dict(self._torrent_options)
 
             def _pc(t):
                 self._bridge.task_progress.emit(t.id)
@@ -263,6 +453,7 @@ class AddDownloadDialog(QDialog):
             task.progress_callback = _pc
             task.state_callback = _sc
 
+            self.added_task = task
             await self._queue.add(task)
             self._bridge.tasks_changed.emit()
             self._bridge.stats_changed.emit()
@@ -340,6 +531,7 @@ class AddDownloadDialog(QDialog):
             task.progress_callback = _pc
             task.state_callback = _sc
 
+            self.added_task = task
             await self._queue.add(task)
             self._bridge.tasks_changed.emit()
             self._bridge.stats_changed.emit()
@@ -389,6 +581,7 @@ class AddDownloadDialog(QDialog):
         task.progress_callback = _pc
         task.state_callback = _sc
 
+        self.added_task = task
         await self._queue.add(task)
         self._bridge.tasks_changed.emit()
         self._bridge.stats_changed.emit()

@@ -72,6 +72,7 @@ class SpiderMainWindow(QMainWindow):
         self.resize(1000, 700)
         self.setWindowFlags(Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.setAcceptDrops(True)
 
         self._setup_ui()
         self._apply_theme()
@@ -770,26 +771,83 @@ class SpiderMainWindow(QMainWindow):
     async def _handle_new_download(self, url: str):
         if not url:
             from ui.dialogs.add_download import AddDownloadDialog
-            AddDownloadDialog(self, self._engine, self._queue, self._bridge).exec()
+            dlg = AddDownloadDialog(self, self._engine, self._queue, self._bridge)
+            if dlg.exec() == AddDownloadDialog.DialogCode.Accepted:
+                added_task = getattr(dlg, "added_task", None)
+                if added_task and getattr(added_task, "download_mode", "") == "torrent":
+                    prog_dlg = DownloadProgressDialog(self, added_task, self._bridge, self._queue)
+                    prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
+                    prog_dlg.show()
             return
 
         try:
             from plugins.yt_dlp_plugin import YtDlpPlugin
-            from plugins.torrent_plugin import TorrentPlugin
+            from plugins.torrent_plugin import TorrentPlugin, parse_magnet_uri_basic
             from plugins.browser_extension import ExtensionIPCHandler
-            
-            url_lower = url.lower()
+            from plugins.plugin_base import PluginContext
+
+            url_lower = url.strip().lower()
+            path_only = url_lower.split("?", 1)[0]
             is_magnet = url_lower.startswith("magnet:")
-            is_torrent = url_lower.startswith("torrent:") or url_lower.endswith(".torrent")
+            is_torrent = (
+                url_lower.startswith("torrent:")
+                or path_only.endswith(".torrent")
+            )
             is_streaming = ExtensionIPCHandler.is_streaming_url(url) or YtDlpPlugin.is_streaming_url(url)
-            
-            # Detect magnet/torrent URLs and route to torrent handler
+
+            # Detect magnet/torrent URLs (including local .torrent files) and route to torrent handler
             if is_magnet or is_torrent:
-                dlg = DownloadFileInfoDialog(self, url, "torrent_download", 0)
+                torrent_info = {}
+                probed_name = "torrent_download"
+                probed_size = 0
+                if is_magnet:
+                    basic = parse_magnet_uri_basic(url)
+                    torrent_info = {
+                        "info_hash": basic.get("info_hash", ""),
+                        "trackers": list(basic.get("tr", [])),
+                        "name": basic.get("dn", ""),
+                    }
+                    if basic.get("dn"):
+                        probed_name = basic["dn"]
+                    elif basic.get("info_hash"):
+                        probed_name = f"magnet_{basic['info_hash'][:12]}"
+                else:
+                    try:
+                        t_plugin = TorrentPlugin()
+                        ctx = PluginContext.from_settings()
+                        meta = await asyncio.wait_for(t_plugin.get_metadata(url, ctx), timeout=6.0)
+                        if meta:
+                            torrent_info = dict(meta)
+                            if meta.get("name"):
+                                probed_name = meta["name"]
+                            if meta.get("size"):
+                                probed_size = int(meta["size"])
+                    except Exception:
+                        pass
+
+                dlg = DownloadFileInfoDialog(
+                    self,
+                    url,
+                    probed_name,
+                    probed_size,
+                    category="Torrents",
+                    stream_type="magnet" if is_magnet else "torrent",
+                    torrent_info=torrent_info,
+                )
                 if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
-                    protocol_options = getattr(dlg, 'protocol_options', None)
-                    await self._handle_torrent_download_with_queue(url, info["filename"], info["save_path"], "", {}, protocol_options)
+                    protocol_options = info.get("protocol_options") or getattr(dlg, 'protocol_options', None)
+                    await self._handle_torrent_download_with_queue(
+                        url,
+                        info["filename"],
+                        info["save_path"],
+                        "",
+                        {},
+                        protocol_options=protocol_options,
+                        selected_files=info.get("selected_files"),
+                        torrent_info=info.get("torrent_info") or torrent_info,
+                        total_size=info.get("size_bytes", probed_size),
+                    )
                 return
             
             plugin = YtDlpPlugin()
@@ -904,6 +962,8 @@ class SpiderMainWindow(QMainWindow):
             "stream_manifest_url": download_info.get("stream_manifest_url", ""),
             "stream_type": download_info.get("stream_type", ""),
             "download_mode": download_info.get("download_mode", ""),
+            "is_torrent": bool(download_info.get("is_torrent", False)),
+            "magnet_meta": download_info.get("magnet_meta") or {},
         }
 
         # Use ensure_future to schedule the async task
@@ -924,29 +984,100 @@ class SpiderMainWindow(QMainWindow):
             log = get_logger(__name__)
             
             # Check URL type
-            url_lower = url.lower()
+            url_lower = url.strip().lower()
+            url_path_lower = url_lower.split("?", 1)[0]
             is_youtube = "youtube.com" in url_lower or "youtu.be" in url_lower
             is_ftp = url_lower.startswith("ftp://") or url_lower.startswith("ftps://")
-            is_torrent_file_over_http = (url_lower.endswith(".torrent") and 
-                                          url_lower.startswith(("http://", "https://")))
+            is_torrent_file_over_http = (
+                url_path_lower.endswith(".torrent")
+                and url_lower.startswith(("http://", "https://"))
+            )
+            is_local_torrent = url_lower.startswith("file://") and url_path_lower.endswith(".torrent")
             is_magnet = url_lower.startswith("magnet:")
             is_true_torrent = url_lower.startswith("torrent:")
-            
-            log.info(f"URL type detection: is_youtube={is_youtube}, is_ftp={is_ftp}, is_torrent_file_over_http={is_torrent_file_over_http}, is_magnet={is_magnet}, is_true_torrent={is_true_torrent}")
-            
+            extra_meta = extra_meta or {}
+            is_torrent_flagged = (
+                bool(extra_meta.get("is_torrent"))
+                or extra_meta.get("download_mode") == "torrent"
+                or extra_meta.get("stream_type") in ("magnet", "torrent")
+            )
+
+            log.info(
+                f"URL type detection: is_youtube={is_youtube}, is_ftp={is_ftp}, "
+                f"is_torrent_file_over_http={is_torrent_file_over_http}, is_magnet={is_magnet}, is_true_torrent={is_true_torrent}"
+            )
+
             # Check if plugins can handle
             yt_plugin = YtDlpPlugin()
             ftp_plugin = FTPPlugin()
             torrent_plugin = TorrentPlugin()
-            
+
             yt_can_handle = yt_plugin.can_handle(url)
             ftp_can_handle = ftp_plugin.can_handle(url)
             torrent_can_handle = torrent_plugin.can_handle(url)
-            
+
             log.info(f"Plugin can_handle: yt={yt_can_handle}, ftp={ftp_can_handle}, torrent={torrent_can_handle}")
-            
+
+            # Handle magnet / .torrent / BitTorrent downloads before streaming fallback
+            if is_magnet or is_true_torrent or is_torrent_file_over_http or is_local_torrent or is_torrent_flagged or torrent_can_handle:
+                log.info("Routing to torrent/magnet download handler")
+                from plugins.torrent_plugin import parse_magnet_uri_basic
+                from plugins.plugin_base import PluginContext
+
+                torrent_info = {}
+                probed_name = filename or "torrent_download"
+                probed_size = 0
+                if is_magnet:
+                    basic = parse_magnet_uri_basic(url)
+                    torrent_info = {
+                        "info_hash": basic.get("info_hash", ""),
+                        "trackers": list(basic.get("tr", [])),
+                        "name": basic.get("dn", ""),
+                    }
+                    if basic.get("dn") and (not filename or filename in ("download", "torrent_download")):
+                        probed_name = basic["dn"]
+                    elif basic.get("info_hash") and (not filename or filename in ("download", "torrent_download")):
+                        probed_name = f"magnet_{basic['info_hash'][:12]}"
+                else:
+                    try:
+                        ctx = PluginContext.from_settings()
+                        ctx.extra = {"headers": headers or {}, "referrer": referrer or ""}
+                        meta = await asyncio.wait_for(torrent_plugin.get_metadata(url, ctx), timeout=6.0)
+                        if meta:
+                            torrent_info = dict(meta)
+                            if meta.get("name") and (not filename or filename in ("download", "torrent_download")):
+                                probed_name = meta["name"]
+                            if meta.get("size"):
+                                probed_size = int(meta["size"])
+                    except Exception:
+                        pass
+
+                dlg = DownloadFileInfoDialog(
+                    self,
+                    url,
+                    probed_name,
+                    probed_size,
+                    category="Torrents",
+                    stream_type="magnet" if is_magnet else "torrent",
+                    torrent_info=torrent_info,
+                )
+                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+                    info = dlg.get_info()
+                    protocol_options = info.get("protocol_options") or getattr(dlg, 'protocol_options', None)
+                    await self._handle_torrent_download_with_queue(
+                        url,
+                        info["filename"],
+                        info["save_path"],
+                        referrer,
+                        headers,
+                        protocol_options=protocol_options,
+                        selected_files=info.get("selected_files"),
+                        torrent_info=info.get("torrent_info") or torrent_info,
+                        total_size=info.get("size_bytes", probed_size),
+                    )
+                return
+
             # Handle streaming/video downloads
-            extra_meta = extra_meta or {}
             if is_youtube or is_streaming or hls_info or video_info or yt_can_handle:
                 log.info("Routing to streaming/video download handler")
                 probed_name = filename or "video_download"
@@ -1007,7 +1138,7 @@ class SpiderMainWindow(QMainWindow):
                         download_mode=extra_meta.get("download_mode", ""),
                     )
                 return
-            
+
             # Handle FTP downloads
             if is_ftp or ftp_can_handle:
                 log.info("Routing to FTP download handler")
@@ -1016,27 +1147,7 @@ class SpiderMainWindow(QMainWindow):
                     info = dlg.get_info()
                     await self._handle_plugin_download(url, info["filename"], info["save_path"], referrer, headers, "ftp", info["category"])
                 return
-            
-            # Handle magnet/true torrent downloads (not .torrent files over HTTP)
-            if is_magnet or is_true_torrent:
-                log.info("Routing to torrent/magnet download handler")
-                dlg = DownloadFileInfoDialog(self, url, filename or "torrent_download", 0)
-                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
-                    info = dlg.get_info()
-                    protocol_options = getattr(dlg, 'protocol_options', None)
-                    await self._handle_torrent_download_with_queue(url, info["filename"], info["save_path"], referrer, headers, protocol_options)
-                return
-            
-            # .torrent files over HTTP: route to torrent handler to download content, not the .torrent file
-            if is_torrent_file_over_http:
-                log.info("Routing .torrent file over HTTP to torrent download handler")
-                dlg = DownloadFileInfoDialog(self, url, filename or "torrent_download", 0)
-                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
-                    info = dlg.get_info()
-                    protocol_options = getattr(dlg, 'protocol_options', None)
-                    await self._handle_torrent_download_with_queue(url, info["filename"], info["save_path"], referrer, headers, protocol_options)
-                return
-            
+
             # Handle direct HTTP downloads
             log.info("Routing to direct HTTP download handler")
             await self._handle_direct_download(url, filename, save_path, referrer, headers)
@@ -1202,44 +1313,72 @@ class SpiderMainWindow(QMainWindow):
             QMessageBox.warning(self, "Streaming Download Error",
                 f"Failed to queue streaming download: {str(e)}")
 
-    async def _handle_torrent_download_with_queue(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, protocol_options: dict = None):
-        """Handle torrent/magnet download through the download queue (mirrors yt-dlp pattern)."""
+    async def _handle_torrent_download_with_queue(
+        self,
+        url: str,
+        filename: str,
+        save_path: str,
+        referrer: str,
+        headers: dict,
+        protocol_options: dict = None,
+        selected_files: list | None = None,
+        torrent_info: dict | None = None,
+        total_size: int = 0,
+    ):
+        """Handle torrent/magnet download through the download queue."""
         try:
+            from config.settings import get_download_directory
+            from plugins.torrent_plugin import parse_magnet_uri_basic
+
+            target_dir = save_path or get_download_directory()
+            Path(target_dir).mkdir(parents=True, exist_ok=True)
+
+            t_info = dict(torrent_info or {})
             task = self._queue.create_task(
                 url=url,
-                filename=filename,
-                save_path=save_path,
+                filename=filename or t_info.get("name") or "torrent_download",
+                save_path=target_dir,
                 category="Torrents",
                 referrer=referrer,
-                headers=headers
+                headers=dict(headers or {})
             )
-            
+
             task.download_mode = "torrent"
-            task.total_size = 0
-            
-            # Pass protocol options to task headers if provided
+            task.total_size = int(total_size or t_info.get("size") or 0)
+            task.torrent_info_hash = str(t_info.get("info_hash") or "")
+            task.torrent_files = list(t_info.get("files") or [])
+            task.torrent_trackers = list(t_info.get("trackers") or [])
+            if selected_files:
+                task.torrent_selected_files = [int(i) for i in selected_files]
+
+            if url.lower().startswith("magnet:") and not task.torrent_info_hash:
+                basic = parse_magnet_uri_basic(url)
+                task.torrent_info_hash = basic.get("info_hash", "")
+                if not task.torrent_trackers:
+                    task.torrent_trackers = list(basic.get("tr", []))
+
             if protocol_options:
-                if not hasattr(task, 'headers'):
+                if not hasattr(task, 'headers') or task.headers is None:
                     task.headers = {}
-                task.headers['torrent_options'] = protocol_options
-            
+                task.headers['torrent_options'] = dict(protocol_options)
+
             def _pc(t): self._bridge.task_progress.emit(t.id)
-            def _sc(t): 
-                self._bridge.tasks_changed.emit(); 
+            def _sc(t):
+                self._bridge.tasks_changed.emit()
                 self._bridge.stats_changed.emit()
             task.progress_callback = _pc
             task.state_callback = _sc
-            
+
             await self._queue.add(task)
             self._bridge.tasks_changed.emit()
-            
+
             prog_dlg = DownloadProgressDialog(self, task, self._bridge, self._queue)
             prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
             prog_dlg.show()
-                
+
         except Exception as e:
             from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Torrent Download Error", 
+            QMessageBox.warning(self, "Torrent Download Error",
                 f"Failed to queue torrent download: {str(e)}")
 
     async def _handle_streaming_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, hls_info: dict = None, video_info: dict = None):
@@ -1619,6 +1758,36 @@ class SpiderMainWindow(QMainWindow):
 
     def _check_updates(self):
         pass
+
+    def _extract_dropped_source(self, mime_data) -> str:
+        if mime_data.hasUrls():
+            for qurl in mime_data.urls():
+                local = qurl.toLocalFile()
+                if local and local.lower().endswith(".torrent"):
+                    return local
+                url_str = qurl.toString().strip()
+                if url_str.lower().startswith(("magnet:", "torrent:", "http://", "https://", "ftp://", "ftps://")):
+                    return url_str
+        if mime_data.hasText():
+            txt = mime_data.text().strip().splitlines()[0].strip()
+            low = txt.lower()
+            if low.startswith(("magnet:", "torrent:", "http://", "https://", "ftp://", "ftps://")) or low.split("?", 1)[0].endswith(".torrent"):
+                return txt
+        return ""
+
+    def dragEnterEvent(self, event):
+        if self._extract_dropped_source(event.mimeData()):
+            event.acceptProposedAction()
+        else:
+            super().dragEnterEvent(event)
+
+    def dropEvent(self, event):
+        src = self._extract_dropped_source(event.mimeData())
+        if src:
+            event.acceptProposedAction()
+            self._open_add_download(initial_url=src)
+        else:
+            super().dropEvent(event)
 
 
 

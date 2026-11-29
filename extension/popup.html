@@ -171,6 +171,55 @@
     .stream-badge.dash { background: #6d28d9; }
     .stream-badge.blob { background: #9f1239; }
     .stream-badge.ytdlp { background: #1f6feb; }
+    .stream-badge.magnet { background: #b45309; }
+    .stream-badge.torrent { background: #6d28d9; }
+
+    .quick-url-row {
+      display: flex;
+      gap: 6px;
+      margin-top: 10px;
+    }
+
+    .quick-url-input {
+      flex: 1;
+      background: #0d1117;
+      color: #e6edf3;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 11px;
+      outline: none;
+    }
+
+    .quick-url-input:focus {
+      border-color: #a371f7;
+    }
+
+    .quick-url-btn {
+      flex: 0 0 auto;
+      padding: 6px 10px;
+      font-size: 11px;
+      background: linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%);
+    }
+
+    .quick-url-btn:hover {
+      box-shadow: 0 4px 12px rgba(124, 58, 237, 0.4);
+    }
+
+    .mini-action-btn {
+      flex: 0 0 auto;
+      padding: 2px 8px;
+      font-size: 10px;
+      background: #21262d;
+      color: #fde68a;
+      border: 1px solid #78350f;
+      border-radius: 4px;
+      display: none;
+    }
+
+    .mini-action-btn.visible {
+      display: inline-flex;
+    }
 
     .quality-row {
       display: flex;
@@ -241,6 +290,14 @@
     .media-icon.audio {
       background: linear-gradient(135deg, #f59e0b 0%, #d97706 100%);
     }
+
+    .media-icon.magnet {
+      background: linear-gradient(135deg, #d97706 0%, #b45309 100%);
+    }
+
+    .media-icon.torrent {
+      background: linear-gradient(135deg, #7c3aed 0%, #5b21b6 100%);
+    }
     
     .media-icon.other {
       background: linear-gradient(135deg, #3b82f6 0%, #1d4ed8 100%);
@@ -282,6 +339,16 @@
       font-size: 10px;
       text-transform: uppercase;
       color: #c9d1d9;
+    }
+
+    .media-type.magnet {
+      background: #78350f;
+      color: #fde68a;
+    }
+
+    .media-type.torrent {
+      background: #4c1d95;
+      color: #ddd6fe;
     }
     
     .media-action {
@@ -370,7 +437,7 @@
     <img src="icons/icon48.png" alt="Spider Logo" class="header-icon">
     <div class="header-text">
       <h1>Spider Manager</h1>
-      <p>Video &amp; Stream Detector</p>
+      <p>Video, Stream &amp; Torrent Detector</p>
     </div>
   </div>
   
@@ -392,6 +459,11 @@
         </svg>
         Scan
       </button>
+    </div>
+
+    <div class="quick-url-row">
+      <input id="manual-url-input" class="quick-url-input" type="text" placeholder="Paste magnet:?xt=…, .torrent, or media URL…" />
+      <button id="download-manual-url" class="quick-url-btn">Add URL</button>
     </div>
 
     <div id="page-stream-card" class="page-stream-card">
@@ -416,13 +488,16 @@
 
   <div class="section">
     <div class="section-header">
-      <h2>Detected Streams &amp; Media</h2>
-      <span class="section-count" id="media-count">0</span>
+      <h2>Streams, Media &amp; Torrents</h2>
+      <div style="display:flex; align-items:center; gap:6px;">
+        <button id="download-all-magnets" class="mini-action-btn" title="Send all detected magnets and torrents to Spider Manager">Queue All Torrents</button>
+        <span class="section-count" id="media-count">0</span>
+      </div>
     </div>
     <div id="media-list" class="media-list">
       <div class="status">
         <div class="status-icon">&#128269;</div>
-        <div>Scanning page for streaming videos...</div>
+        <div>Scanning page for videos, streams &amp; magnets...</div>
       </div>
     </div>
   </div>

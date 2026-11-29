@@ -292,6 +292,23 @@ class PropertiesWindow(QDialog):
         else:
             self.resume_label.setStyleSheet(self.resume_label.styleSheet() + " color: #ff0000;")
         technical_info_layout.addWidget(self.resume_label, 3, 1)
+
+        if getattr(self.task, 'download_mode', '') == 'torrent':
+            ih = getattr(self.task, 'torrent_info_hash', '') or 'Pending'
+            seeds = int(getattr(self.task, 'torrent_seeds', 0) or 0)
+            peers = int(getattr(self.task, 'torrent_peers', 0) or 0)
+            ratio = float(getattr(self.task, 'torrent_ratio', 0.0) or 0.0)
+            up = int(getattr(self.task, 'torrent_uploaded', 0) or 0)
+            tfiles = len(getattr(self.task, 'torrent_files', []) or [])
+            ttrackers = len(getattr(self.task, 'torrent_trackers', []) or [])
+            technical_info_layout.addWidget(QLabel("Info Hash:"), 4, 0)
+            ih_lbl = QLabel(ih)
+            ih_lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            technical_info_layout.addWidget(ih_lbl, 4, 1)
+            technical_info_layout.addWidget(QLabel("Swarm:"), 5, 0)
+            technical_info_layout.addWidget(QLabel(f"Seeds: {seeds} • Peers: {peers} • Ratio: {ratio:.2f} • Uploaded: {humanize.naturalsize(up, binary=True)}"), 5, 1)
+            technical_info_layout.addWidget(QLabel("Torrent Contents:"), 6, 0)
+            technical_info_layout.addWidget(QLabel(f"{tfiles} file(s) • {ttrackers} tracker(s)"), 6, 1)
         
         technical_group.setLayout(technical_info_layout)
         technical_layout.addWidget(technical_group)

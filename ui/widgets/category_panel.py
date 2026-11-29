@@ -129,6 +129,7 @@ class CategoryPanel(QWidget):
             (icons.get_icon(Icons.FILE), "Documents", "Document"),
             (icons.get_icon(Icons.FILE_ARCHIVE), "Archives", "Archive"),
             (icons.get_icon(Icons.SETTINGS), "Programs", "Program"),
+            (icons.get_icon(Icons.LINK), "Torrents", "Torrents"),
         ]
         self.type_items: list[CategoryItem] = []
         for icon, label, cat in type_specs:

@@ -49,6 +49,7 @@ CAT_COLORS = {
     "Image": "#a371f7",
     "Archive": "#f78166",
     "Program": "#8b949e",
+    "Torrents": "#a371f7",
     "Other": "#8b949e",
 }
 CAT_BG_COLORS = {
@@ -58,6 +59,7 @@ CAT_BG_COLORS = {
     "Image": "rgba(163,113,247,0.12)",
     "Archive": "rgba(247,129,102,0.12)",
     "Program": "rgba(139,148,158,0.12)",
+    "Torrents": "rgba(163,113,247,0.12)",
     "Other": "rgba(139,148,158,0.12)",
 }
 
@@ -220,6 +222,7 @@ class DownloadModel(QAbstractTableModel):
                     "Document": Icons.FILE,
                     "Archive": Icons.FILE_ARCHIVE,
                     "Program": Icons.SETTINGS,
+                    "Torrents": Icons.LINK,
                 }
                 return icons.get_icon(cat_icons.get(task.category, Icons.FILE))
         
@@ -231,6 +234,8 @@ class DownloadModel(QAbstractTableModel):
             if col == 2:
                 if task.total_size > 0:
                     return humanize.naturalsize(task.total_size, binary=True)
+                if getattr(task, "download_mode", "") == "torrent" and st == "dl":
+                    return "Fetching…"
                 return "—"
             if col == 3:
                 if task.total_size > 0:
@@ -247,6 +252,10 @@ class DownloadModel(QAbstractTableModel):
                     return task.error[:24] + "…" if len(task.error) > 24 else task.error
                 if st == "ca":
                     return "cancelled"
+                if getattr(task, "download_mode", "") == "torrent" and st == "dl" and task.eta <= 0:
+                    status_txt = getattr(task, "torrent_status_text", "")
+                    if status_txt:
+                        return status_txt
                 return _fmt_eta(task.eta)
             if col == 6:
                 import time

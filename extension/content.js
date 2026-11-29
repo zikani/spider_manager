@@ -38,14 +38,32 @@ function escapeHTML(str) {
 }
 const escapeAttr = escapeHTML;
 
-// ─── Stream type detection ────────────────────────────────────────────────────
+// ─── Stream & magnet detection ───────────────────────────────────────────────
+function parseMagnetUri(url = "") {
+    const out = { dn: "", infoHash: "", trackerCount: 0, trackers: [] };
+    if (!url || !String(url).toLowerCase().startsWith("magnet:")) return out;
+    try {
+        const qIdx = url.indexOf("?");
+        const query = qIdx >= 0 ? url.slice(qIdx + 1) : "";
+        const params = new URLSearchParams(query);
+        const xt = params.get("xt") || "";
+        const m = xt.match(/urn:(?:btih|btmh):([a-zA-Z0-9]+)/i);
+        if (m) out.infoHash = m[1].toLowerCase();
+        out.dn = (params.get("dn") || "").trim();
+        out.trackers = params.getAll("tr").filter(Boolean);
+        out.trackerCount = out.trackers.length;
+    } catch {}
+    return out;
+}
+
 function detectStreamType(url = "") {
     if (!url) return "";
-    const u = url.toLowerCase();
+    const u = url.trim().toLowerCase();
+    const pathOnly = u.split("?")[0].split("#")[0];
     if (u.startsWith("blob:"))                                          return "blob";
     if (u.startsWith("ftp://") || u.startsWith("ftps://"))              return "ftp";
     if (u.startsWith("magnet:"))                                        return "magnet";
-    if (u.endsWith(".torrent"))                                         return "torrent";
+    if (u.startsWith("torrent:") || pathOnly.endsWith(".torrent"))      return "torrent";
     if (u.includes(".m3u8") || u.includes(".m3u") || u.includes("/hls/")) return "hls";
     if (u.includes(".mpd")  || u.includes("/dash/"))                    return "dash";
     return "";
@@ -266,14 +284,27 @@ function sanitizeFilename(name) {
 }
 
 function getSmartFilename(url, streamType) {
+    if (streamType === "magnet") {
+        const meta = parseMagnetUri(url);
+        if (meta.dn) return sanitizeFilename(meta.dn);
+        if (meta.infoHash) return `magnet_${meta.infoHash.slice(0, 12)}`;
+        return sanitizeFilename(extractPageTitle() || pageTitle || "magnet_download");
+    }
+    if (streamType === "torrent") {
+        try {
+            const pathPart = new URL(url, window.location.href).pathname;
+            const last = decodeURIComponent(pathPart.split("/").filter(Boolean).pop() || "");
+            if (last && last.toLowerCase().endsWith(".torrent")) {
+                return sanitizeFilename(last);
+            }
+        } catch {}
+        return sanitizeFilename(extractPageTitle() || pageTitle || "torrent_download") + ".torrent";
+    }
+
     const title = extractPageTitle() || pageTitle || "download";
     let ext = ".mp4";
-    
-    if (streamType === "torrent") {
-        ext = ".torrent";
-    } else if (streamType === "magnet") {
-        ext = ".torrent";  // Magnet links save as .torrent
-    } else if (streamType === "ftp") {
+
+    if (streamType === "ftp") {
         // Try to guess extension from URL
         if (/\.mp4(\?|$)/i.test(url))   ext = ".mp4";
         else if (/\.mp3(\?|$)/i.test(url))   ext = ".mp3";
@@ -652,6 +683,8 @@ function downloadUrl(streamUrl, originalUrl, streamType) {
     const isYouTube = url.includes("youtube.com") || url.includes("youtu.be");
 
     try {
+        const isTorrentLike = finalStreamType === "torrent" || finalStreamType === "magnet";
+        const magnetMeta = finalStreamType === "magnet" ? parseMagnetUri(url) : undefined;
         const payload = {
             url,
             filename:    getSmartFilename(url, finalStreamType),
@@ -662,12 +695,12 @@ function downloadUrl(streamUrl, originalUrl, streamType) {
                     ? (finalStreamType === "hls" ? "stream_hls"
                     : finalStreamType === "dash" ? "stream_dash"
                     : finalStreamType === "ftp" ? "direct"
-                    : finalStreamType === "torrent" ? "direct"
-                    : finalStreamType === "magnet" ? "direct"
+                    : isTorrentLike ? "torrent"
                     : "blob")
                     : "direct"),
+            ...(magnetMeta ? { magnetMeta } : {}),
         };
-        
+
         // Mark YouTube URLs for yt-dlp
         if (isYouTube) {
             payload.streamType = "youtube";
@@ -1156,13 +1189,15 @@ function collectPageMedia() {
         if (seen.has(url)) return;
         seen.add(url);
         const st = extra.streamType || detectStreamType(url);
+        const magnetMeta = st === "magnet" ? (extra.magnetMeta || parseMagnetUri(url)) : null;
         items.push({
             url,
-            type: extra.type || (st ? "stream" : "media"),
+            type: extra.type || (st === "magnet" || st === "torrent" ? "torrent" : (st ? "stream" : "media")),
             streamType: st,
-            contentType: extra.contentType || "",
-            title: extra.title || title,
+            contentType: extra.contentType || (st === "torrent" ? "application/x-bittorrent" : ""),
+            title: extra.title || (magnetMeta?.dn || title),
             blobUrl: extra.blobUrl || "",
+            ...(magnetMeta ? { magnetMeta } : {}),
         });
     };
 
@@ -1205,10 +1240,33 @@ function collectPageMedia() {
         if (m.content) pushItem(m.content, { contentType: "video/mp4" });
     });
 
+    // Anchors: streaming media + magnet links + .torrent links
     document.querySelectorAll('a[href]').forEach(a => {
-        const href = a.href || "";
-        if (/\.(m3u8|mpd|mp4|webm|mkv|mov|mp3|m4a)(\?|$)/i.test(href)) {
+        const href = (a.href || "").trim();
+        if (!href) return;
+        const st = detectStreamType(href);
+        if (st === "magnet" || st === "torrent") {
+            const linkLabel = (a.getAttribute("title") || a.textContent || "").replace(/\s*\[(MAGNET|TORRENT)\]\s*$/i, "").trim();
+            pushItem(href, {
+                type: "torrent",
+                streamType: st,
+                title: linkLabel || undefined,
+            });
+        } else if (/\.(m3u8|mpd|mp4|webm|mkv|mov|mp3|m4a)(\?|$)/i.test(href)) {
             pushItem(href);
+        }
+    });
+
+    // Common data-attribute magnet buttons on torrent indexers
+    document.querySelectorAll('[data-magnet], [data-clipboard-text^="magnet:"]').forEach(el => {
+        const mag = (el.getAttribute("data-magnet") || el.getAttribute("data-clipboard-text") || "").trim();
+        if (mag && mag.toLowerCase().startsWith("magnet:")) {
+            const label = (el.getAttribute("title") || el.textContent || "").trim();
+            pushItem(mag, {
+                type: "torrent",
+                streamType: "magnet",
+                title: label || undefined,
+            });
         }
     });
 

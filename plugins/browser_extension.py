@@ -243,6 +243,7 @@ class ExtensionIPCHandler:
 
                 from utils.url_parser import safe_filename_from_url, is_valid_url
                 from config.settings import get_download_directory
+                from plugins.torrent_plugin import parse_magnet_uri_basic
 
                 # Skip URL validation for magnet links (they're not HTTP/HTTPS)
                 if not url_lower.startswith('magnet:'):
@@ -250,7 +251,6 @@ class ExtensionIPCHandler:
                         log.error(f"URL validation failed: {url}")
                         return
 
-                filename = message.get("filename") or safe_filename_from_url(url)
                 referrer = message.get("referrer", "")
                 cookie_string = message.get("cookieString")
                 stream_type = message.get("streamType", "")
@@ -259,6 +259,29 @@ class ExtensionIPCHandler:
                 content_type = message.get("contentType", "")
                 fallback_ytdlp = message.get("fallbackYtdlp", False)
                 priority = "high" if msg_type == "DOWNLOAD_HIGH" else "normal"
+
+                url_path_lower = url_lower.split("?", 1)[0]
+                is_torrent = (
+                    url_lower.startswith(("magnet:", "torrent:"))
+                    or url_path_lower.endswith(".torrent")
+                    or stream_type in ("magnet", "torrent")
+                    or "bittorrent" in content_type.lower()
+                )
+                magnet_meta = parse_magnet_uri_basic(url) if url_lower.startswith("magnet:") else {}
+
+                filename = message.get("filename") or ""
+                if (not filename or filename in ("download", "torrent_download")) and magnet_meta.get("dn"):
+                    filename = magnet_meta["dn"]
+                if not filename:
+                    filename = (
+                        f"magnet_{magnet_meta['info_hash'][:12]}"
+                        if magnet_meta.get("info_hash")
+                        else safe_filename_from_url(url)
+                    )
+                if is_torrent and not stream_type:
+                    stream_type = "magnet" if url_lower.startswith("magnet:") else "torrent"
+                if is_torrent and (not download_mode or download_mode == "direct"):
+                    download_mode = "torrent"
                 
                 headers = {}
                 if cookie_string:
@@ -312,6 +335,7 @@ class ExtensionIPCHandler:
                     "method": message.get("method", "GET"),
                     "status_code": message.get("statusCode"),
                     "is_streaming": is_streaming,
+                    "is_torrent": is_torrent,
                     "stream_type": stream_type,
                     "download_mode": download_mode,
                     "blob_url": blob_url,
@@ -322,6 +346,7 @@ class ExtensionIPCHandler:
                     "selected_format_id": message.get("selectedFormatId") or message.get("formatId") or "",
                     "stream_manifest_url": manifest_url,
                     "page_title": message.get("pageTitle") or "",
+                    "magnet_meta": magnet_meta,
                 }
 
                 if hls_info:

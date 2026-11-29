@@ -6,11 +6,14 @@ BitTorrent protocol support plugin using libtorrent
 from __future__ import annotations
 
 import asyncio
+import base64
+import os
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
-from urllib.parse import urlparse, parse_qs
+from typing import Callable, Optional
+from urllib.parse import urlparse, parse_qs, unquote_plus
 
 from plugins.plugin_base import (
     SpiderPlugin,
@@ -26,485 +29,727 @@ from utils.url_parser import extract_filename
 
 log = get_logger(__name__)
 
+DEFAULT_DHT_ROUTERS = (
+    ("router.bittorrent.com", 6881),
+    ("dht.transmissionbt.com", 6881),
+    ("router.utorrent.com", 6881),
+    ("dht.aelitis.com", 6881),
+)
+
+_LT_STATE_LABELS = {
+    0: "Checking files",
+    1: "Downloading metadata",
+    2: "Downloading",
+    3: "Finished",
+    4: "Seeding",
+    5: "Allocating",
+    6: "Checking resume data",
+}
+
+
+def parse_magnet_uri_basic(magnet_url: str) -> dict:
+    """Parse a magnet: URI offline into name, info_hash, trackers, and web seeds."""
+    parsed = urlparse(magnet_url or "")
+    params = parse_qs(parsed.query)
+    xt = params.get("xt", [""])[0]
+    info_hash = ""
+    if "btih:" in xt.lower():
+        raw_hash = xt.split("btih:", 1)[1].strip()
+        if len(raw_hash) == 32:
+            try:
+                info_hash = base64.b32decode(raw_hash.upper()).hex()
+            except Exception:
+                info_hash = raw_hash.lower()
+        else:
+            info_hash = raw_hash.lower()
+    elif "btmh:" in xt.lower():
+        info_hash = xt.split("btmh:", 1)[1].strip().lower()
+
+    dn = unquote_plus(params.get("dn", [""])[0]).strip()
+    trackers = [unquote_plus(t) for t in params.get("tr", []) if t]
+    web_seeds = [unquote_plus(w) for w in params.get("ws", []) if w]
+    return {
+        "xt": xt,
+        "info_hash": info_hash,
+        "dn": dn,
+        "tr": trackers,
+        "ws": web_seeds,
+        "xs": params.get("xs", []),
+    }
+
+
+def _torrent_info_from_bytes(lt, torrent_data: bytes):
+    """Construct a libtorrent.torrent_info from raw .torrent bytes without external bencode deps."""
+    try:
+        return lt.torrent_info(torrent_data)
+    except Exception:
+        decoded = lt.bdecode(torrent_data)
+        return lt.torrent_info(decoded)
+
+
+def _extract_torrent_info_dict(torrent_info, trackers: list | None = None) -> dict:
+    """Convert a libtorrent.torrent_info object to a normalized metadata dictionary."""
+    files_storage = torrent_info.files()
+    file_list = []
+    pad_flag = getattr(files_storage, "flag_pad_file", None)
+    for i in range(files_storage.num_files()):
+        fpath = files_storage.file_path(i)
+        norm_path = fpath.replace("\\", "/")
+        is_pad = False
+        if pad_flag is not None and hasattr(files_storage, "file_flags"):
+            try:
+                is_pad = bool(files_storage.file_flags(i) & pad_flag)
+            except Exception:
+                is_pad = False
+        if not is_pad and ("/.pad/" in norm_path or norm_path.startswith(".pad/")):
+            is_pad = True
+        if is_pad:
+            continue
+        file_list.append({
+            "index": i,
+            "path": fpath,
+            "size": int(files_storage.file_size(i)),
+            "downloaded": 0,
+            "priority": 4,
+        })
+
+    info_hash = ""
+    try:
+        info_hashes = torrent_info.info_hashes()
+        info_hash = str(info_hashes.get_best())
+    except Exception:
+        try:
+            info_hash = str(torrent_info.info_hash())
+        except Exception:
+            info_hash = ""
+
+    tracker_urls: list[str] = []
+    if trackers:
+        for tr in trackers:
+            if isinstance(tr, dict) and tr.get("url"):
+                tracker_urls.append(str(tr["url"]))
+            elif hasattr(tr, "url"):
+                tracker_urls.append(str(tr.url))
+            elif isinstance(tr, str):
+                tracker_urls.append(tr)
+    else:
+        try:
+            for tr in torrent_info.trackers():
+                url = tr.get("url") if isinstance(tr, dict) else getattr(tr, "url", str(tr))
+                if url:
+                    tracker_urls.append(str(url))
+        except Exception:
+            pass
+
+    payload_size = sum(f["size"] for f in file_list) if file_list else int(torrent_info.total_size())
+    return {
+        "name": torrent_info.name(),
+        "size": payload_size,
+        "files": file_list,
+        "info_hash": info_hash,
+        "trackers": list(dict.fromkeys(tracker_urls)),
+        "piece_length": int(getattr(torrent_info, "piece_length", lambda: 0)()),
+        "num_pieces": int(getattr(torrent_info, "num_pieces", lambda: 0)()),
+    }
+
 
 @dataclass
 class TorrentOptions:
     """BitTorrent-specific download options"""
     max_connections: int = 50
     max_upload_slots: int = 8
-    download_rate_limit: int = 0  # 0 = unlimited
-    upload_rate_limit: int = 0  # 0 = unlimited
-    seed_ratio: float = 0.0  # 0 = don't seed
-    seed_time_limit: int = 0  # 0 = unlimited
+    download_rate_limit: int = 0  # KB/s, 0 = unlimited
+    upload_rate_limit: int = 0    # KB/s, 0 = unlimited
+    seed_ratio: float = 0.0       # 0 = don't seed after completion
+    seed_time_limit: int = 0      # seconds, 0 = unlimited / don't seed if seed_ratio == 0
     sequential_download: bool = False
     prioritize_first_last: bool = True
 
 
 class TorrentPlugin(SpiderPlugin):
     """BitTorrent protocol support plugin"""
-    
+
     CAPABILITIES = PluginCapability.DIRECT_DOWNLOAD | PluginCapability.RESUMABLE
-    
+
+    _shared_session = None
+    _session_lock = threading.Lock()
+
     def __init__(self):
         super().__init__()
         self._session = None
-    
+
     @property
     def name(self) -> str:
         return "torrent"
-    
+
     @property
     def description(self) -> str:
         return "BitTorrent protocol downloader with magnet link and peer management support"
-    
+
     @property
     def version(self) -> str:
         return "1.0.0"
-    
+
     @property
     def author(self) -> str:
         return "Spider Manager Team"
-    
+
     @property
     def capabilities(self) -> PluginCapability:
         return self.CAPABILITIES
-    
+
     @property
     def priority(self) -> int:
         return 55  # Higher than FTP, lower than yt-dlp
-    
+
     def can_handle(self, url: str) -> bool:
-        """Check if URL is torrent or magnet link"""
+        """Check if URL or local path is a torrent or magnet link."""
+        if not url or not isinstance(url, str):
+            return False
         try:
-            parsed = urlparse(url)
+            u = url.strip()
+            parsed = urlparse(u)
+            scheme = (parsed.scheme or "").lower()
+            path_lower = (parsed.path or "").lower()
             return (
-                parsed.scheme.lower() in ('magnet', 'torrent') or
-                url.lower().endswith('.torrent') or
-                parsed.path.lower().endswith('.torrent')
+                scheme in ("magnet", "torrent")
+                or u.lower().endswith(".torrent")
+                or path_lower.endswith(".torrent")
             )
         except Exception:
             return False
-    
+
     async def process(self, url: str, ctx: PluginContext) -> PluginResult:
-        """
-        Process torrent/magnet URL and return download descriptor.
-        
-        For torrents, we return a PluginResult with the torrent URL.
-        The actual download will be handled by the download engine
-        using libtorrent for the transfer.
-        """
+        """Process torrent/magnet URL and return download descriptor."""
         try:
-            # Check if libtorrent is available
             self._check_libtorrent()
-            
-            # Parse URL to determine type
-            if url.startswith('magnet:'):
+            if url.lower().startswith("magnet:"):
                 return await self._process_magnet(url, ctx)
-            else:
-                return await self._process_torrent_file(url, ctx)
-                
+            return await self._process_torrent_file(url, ctx)
         except PluginError:
             raise
         except Exception as exc:
             log.error("[Torrent] Failed to process URL %s: %s", url, exc)
             raise PluginError(f"Torrent processing failed: {exc}") from exc
-    
+
     def _import_libtorrent(self):
-        """Import libtorrent trying different possible package names"""
-        import importlib
-        lt = None
-        # Try different possible import names for libtorrent
-        for import_name in ['libtorrent', 'libtorrent_rasterbar']:
-            try:
-                lt = importlib.import_module(import_name)
-                log.info(f"Successfully imported libtorrent as {import_name}")
-                return lt
-            except ImportError:
-                continue
-        
-        return None
-    
+        """Import libtorrent trying different possible package names."""
+        try:
+            import libtorrent as lt
+            return lt
+        except ImportError:
+            pass
+        try:
+            import libtorrent_rasterbar as lt
+            return lt
+        except ImportError:
+            return None
+
     def _check_libtorrent(self):
-        """Check if libtorrent is available"""
+        """Check if libtorrent is available."""
         lt = self._import_libtorrent()
         if lt is None:
             raise PluginDependencyMissing(
                 "libtorrent",
-                install_hint="pip install python-libtorrent or pip install libtorrent"
+                install_hint="pip install python-libtorrent or pip install libtorrent",
             )
-    
+
+    def _get_or_create_session(self, lt, options: TorrentOptions | None = None):
+        """Return a shared, DHT-bootstrapped libtorrent session."""
+        with self._session_lock:
+            if TorrentPlugin._shared_session is None:
+                session = lt.session()
+                settings = {
+                    "listen_interfaces": "0.0.0.0:6881,0.0.0.0:0",
+                    "enable_dht": True,
+                    "enable_lsd": True,
+                    "enable_upnp": True,
+                    "enable_natpmp": True,
+                }
+                if options:
+                    settings["connections_limit"] = max(1, int(options.max_connections))
+                    settings["upload_slots_limit"] = max(1, int(options.max_upload_slots))
+                try:
+                    session.apply_settings(settings)
+                except Exception as exc:
+                    log.debug("[Torrent] Failed applying some session settings: %s", exc)
+                for host, port in DEFAULT_DHT_ROUTERS:
+                    try:
+                        session.add_dht_router(host, port)
+                    except Exception:
+                        pass
+                TorrentPlugin._shared_session = session
+            else:
+                session = TorrentPlugin._shared_session
+                if options:
+                    try:
+                        session.apply_settings({
+                            "connections_limit": max(1, int(options.max_connections)),
+                            "upload_slots_limit": max(1, int(options.max_upload_slots)),
+                        })
+                    except Exception:
+                        pass
+            self._session = session
+            return session
+
+    async def _fetch_torrent_bytes(self, url: str, ctx: PluginContext) -> bytes:
+        """Read .torrent bytes from local disk or HTTP(S)/torrent:// URL."""
+        u = url.strip()
+        if u.lower().startswith("file://"):
+            u = urlparse(u).path
+        if os.path.isfile(u):
+            return await asyncio.to_thread(Path(u).read_bytes)
+
+        fetch_url = u
+        if fetch_url.lower().startswith("torrent://"):
+            fetch_url = "https://" + fetch_url[len("torrent://"):]
+
+        parsed = urlparse(fetch_url)
+        if parsed.scheme.lower() not in ("http", "https"):
+            raise PluginError(f"Unsupported torrent source: {url}")
+
+        import aiohttp
+        headers = dict(ctx.extra.get("headers") or {})
+        proxy = getattr(ctx, "proxy", None) or None
+        timeout = aiohttp.ClientTimeout(total=30)
+        async with aiohttp.ClientSession(timeout=timeout) as http_session:
+            async with http_session.get(fetch_url, headers=headers, proxy=proxy, allow_redirects=True) as resp:
+                if resp.status >= 400:
+                    raise PluginError(f"Failed to fetch .torrent file: HTTP {resp.status}")
+                return await resp.read()
+
+    async def _add_torrent_source(
+        self,
+        lt,
+        session,
+        url: str,
+        save_path: str,
+        ctx: PluginContext,
+    ):
+        """Add magnet URI, HTTP(S) .torrent, or local .torrent file to a libtorrent session."""
+        if url.lower().startswith("magnet:"):
+            try:
+                params = lt.parse_magnet_uri(url)
+                params.save_path = save_path
+                return session.add_torrent(params)
+            except Exception:
+                return lt.add_magnet_uri(session, url, {"save_path": save_path})
+
+        torrent_data = await self._fetch_torrent_bytes(url, ctx)
+        torrent_info = _torrent_info_from_bytes(lt, torrent_data)
+        return session.add_torrent({"save_path": save_path, "ti": torrent_info})
+
     async def _process_magnet(self, url: str, ctx: PluginContext) -> PluginResult:
-        """Process magnet link"""
+        """Process magnet link (resolves metadata if peers respond quickly, falls back cleanly)."""
         try:
             lt = self._import_libtorrent()
             if lt is None:
                 raise PluginDependencyMissing(
                     "libtorrent",
-                    install_hint="pip install python-libtorrent or pip install libtorrent"
+                    install_hint="pip install python-libtorrent or pip install libtorrent",
                 )
-            
-            # Parse magnet link
+
             magnet_info = self._parse_magnet_link(url)
-            
-            # Create torrent session
-            session = lt.session()
-            settings = {
-                'listen_interfaces': '0.0.0.0:6881',
-                'enable_dht': True,
-                'enable_lsd': True,
-                'enable_upnp': True,
-                'enable_natpmp': True,
-            }
-            session.apply_settings(settings)
-            
-            # Add magnet link
-            handle = lt.add_magnet_uri(session, url, {'save_path': ctx.output_dir or '.'})
-            
-            # Wait for metadata to be downloaded
-            timeout = 60  # seconds
-            start_time = time.time()
-            while not handle.has_metadata():
-                await asyncio.sleep(1)
-                if time.time() - start_time > timeout:
-                    raise PluginError("Timeout waiting for torrent metadata")
-            
-            # Get torrent info
-            torrent_info = handle.get_torrent_info()
-            files = torrent_info.files()
-            
-            # Determine filename (use torrent name or first file)
-            torrent_name = torrent_info.name()
-            if files.num_files() == 1:
-                filename = files.file_path(0).split('/')[-1]
-            else:
-                filename = torrent_name
-            
-            # Calculate total size
-            total_size = torrent_info.total_size()
-            
-            # Build torrent options from context
             torrent_options = self._extract_torrent_options(ctx)
-            ctx.extra['torrent_options'] = torrent_options
-            
-            result = PluginResult(
-                url=url,
-                filename=filename,
-                download_mode=DownloadMode.TORRENT,
-                size=total_size,
-                plugin_name=self.name,
-                title=torrent_name,
+            ctx.extra["torrent_options"] = torrent_options
+
+            quick_name = magnet_info.get("dn") or (
+                f"magnet_{magnet_info['info_hash'][:12]}" if magnet_info.get("info_hash") else "torrent_download"
             )
-            
-            # If multiple files, mark as playlist
-            if files.num_files() > 1:
-                result.is_playlist = True
-                result.playlist_title = torrent_name
-                for i in range(files.num_files()):
-                    file_path = files.file_path(i)
-                    file_name = file_path.split('/')[-1]
-                    file_size = files.file_size(i)
-                    result.playlist_items.append(PluginResult(
-                        url=url,
-                        filename=file_name,
-                        download_mode=DownloadMode.TORRENT,
-                        size=file_size,
-                        plugin_name=self.name,
-                    ))
-            
-            log.info("[Torrent] Processed magnet: %s (size: %d bytes, files: %d)", 
-                     torrent_name, total_size, files.num_files())
-            return result
-            
+            metadata = None
+            timeout = float(ctx.extra.get("metadata_timeout", 20.0))
+            if timeout > 0:
+                try:
+                    metadata = await self._get_magnet_metadata(url, ctx, timeout=timeout)
+                except Exception as exc:
+                    log.debug("[Torrent] Metadata probe timed out/deferred for %s: %s", url, exc)
+
+            if metadata and metadata.get("name"):
+                result = PluginResult(
+                    url=url,
+                    filename=metadata["name"],
+                    download_mode=DownloadMode.TORRENT,
+                    size=int(metadata.get("size", 0)),
+                    plugin_name=self.name,
+                    title=metadata["name"],
+                )
+                files = metadata.get("files") or []
+                if len(files) > 1:
+                    result.is_playlist = True
+                    result.playlist_title = metadata["name"]
+                    for f in files:
+                        result.playlist_items.append(
+                            PluginResult(
+                                url=url,
+                                filename=Path(f["path"]).name,
+                                download_mode=DownloadMode.TORRENT,
+                                size=int(f.get("size", 0)),
+                                plugin_name=self.name,
+                            )
+                        )
+                return result
+
+            return PluginResult(
+                url=url,
+                filename=quick_name,
+                download_mode=DownloadMode.TORRENT,
+                size=0,
+                plugin_name=self.name,
+                title=quick_name,
+            )
+        except PluginError:
+            raise
         except Exception as exc:
             log.error("[Torrent] Failed to process magnet link %s: %s", url, exc)
             raise PluginError(f"Magnet link processing failed: {exc}") from exc
-    
+
     async def _process_torrent_file(self, url: str, ctx: PluginContext) -> PluginResult:
-        """Process torrent file URL"""
+        """Process .torrent file URL or local file path."""
         try:
             lt = self._import_libtorrent()
             if lt is None:
                 raise PluginDependencyMissing(
                     "libtorrent",
-                    install_hint="pip install python-libtorrent or pip install libtorrent"
+                    install_hint="pip install python-libtorrent or pip install libtorrent",
                 )
-            
-            # For torrent files, we need to download them first
-            # This is a simplified version - in production, you'd download the .torrent file
-            # and then parse it. For now, we'll return the URL and let the download engine handle it.
-            
-            filename = extract_filename(url)
-            if not filename or not filename.endswith('.torrent'):
-                filename = "download.torrent"
-            
-            # Build torrent options from context
+
             torrent_options = self._extract_torrent_options(ctx)
-            ctx.extra['torrent_options'] = torrent_options
-            
-            result = PluginResult(
+            ctx.extra["torrent_options"] = torrent_options
+
+            metadata = {}
+            try:
+                metadata = await self._get_torrent_file_metadata(url, ctx)
+            except Exception as exc:
+                log.debug("[Torrent] Metadata fetch failed for %s: %s", url, exc)
+
+            if metadata and metadata.get("name"):
+                result = PluginResult(
+                    url=url,
+                    filename=metadata["name"],
+                    download_mode=DownloadMode.TORRENT,
+                    size=int(metadata.get("size", 0)),
+                    plugin_name=self.name,
+                    title=metadata["name"],
+                )
+                files = metadata.get("files") or []
+                if len(files) > 1:
+                    result.is_playlist = True
+                    result.playlist_title = metadata["name"]
+                    for f in files:
+                        result.playlist_items.append(
+                            PluginResult(
+                                url=url,
+                                filename=Path(f["path"]).name,
+                                download_mode=DownloadMode.TORRENT,
+                                size=int(f.get("size", 0)),
+                                plugin_name=self.name,
+                            )
+                        )
+                return result
+
+            filename = extract_filename(url)
+            if not filename or filename == "download":
+                filename = "torrent_download"
+            if filename.lower().endswith(".torrent") and len(filename) > 8:
+                filename = filename[:-8]
+
+            return PluginResult(
                 url=url,
                 filename=filename,
                 download_mode=DownloadMode.TORRENT,
-                size=0,  # Size unknown until torrent is parsed
+                size=0,
                 plugin_name=self.name,
+                title=filename,
             )
-            
-            log.info("[Torrent] Processed torrent file: %s", url)
-            return result
-            
+        except PluginError:
+            raise
         except Exception as exc:
             log.error("[Torrent] Failed to process torrent file %s: %s", url, exc)
             raise PluginError(f"Torrent file processing failed: {exc}") from exc
-    
+
     def _parse_magnet_link(self, magnet_url: str) -> dict:
-        """Parse magnet link components"""
+        """Parse magnet link components."""
         parsed = urlparse(magnet_url)
         params = parse_qs(parsed.query)
-        
         return {
-            'xt': params.get('xt', [''])[0],  # Exact topic (info hash)
-            'dn': params.get('dn', [''])[0],  # Display name
-            'tr': params.get('tr', []),       # Trackers
-            'ws': params.get('ws', []),       # Web seeds
-            'xs': params.get('xs', []),       # Exact source
+            "xt": params.get("xt", [""])[0],
+            "dn": params.get("dn", [""])[0],
+            "tr": params.get("tr", []),
+            "ws": params.get("ws", []),
+            "xs": params.get("xs", []),
         }
-    
+
     def _extract_torrent_options(self, ctx: PluginContext) -> TorrentOptions:
-        """Extract torrent options from context"""
+        """Extract torrent options from context."""
+        extra = ctx.extra or {}
+        if isinstance(extra.get("torrent"), dict):
+            nested = extra["torrent"]
+        else:
+            nested = {}
+
+        def _get(k1: str, k2: str, default):
+            if k1 in extra:
+                return extra[k1]
+            if k2 in extra:
+                return extra[k2]
+            if k2 in nested:
+                return nested[k2]
+            return default
+
         return TorrentOptions(
-            max_connections=ctx.extra.get('torrent_max_connections', 50),
-            max_upload_slots=ctx.extra.get('torrent_max_upload_slots', 8),
-            download_rate_limit=ctx.extra.get('torrent_download_limit', 0),
-            upload_rate_limit=ctx.extra.get('torrent_upload_limit', 0),
-            seed_ratio=ctx.extra.get('torrent_seed_ratio', 0.0),
-            seed_time_limit=ctx.extra.get('torrent_seed_time', 0),
-            sequential_download=ctx.extra.get('torrent_sequential', False),
-            prioritize_first_last=ctx.extra.get('torrent_prioritize_first_last', True),
+            max_connections=int(_get("torrent_max_connections", "max_connections", 50)),
+            max_upload_slots=int(_get("torrent_max_upload_slots", "max_upload_slots", 8)),
+            download_rate_limit=int(_get("torrent_download_limit", "download_limit", 0)),
+            upload_rate_limit=int(_get("torrent_upload_limit", "upload_limit", 0)),
+            seed_ratio=float(_get("torrent_seed_ratio", "seed_ratio", 0.0)),
+            seed_time_limit=int(_get("torrent_seed_time", "seed_time", 0)),
+            sequential_download=bool(_get("torrent_sequential", "sequential", False)),
+            prioritize_first_last=bool(_get("torrent_prioritize_first_last", "prioritize_first_last", True)),
         )
-    
+
     async def get_metadata(self, url: str, ctx: PluginContext) -> dict:
-        """
-        Get torrent metadata.
-        
-        Returns:
-            dict with keys: name, size, files, info_hash, trackers
-        """
+        """Get torrent metadata: {name, size, files, info_hash, trackers}."""
         try:
             lt = self._import_libtorrent()
             if lt is None:
-                return {'name': '', 'size': 0, 'files': [], 'info_hash': '', 'trackers': []}
-            
-            if url.startswith('magnet:'):
+                return {"name": "", "size": 0, "files": [], "info_hash": "", "trackers": []}
+
+            if url.lower().startswith("magnet:"):
                 return await self._get_magnet_metadata(url, ctx)
-            else:
-                return await self._get_torrent_file_metadata(url, ctx)
-                
+            return await self._get_torrent_file_metadata(url, ctx)
         except Exception as exc:
             log.error("[Torrent] Failed to get metadata for %s: %s", url, exc)
-            return {'name': '', 'size': 0, 'files': [], 'info_hash': '', 'trackers': []}
-    
-    async def _get_magnet_metadata(self, url: str, ctx: PluginContext) -> dict:
-        """Get metadata from magnet link"""
+            return {"name": "", "size": 0, "files": [], "info_hash": "", "trackers": []}
+
+    async def _get_magnet_metadata(
+        self,
+        url: str,
+        ctx: PluginContext,
+        timeout: float = 25.0,
+    ) -> dict:
+        """Fetch metadata from magnet link peers/DHT."""
+        lt = self._import_libtorrent()
+        if lt is None:
+            return {"name": "", "size": 0, "files": [], "info_hash": "", "trackers": []}
+
+        import tempfile
+        session = self._get_or_create_session(lt)
+        temp_dir = ctx.output_dir or tempfile.gettempdir()
+        handle = await self._add_torrent_source(lt, session, url, temp_dir, ctx)
+
         try:
-            lt = self._import_libtorrent()
-            if lt is None:
-                return {'name': '', 'size': 0, 'files': [], 'info_hash': '', 'trackers': []}
-            
-            session = lt.session()
-            settings = {
-                'listen_interfaces': '0.0.0.0:6881',
-                'enable_dht': True,
-                'enable_lsd': True,
-            }
-            session.apply_settings(settings)
-            
-            handle = lt.add_magnet_uri(session, url, {'save_path': ctx.output_dir or '.'})
-            
-            # Wait for metadata
-            timeout = 60
-            start_time = time.time()
+            start_time = time.monotonic()
             while not handle.has_metadata():
-                await asyncio.sleep(1)
-                if time.time() - start_time > timeout:
+                await asyncio.sleep(0.5)
+                if time.monotonic() - start_time > timeout:
                     raise PluginError("Timeout waiting for torrent metadata")
-            
-            torrent_info = handle.get_torrent_info()
-            files = torrent_info.files()
-            
-            file_list = []
-            for i in range(files.num_files()):
-                file_list.append({
-                    'path': files.file_path(i),
-                    'size': files.file_size(i),
-                })
-            
-            return {
-                'name': torrent_info.name(),
-                'size': torrent_info.total_size(),
-                'files': file_list,
-                'info_hash': str(torrent_info.info_hash()),
-                'trackers': list(handle.trackers()),
-            }
-            
-        except Exception as exc:
-            log.error("[Torrent] Failed to get magnet metadata: %s", exc)
-            raise PluginError(f"Failed to get magnet metadata: {exc}") from exc
-    
+
+            torrent_info = handle.torrent_file() if hasattr(handle, "torrent_file") else handle.get_torrent_info()
+            return _extract_torrent_info_dict(torrent_info, trackers=list(handle.trackers()))
+        finally:
+            try:
+                session.remove_torrent(handle)
+            except Exception:
+                pass
+
     async def _get_torrent_file_metadata(self, url: str, ctx: PluginContext) -> dict:
-        """Get metadata from torrent file"""
-        try:
-            lt = self._import_libtorrent()
-            if lt is None:
-                return {'name': '', 'size': 0, 'files': [], 'info_hash': '', 'trackers': []}
-            
-            # For torrent files, we'd need to download and parse them
-            # This is a placeholder - in production, download the file first
-            return {
-                'name': '',
-                'size': 0,
-                'files': [],
-                'info_hash': '',
-                'trackers': [],
-            }
-            
-        except Exception as exc:
-            log.error("[Torrent] Failed to get torrent file metadata: %s", exc)
-            raise PluginError(f"Failed to get torrent file metadata: {exc}") from exc
-    
+        """Fetch and parse .torrent file metadata."""
+        lt = self._import_libtorrent()
+        if lt is None:
+            return {"name": "", "size": 0, "files": [], "info_hash": "", "trackers": []}
+
+        torrent_data = await self._fetch_torrent_bytes(url, ctx)
+        torrent_info = _torrent_info_from_bytes(lt, torrent_data)
+        return _extract_torrent_info_dict(torrent_info)
+
     async def download_torrent(
         self,
         url: str,
         save_path: Path,
         ctx: PluginContext,
-        progress_callback=None,
+        progress_callback: Optional[Callable[[dict], None]] = None,
+        handle_callback: Optional[Callable[[object], None]] = None,
     ) -> Path:
-        """
-        Download torrent using libtorrent.
-        
-        Args:
-            url: Magnet link or torrent file URL
-            save_path: Directory to save files
-            ctx: Plugin context
-            progress_callback: Optional callback for progress updates
-            
-        Returns:
-            Path to downloaded files
-        """
+        """Download torrent or magnet link using libtorrent."""
+        lt = self._import_libtorrent()
+        if lt is None:
+            raise PluginDependencyMissing(
+                "libtorrent",
+                install_hint="pip install python-libtorrent or pip install libtorrent",
+            )
+
+        options = self._extract_torrent_options(ctx)
+        session = self._get_or_create_session(lt, options)
+        os.makedirs(save_path, exist_ok=True)
+
+        handle = await self._add_torrent_source(lt, session, url, str(save_path), ctx)
+        if handle_callback:
+            handle_callback(handle)
+
+        if options.download_rate_limit > 0:
+            handle.set_download_limit(options.download_rate_limit * 1024)
+        if options.upload_rate_limit > 0:
+            handle.set_upload_limit(options.upload_rate_limit * 1024)
+
+        selected_files = ctx.extra.get("selected_files")
+        priorities_applied = False
+        cancelled = False
+
         try:
-            lt = self._import_libtorrent()
-            if lt is None:
-                raise PluginDependencyMissing(
-                    "libtorrent",
-                    install_hint="pip install python-libtorrent or pip install libtorrent"
-                )
-            
-            options = self._extract_torrent_options(ctx)
-            
-            # Create session
-            session = lt.session()
-            settings = {
-                'listen_interfaces': '0.0.0.0:6881',
-                'enable_dht': True,
-                'enable_lsd': True,
-                'enable_upnp': True,
-                'enable_natpmp': True,
-                'connections_limit': options.max_connections,
-                'upload_slots_limit': options.max_upload_slots,
-            }
-            if options.download_rate_limit > 0:
-                settings['download_rate_limit'] = options.download_rate_limit * 1024
-            if options.upload_rate_limit > 0:
-                settings['upload_rate_limit'] = options.upload_rate_limit * 1024
-            session.apply_settings(settings)
-            
-            # Add torrent
-            if url.startswith('magnet:'):
-                handle = lt.add_magnet_uri(session, url, {'save_path': str(save_path)})
-            else:
-                # For torrent files, check if it's an HTTP URL or local file
-                from urllib.parse import urlparse
-                parsed = urlparse(url)
-                
-                if parsed.scheme in ('http', 'https'):
-                    # Fetch .torrent file from HTTP URL
-                    import aiohttp
-                    async with aiohttp.ClientSession() as session_http:
-                        async with session_http.get(url) as response:
-                            if response.status != 200:
-                                raise PluginError(f"Failed to fetch .torrent file: HTTP {response.status}")
-                            torrent_data = await response.read()
-                    
-                    # Parse torrent data using bencode
-                    try:
-                        import bencodepy
-                        torrent_info = lt.torrent_info(bencodepy.decode(torrent_data))
-                    except ImportError:
-                        # Fallback to bencode if bencodepy not available
-                        import bencode
-                        torrent_info = lt.torrent_info(bencode.bdecode(torrent_data))
-                    
-                    handle = lt.add_torrent({'save_path': str(save_path), 'ti': torrent_info})
-                else:
-                    # Local file path
-                    handle = lt.add_torrent({'save_path': str(save_path), 'ti': lt.torrent_info(url)})
-            
-            # Set download priorities
-            if options.prioritize_first_last:
-                self._prioritize_first_last(handle)
-            
-            if options.sequential_download:
-                handle.set_sequential_download(True)
-            
-            # Download loop
-            while not handle.is_seed():
-                await asyncio.sleep(1)
-                
+            metadata_announced = False
+            while True:
                 status = handle.status()
-                
+
+                if getattr(status, "errc", None) and status.errc.value() != 0:
+                    raise PluginError(status.errc.message())
+
+                has_meta = handle.has_metadata()
+                torrent_name = ""
+                info_hash = ""
+                trackers: list[str] = []
+                files_list: list[dict] = []
+
+                if has_meta:
+                    ti = handle.torrent_file() if hasattr(handle, "torrent_file") else handle.get_torrent_info()
+                    torrent_name = ti.name()
+
+                    if not priorities_applied:
+                        fs = ti.files()
+                        num_files = fs.num_files()
+                        if selected_files is not None and num_files > 0:
+                            selected_set = {int(idx) for idx in selected_files}
+                            file_prios = [4 if i in selected_set else 0 for i in range(num_files)]
+                            handle.prioritize_files(file_prios)
+
+                        if options.prioritize_first_last:
+                            self._prioritize_first_last(handle)
+                        if options.sequential_download:
+                            handle.set_sequential_download(True)
+                        priorities_applied = True
+
+                    if not metadata_announced or progress_callback:
+                        meta_dict = _extract_torrent_info_dict(ti, trackers=list(handle.trackers()))
+                        info_hash = meta_dict["info_hash"]
+                        trackers = meta_dict["trackers"]
+                        try:
+                            f_prog = handle.file_progress()
+                        except Exception:
+                            f_prog = []
+                        try:
+                            f_prios = handle.get_file_priorities()
+                        except Exception:
+                            f_prios = []
+                        for f in meta_dict["files"]:
+                            raw_idx = int(f["index"])
+                            dl_b = int(f_prog[raw_idx]) if raw_idx < len(f_prog) else 0
+                            prio = int(f_prios[raw_idx]) if raw_idx < len(f_prios) else 4
+                            files_list.append({
+                                **f,
+                                "downloaded": dl_b,
+                                "priority": prio,
+                            })
+                        metadata_announced = True
+
+                state_code = int(status.state)
+                state_label = _LT_STATE_LABELS.get(state_code, "Downloading")
+                is_finished = bool(status.is_seeding or state_code in (3, 4))
+
+                all_dl = max(int(status.all_time_download), int(status.total_wanted_done))
+                all_ul = int(status.all_time_upload)
+                ratio = (all_ul / all_dl) if all_dl > 0 else 0.0
+
                 if progress_callback:
                     progress_callback({
-                        'total': status.total_wanted,
-                        'downloaded': status.total_wanted_done,
-                        'download_rate': status.download_rate,
-                        'upload_rate': status.upload_rate,
-                        'progress': status.progress * 100,
-                        'num_peers': status.num_peers,
-                        'num_seeds': status.num_seeds,
+                        "name": torrent_name,
+                        "info_hash": info_hash,
+                        "trackers": trackers,
+                        "files": files_list,
+                        "has_metadata": has_meta,
+                        "total": int(status.total_wanted),
+                        "downloaded": int(status.total_wanted_done),
+                        "download_rate": float(status.download_rate),
+                        "upload_rate": float(status.upload_rate),
+                        "all_time_upload": all_ul,
+                        "ratio": ratio,
+                        "progress": float(status.progress * 100.0),
+                        "num_peers": int(status.num_peers),
+                        "num_seeds": int(status.num_seeds),
+                        "status_text": state_label,
                     })
-                
-                # Check seed ratio/time limits
-                if options.seed_ratio > 0 and status.all_time_download > 0:
-                    ratio = status.all_time_upload / status.all_time_download
-                    if ratio >= options.seed_ratio:
+
+                if is_finished and has_meta:
+                    should_seed = options.seed_ratio > 0 or options.seed_time_limit > 0
+                    if not should_seed:
+                        break
+                    if options.seed_ratio > 0 and ratio >= options.seed_ratio:
                         log.info("[Torrent] Seed ratio reached: %.2f", ratio)
                         break
-                
-                if options.seed_time_limit > 0 and status.active_time >= options.seed_time_limit:
-                    log.info("[Torrent] Seed time limit reached: %d seconds", options.seed_time_limit)
-                    break
-            
+                    if options.seed_time_limit > 0 and getattr(status, "seeding_time", status.active_time) >= options.seed_time_limit:
+                        log.info("[Torrent] Seed time limit reached: %d s", options.seed_time_limit)
+                        break
+
+                await asyncio.sleep(0.5)
+
             log.info("[Torrent] Download completed: %s", url)
             return save_path
-            
+
+        except asyncio.CancelledError:
+            cancelled = True
+            try:
+                handle.pause()
+            except Exception:
+                pass
+            raise
+        except PluginError:
+            raise
         except Exception as exc:
             log.error("[Torrent] Failed to download %s: %s", url, exc)
             raise PluginError(f"Torrent download failed: {exc}") from exc
-    
+        finally:
+            if not cancelled:
+                try:
+                    session.remove_torrent(handle)
+                except Exception:
+                    pass
+
+    @staticmethod
+    def remove_handle(handle, delete_files: bool = False):
+        """Remove an active handle from the shared libtorrent session."""
+        session = TorrentPlugin._shared_session
+        if session and handle:
+            try:
+                if delete_files:
+                    lt = TorrentPlugin()._import_libtorrent()
+                    opts = getattr(lt, "options_t", None)
+                    flag = getattr(opts, "delete_files", 1) if opts else 1
+                    session.remove_torrent(handle, flag)
+                else:
+                    session.remove_torrent(handle)
+            except Exception:
+                pass
+
     def _prioritize_first_last(self, handle):
-        """Prioritize first and last pieces for preview"""
+        """Prioritize first and last pieces of each file for fast media preview."""
         try:
-            torrent_info = handle.get_torrent_info()
-            file_storage = torrent_info.files()
-            
-            # Prioritize first 5% and last 5% of each file
+            ti = handle.torrent_file() if hasattr(handle, "torrent_file") else handle.get_torrent_info()
+            file_storage = ti.files()
+            piece_len = ti.piece_length()
+            num_pieces = ti.num_pieces()
+            if piece_len <= 0 or num_pieces <= 0:
+                return
+
             for i in range(file_storage.num_files()):
                 file_size = file_storage.file_size(i)
-                first_piece = int(file_size * 0.05 / torrent_info.piece_length())
-                last_piece = int(file_size * 0.95 / torrent_info.piece_length())
-                
-                # Set priority to 7 (highest)
-                for piece in range(first_piece, last_piece + 1):
-                    handle.piece_priority(piece, 7)
-                    
+                offset = file_storage.file_offset(i) if hasattr(file_storage, "file_offset") else 0
+                if file_size <= 0:
+                    continue
+                start_piece = max(0, min(num_pieces - 1, int(offset // piece_len)))
+                end_piece = max(0, min(num_pieces - 1, int((offset + file_size - 1) // piece_len)))
+                span = end_piece - start_piece + 1
+                edge = max(1, min(10, int(span * 0.05)))
+                for p in range(start_piece, min(end_piece + 1, start_piece + edge)):
+                    handle.piece_priority(p, 7)
+                for p in range(max(start_piece, end_piece - edge + 1), end_piece + 1):
+                    handle.piece_priority(p, 7)
         except Exception as exc:
             log.warning("[Torrent] Failed to set piece priorities: %s", exc)
