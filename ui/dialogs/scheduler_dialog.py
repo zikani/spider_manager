@@ -8,16 +8,18 @@ from PyQt6.QtWidgets import (
     QTimeEdit, QPushButton, QGroupBox, QFormLayout
 )
 from config import settings as app_settings
+from ui.widgets.frameless_dialog import FramelessDialog
 
-class SchedulerDialog(QDialog):
+
+class SchedulerDialog(FramelessDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Scheduler")
-        self.resize(400, 300)
+        self.resize(420, 340)
         self._setup_ui()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
 
         sched_group = QGroupBox("Download Schedule")
         sched_layout = QFormLayout(sched_group)

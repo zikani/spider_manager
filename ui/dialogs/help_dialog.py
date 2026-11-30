@@ -15,17 +15,18 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 
 from config.constants import APP_NAME, APP_VERSION
+from ui.widgets.frameless_dialog import FramelessDialog
 
 
-class HelpDialog(QDialog):
+class HelpDialog(FramelessDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Help")
-        self.resize(800, 600)
+        self.resize(820, 620)
         self._setup_ui()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         
         self.tab_widget = QTabWidget()
         self._create_tabs()

@@ -8,17 +8,19 @@ from PyQt6.QtWidgets import (
     QSpinBox, QPushButton
 )
 from config import settings as app_settings
+from ui.widgets.frameless_dialog import FramelessDialog
 
-class SpeedLimiterDialog(QDialog):
+
+class SpeedLimiterDialog(FramelessDialog):
     def __init__(self, parent, engine):
-        super().__init__(parent)
+        super().__init__(parent, resizable=False)
         self._engine = engine
         self.setWindowTitle("Speed Limiter")
-        self.resize(300, 150)
+        self.resize(360, 190)
         self._setup_ui()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
 
         self.limit_cb = QCheckBox("Enable Speed Limiter")
         current_limit = app_settings.get_speed_limit_kb()

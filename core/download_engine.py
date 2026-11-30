@@ -928,7 +928,7 @@ class DownloadEngine:
             target_id = str(task_id_or_limit)
             kbps = int(limit_kbps or 0)
         bps = kbps * 1024 if kbps > 0 else 0
-        self.speed_limiter.set_limit(bps)
+        self.speed_limiter.set_limit_bps(bps)
         for tid, handle in list(self._torrent_handles.items()):
             if target_id and tid != target_id:
                 continue

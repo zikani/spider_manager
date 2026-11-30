@@ -36,11 +36,12 @@ from utils.icon_manager import icons
 from resources.icons.icons import Icons
 from utils.logger import get_logger
 from core.tag_manager import TagManager, Tag
+from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 
 log = get_logger(__name__)
 
 
-class TagsDialog(QDialog):
+class TagsDialog(FramelessDialog):
     """User-friendly dialog for managing download tags."""
 
     # Signal when tags are modified
@@ -61,9 +62,8 @@ class TagsDialog(QDialog):
 
     def _setup_ui(self):
         """Setup the dialog UI."""
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(15)
+        layout = self.body_layout
+        layout.setSpacing(12)
 
         # Create splitter for resizable panels
         splitter = QSplitter(Qt.Orientation.Horizontal)
@@ -207,13 +207,14 @@ class TagsDialog(QDialog):
         editor_buttons_layout = QHBoxLayout()
         
         self.save_btn = QPushButton("Save Tag")
+        self.save_btn.setObjectName("primary")
         self.save_btn.setEnabled(False)
         self.save_btn.clicked.connect(self._save_tag)
         editor_buttons_layout.addWidget(self.save_btn)
         
         self.delete_btn = QPushButton("Delete Tag")
+        self.delete_btn.setObjectName("danger")
         self.delete_btn.setEnabled(False)
-        self.delete_btn.setStyleSheet("background-color: #ff5f57; color: white;")
         self.delete_btn.clicked.connect(self._delete_tag)
         editor_buttons_layout.addWidget(self.delete_btn)
         
@@ -244,7 +245,7 @@ class TagsDialog(QDialog):
             self._update_popular_tags()
         except Exception as e:
             log.error("Failed to load tags: %s", e)
-            QMessageBox.critical(self, "Error", f"Failed to load tags: {e}")
+            FramelessMessageBox.critical(self, "Error", f"Failed to load tags: {e}")
 
     def _populate_tag_table(self):
         """Populate tag table with current tags."""
@@ -379,7 +380,7 @@ class TagsDialog(QDialog):
         """Save tag from editor."""
         name = self.tag_name_input.text().strip()
         if not name:
-            QMessageBox.warning(self, "Warning", "Tag name cannot be empty")
+            FramelessMessageBox.warning(self, "Warning", "Tag name cannot be empty")
             return
         
         try:
@@ -388,7 +389,7 @@ class TagsDialog(QDialog):
                 self.selected_tag.color = getattr(self, 'current_color', '#3498db')
                 self.selected_tag.description = self.tag_description_input.toPlainText().strip()
                 self.tag_manager.update_tag(self.selected_tag)
-                QMessageBox.information(self, "Success", "Tag updated successfully")
+                FramelessMessageBox.information(self, "Success", "Tag updated successfully")
             else:
                 # Create new tag
                 tag = Tag(
@@ -397,23 +398,23 @@ class TagsDialog(QDialog):
                     description=self.tag_description_input.toPlainText().strip()
                 )
                 if self.tag_manager.create_tag(tag):
-                    QMessageBox.information(self, "Success", "Tag created successfully")
+                    FramelessMessageBox.information(self, "Success", "Tag created successfully")
                 else:
-                    QMessageBox.warning(self, "Warning", "Tag already exists")
+                    FramelessMessageBox.warning(self, "Warning", "Tag already exists")
             
             self._load_tags()
             self.tags_modified.emit()
             
         except Exception as e:
             log.error("Failed to save tag: %s", e)
-            QMessageBox.critical(self, "Error", f"Failed to save tag: {e}")
+            FramelessMessageBox.critical(self, "Error", f"Failed to save tag: {e}")
 
     def _delete_tag(self):
         """Delete selected tag."""
         if not self.selected_tag:
             return
         
-        reply = QMessageBox.question(
+        reply = FramelessMessageBox.question(
             self,
             "Confirm Delete",
             f"Are you sure you want to delete the tag '{self.selected_tag.name}'?\n\n"
@@ -427,12 +428,12 @@ class TagsDialog(QDialog):
                     self._load_tags()
                     self._clear_editor()
                     self.tags_modified.emit()
-                    QMessageBox.information(self, "Success", "Tag deleted successfully")
+                    FramelessMessageBox.information(self, "Success", "Tag deleted successfully")
                 else:
-                    QMessageBox.warning(self, "Not Found", "Tag not found")
+                    FramelessMessageBox.warning(self, "Not Found", "Tag not found")
             except Exception as e:
                 log.error("Failed to delete tag: %s", e)
-                QMessageBox.critical(self, "Error", f"Failed to delete tag: {e}")
+                FramelessMessageBox.critical(self, "Error", f"Failed to delete tag: {e}")
 
     def _import_tags(self):
         """Import tags from JSON file."""
@@ -445,7 +446,7 @@ class TagsDialog(QDialog):
         
         if file_path:
             try:
-                reply = QMessageBox.question(
+                reply = FramelessMessageBox.question(
                     self,
                     "Overwrite Existing Tags?",
                     "Do you want to overwrite existing tags with the same name?",
@@ -456,10 +457,10 @@ class TagsDialog(QDialog):
                 count = self.tag_manager.import_tags(file_path, overwrite=overwrite)
                 self._load_tags()
                 self.tags_modified.emit()
-                QMessageBox.information(self, "Success", f"Imported {count} tags")
+                FramelessMessageBox.information(self, "Success", f"Imported {count} tags")
             except Exception as e:
                 log.error("Failed to import tags: %s", e)
-                QMessageBox.critical(self, "Error", f"Failed to import tags: {e}")
+                FramelessMessageBox.critical(self, "Error", f"Failed to import tags: {e}")
 
     def _export_tags(self):
         """Export tags to JSON file."""
@@ -473,10 +474,10 @@ class TagsDialog(QDialog):
         if file_path:
             try:
                 self.tag_manager.export_tags(file_path)
-                QMessageBox.information(self, "Success", f"Tags exported to {file_path}")
+                FramelessMessageBox.information(self, "Success", f"Tags exported to {file_path}")
             except Exception as e:
                 log.error("Failed to export tags: %s", e)
-                QMessageBox.critical(self, "Error", f"Failed to export tags: {e}")
+                FramelessMessageBox.critical(self, "Error", f"Failed to export tags: {e}")
 
     def closeEvent(self, event):
         """Handle dialog close event."""

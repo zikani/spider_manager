@@ -81,6 +81,7 @@ def main():
     registry.load_defaults()
     
     app = QApplication(sys.argv)
+    app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(icons.get_icon(Icons.SPIDER_LOGO))
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)

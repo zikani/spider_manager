@@ -95,3 +95,12 @@ def get_free_space(path: str | Path) -> int:
 def format_size(num_bytes: int) -> str:
     """Human-readable binary size (``humanize.naturalsize`` with ``binary=True``)."""
     return humanize.naturalsize(max(0, int(num_bytes)), binary=True)
+
+
+def format_speed(bytes_per_sec: float | int) -> str:
+    """Human-readable transfer speed (e.g. '1.5 MiB/s')."""
+    bps = max(0.0, float(bytes_per_sec or 0))
+    if bps <= 0:
+        return "0 B/s"
+    return f"{humanize.naturalsize(int(bps), binary=True)}/s"
+

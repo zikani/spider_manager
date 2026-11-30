@@ -19,20 +19,21 @@ from PyQt6.QtCore import Qt, QUrl
 from PyQt6.QtGui import QDesktopServices, QFont, QPixmap
 
 from config.constants import APP_NAME, APP_VERSION, APP_DESCRIPTION, APP_AUTHOR, APP_URL
+from ui.widgets.frameless_dialog import FramelessDialog
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
 
 
-class AboutDialog(QDialog):
+class AboutDialog(FramelessDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("About")
-        self.resize(600, 500)
+        self.resize(620, 520)
         self.setModal(True)
         self._setup_ui()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         
         self.tab_widget = QTabWidget()
         self._create_tabs()
@@ -80,15 +81,14 @@ class AboutDialog(QDialog):
         
         info_layout = QVBoxLayout()
         
-        title_label = QLabel(f"<h2>{APP_NAME}</h2>")
-        title_label.setStyleSheet("color: #58a6ff; font-weight: bold;")
+        title_label = QLabel(APP_NAME)
+        title_label.setObjectName("dialogHeader")
         
-        version_label = QLabel(f"<h3>Version {APP_VERSION}</h3>")
-        version_label.setStyleSheet("color: #8b949e;")
+        version_label = QLabel(f"Version {APP_VERSION}")
+        version_label.setObjectName("mutedLabel")
         
         desc_label = QLabel(APP_DESCRIPTION)
         desc_label.setWordWrap(True)
-        desc_label.setStyleSheet("margin: 10px 0;")
         
         info_layout.addWidget(title_label)
         info_layout.addWidget(version_label)
@@ -102,34 +102,36 @@ class AboutDialog(QDialog):
         layout.addLayout(header_layout)
         
         links_frame = QFrame()
-        links_frame.setFrameStyle(QFrame.Shape.StyledPanel)
+        links_frame.setObjectName("cardPanel")
         links_layout = QVBoxLayout(links_frame)
+        links_layout.setSpacing(6)
         
-        links_label = QLabel("<b>Links:</b>")
+        links_label = QLabel("<b>Resources & Links</b>")
         links_layout.addWidget(links_label)
         
         website_btn = QPushButton("🌐 Official Website")
-        website_btn.setStyleSheet("text-align: left; padding: 8px;")
+        website_btn.setStyleSheet("text-align: left; padding: 8px 12px;")
         website_btn.clicked.connect(self._open_website)
         links_layout.addWidget(website_btn)
         
         docs_btn = QPushButton("📚 Documentation")
-        docs_btn.setStyleSheet("text-align: left; padding: 8px;")
+        docs_btn.setStyleSheet("text-align: left; padding: 8px 12px;")
         docs_btn.clicked.connect(self._open_documentation)
         links_layout.addWidget(docs_btn)
         
         source_btn = QPushButton("💻 Source Code")
-        source_btn.setStyleSheet("text-align: left; padding: 8px;")
+        source_btn.setStyleSheet("text-align: left; padding: 8px 12px;")
         source_btn.clicked.connect(self._open_source)
         links_layout.addWidget(source_btn)
         
         issue_btn = QPushButton("🐛 Report Issue")
-        issue_btn.setStyleSheet("text-align: left; padding: 8px;")
+        issue_btn.setStyleSheet("text-align: left; padding: 8px 12px;")
         issue_btn.clicked.connect(self._report_issue)
         links_layout.addWidget(issue_btn)
         
         layout.addWidget(links_frame)
         layout.addStretch()
+        return widget
 
     def _create_system_tab(self):
         widget = QWidget()

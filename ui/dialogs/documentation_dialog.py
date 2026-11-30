@@ -15,20 +15,21 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtCore import QUrl
 
 from config.constants import APP_NAME
+from ui.widgets.frameless_dialog import FramelessDialog
 
 
-class DocumentationDialog(QDialog):
+class DocumentationDialog(FramelessDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Documentation")
-        self.resize(700, 500)
+        self.resize(720, 520)
         self._setup_ui()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         
         header = QLabel(f"{APP_NAME} Documentation")
-        header.setStyleSheet("font-size: 18px; font-weight: bold; margin: 10px;")
+        header.setObjectName("dialogHeader")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(header)
         

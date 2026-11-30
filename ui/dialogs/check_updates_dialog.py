@@ -16,6 +16,7 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtCore import QUrl
 
 from config.constants import APP_NAME, APP_VERSION
+from ui.widgets.frameless_dialog import FramelessDialog
 
 
 class UpdateChecker(QThread):
@@ -61,22 +62,23 @@ class UpdateChecker(QThread):
             self.check_failed.emit(f"Failed to check for updates: {str(e)}")
 
 
-class CheckUpdatesDialog(QDialog):
+class CheckUpdatesDialog(FramelessDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Check for Updates")
-        self.resize(600, 400)
+        self.resize(600, 420)
         self.update_checker = None
         self._setup_ui()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         
         current_frame = QFrame()
+        current_frame.setObjectName("cardPanel")
         current_layout = QVBoxLayout(current_frame)
         
         current_label = QLabel(f"Current Version: {APP_VERSION}")
-        current_label.setStyleSheet("font-size: 14px; font-weight: bold;")
+        current_label.setStyleSheet("font-size: 14px; font-weight: 600;")
         current_layout.addWidget(current_label)
         
         self.status_label = QLabel("Checking for updates...")

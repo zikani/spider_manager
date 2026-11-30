@@ -47,6 +47,7 @@ from ui.system_tray import SystemTrayManager
 from ui.downloads_window import DownloadsWindow
 from ui.widgets.category_panel import CategoryPanel
 from ui.widgets.download_table import DownloadTable
+from ui.widgets.frameless_dialog import FramelessMessageBox
 from ui.widgets.speed_graph import SpeedGraph
 from ui.widgets.status_bar import DownloadStatusBar
 from ui.widgets.toolbar import DownloadToolbar
@@ -97,9 +98,21 @@ class SpiderMainWindow(QMainWindow):
         self.intercepted_download.connect(self._on_intercepted_download_slot)
 
         self._folder_opening = False
+        self._detached_dialogs: set = set()
+
+    def _track_detached_dialog(self, dlg) -> None:
+        self._detached_dialogs.add(dlg)
+        dlg.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
+        dlg.finished.connect(lambda _res=0, d=dlg: self._detached_dialogs.discard(d))
+        dlg.destroyed.connect(lambda _obj=None, d=dlg: self._detached_dialogs.discard(d))
+
+    def _show_progress_dialog(self, prog_dlg, detached: bool = False) -> None:
+        if detached:
+            self._track_detached_dialog(prog_dlg)
+        prog_dlg.show()
 
     def apply_saved_preferences(self) -> None:
-        apply_theme_to_window(self)
+        self._apply_theme()
         self._sync_clipboard_monitor()
         asyncio.ensure_future(self._queue.wake_dispatch())
 
@@ -146,59 +159,68 @@ class SpiderMainWindow(QMainWindow):
         title_bar_layout.addSpacing(8)
 
         controls_layout = QHBoxLayout()
-        controls_layout.setSpacing(8)
+        controls_layout.setSpacing(6)
         
-        self.minimize_btn = QLabel()
-        self.minimize_btn.setFixedSize(24, 24)
-        self.minimize_btn.setPixmap(icons.get_icon(Icons.MINIMIZE).pixmap(24, 24))
+        self.minimize_btn = QLabel("−")
+        self.minimize_btn.setFixedSize(26, 26)
         self.minimize_btn.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.minimize_btn.setStyleSheet("""
             QLabel {
-                background: #febc2e;
-                border-radius: 8px;
-                padding: 2px;
+                background: transparent;
+                color: #8b949e;
+                border-radius: 6px;
+                font-size: 14px;
+                font-weight: 600;
             }
             QLabel:hover {
-                background: #f7d39c;
+                background: rgba(139, 148, 158, 0.18);
+                color: #e6edf3;
             }
         """)
         self.minimize_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.minimize_btn.setToolTip("Minimize")
         self.minimize_btn.mousePressEvent = self.minimize_window
         controls_layout.addWidget(self.minimize_btn)
         
-        self.maximize_btn = QLabel()
-        self.maximize_btn.setFixedSize(24, 24)
-        self.maximize_btn.setPixmap(icons.get_icon(Icons.FULLSCREEN).pixmap(24, 24))
+        self.maximize_btn = QLabel("□")
+        self.maximize_btn.setFixedSize(26, 26)
         self.maximize_btn.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.maximize_btn.setStyleSheet("""
             QLabel {
-                background: #28c840;
-                border-radius: 8px;
-                padding: 2px;
+                background: transparent;
+                color: #8b949e;
+                border-radius: 6px;
+                font-size: 13px;
+                font-weight: 600;
             }
             QLabel:hover {
-                background: #6dd47d;
+                background: rgba(139, 148, 158, 0.18);
+                color: #e6edf3;
             }
         """)
         self.maximize_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.maximize_btn.setToolTip("Maximize / Restore")
         self.maximize_btn.mousePressEvent = self.toggle_maximize
         controls_layout.addWidget(self.maximize_btn)
         
-        self.close_btn = QLabel()
-        self.close_btn.setFixedSize(24, 24)
-        self.close_btn.setPixmap(icons.get_icon(Icons.STOP).pixmap(24, 24))
+        self.close_btn = QLabel("✕")
+        self.close_btn.setFixedSize(26, 26)
         self.close_btn.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.close_btn.setStyleSheet("""
             QLabel {
-                background: #ff5f57;
-                border-radius: 8px;
-                padding: 2px;
+                background: transparent;
+                color: #8b949e;
+                border-radius: 6px;
+                font-size: 13px;
+                font-weight: 600;
             }
             QLabel:hover {
-                background: #ff8b86;
+                background: #e5484d;
+                color: #ffffff;
             }
         """)
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.close_btn.setToolTip("Close")
         self.close_btn.mousePressEvent = self.close_window
         controls_layout.addWidget(self.close_btn)
         
@@ -253,6 +275,12 @@ class SpiderMainWindow(QMainWindow):
 
     def _apply_theme(self):
         apply_theme_to_window(self)
+        if hasattr(self, "category_panel"):
+            self.category_panel.apply_theme()
+        if hasattr(self, "speed_graph"):
+            self.speed_graph.apply_theme()
+        if hasattr(self, "status_bar"):
+            self.status_bar.apply_theme()
 
     def _wire_menus(self):
         file_menu = self._menu_bar.addMenu("File")
@@ -688,7 +716,9 @@ class SpiderMainWindow(QMainWindow):
         self.tray_manager = SystemTrayManager(self)
         self.tray_manager.show_window_requested.connect(self._restore_from_tray)
         self.tray_manager.quit_requested.connect(self.close)
-        self.tray_manager.add_url_requested.connect(self._open_add_download)
+        self.tray_manager.add_url_requested.connect(
+            lambda: self._open_add_download("", detached=(not self.isVisible() or self.isMinimized()))
+        )
         self.tray_manager.pause_all_requested.connect(self._pause_all)
         self.tray_manager.resume_all_requested.connect(self._resume_all)
         self.tray_manager.show_downloads_requested.connect(self._show_downloads_window)
@@ -765,19 +795,22 @@ class SpiderMainWindow(QMainWindow):
         task = self.download_table.download_model.task_at_row(row)
         return task.id if task else None
 
-    def _open_add_download(self, initial_url: str = ""):
-        asyncio.create_task(self._handle_new_download(initial_url))
+    def _open_add_download(self, initial_url: str | bool = "", detached: bool = False):
+        if isinstance(initial_url, bool):
+            initial_url = ""
+        asyncio.create_task(self._handle_new_download(initial_url, detached=detached))
 
-    async def _handle_new_download(self, url: str):
+    async def _handle_new_download(self, url: str, detached: bool = False):
+        dlg_parent = None if detached else self
         if not url:
             from ui.dialogs.add_download import AddDownloadDialog
-            dlg = AddDownloadDialog(self, self._engine, self._queue, self._bridge)
+            dlg = AddDownloadDialog(dlg_parent, self._engine, self._queue, self._bridge)
             if dlg.exec() == AddDownloadDialog.DialogCode.Accepted:
                 added_task = getattr(dlg, "added_task", None)
                 if added_task and getattr(added_task, "download_mode", "") == "torrent":
-                    prog_dlg = DownloadProgressDialog(self, added_task, self._bridge, self._queue)
+                    prog_dlg = DownloadProgressDialog(dlg_parent, added_task, self._bridge, self._queue)
                     prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
-                    prog_dlg.show()
+                    self._show_progress_dialog(prog_dlg, detached=detached)
             return
 
         try:
@@ -826,7 +859,7 @@ class SpiderMainWindow(QMainWindow):
                         pass
 
                 dlg = DownloadFileInfoDialog(
-                    self,
+                    dlg_parent,
                     url,
                     probed_name,
                     probed_size,
@@ -847,6 +880,7 @@ class SpiderMainWindow(QMainWindow):
                         selected_files=info.get("selected_files"),
                         torrent_info=info.get("torrent_info") or torrent_info,
                         total_size=info.get("size_bytes", probed_size),
+                        detached=detached,
                     )
                 return
             
@@ -876,7 +910,7 @@ class SpiderMainWindow(QMainWindow):
                 except Exception:
                     pass
                 dlg = DownloadFileInfoDialog(
-                    self,
+                    dlg_parent,
                     url,
                     probed_name,
                     probed_size,
@@ -898,6 +932,7 @@ class SpiderMainWindow(QMainWindow):
                         selected_format_id=info.get("selected_format_id", ""),
                         stream_manifest_url=probed_manifest_url,
                         stream_type=probed_stream_type,
+                        detached=detached,
                     )
                 return
             
@@ -905,7 +940,7 @@ class SpiderMainWindow(QMainWindow):
             filename = meta.get("filename", "download")
             size = int(meta.get("size", 0))
             
-            dlg = DownloadFileInfoDialog(self, url, filename, size)
+            dlg = DownloadFileInfoDialog(dlg_parent, url, filename, size)
             if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                 info = dlg.get_info()
                 task = self._queue.create_task(
@@ -927,18 +962,17 @@ class SpiderMainWindow(QMainWindow):
                 await self._queue.add(task)
                 self._bridge.tasks_changed.emit()
                 
-                prog_dlg = DownloadProgressDialog(self, task, self._bridge, self._queue)
+                prog_dlg = DownloadProgressDialog(dlg_parent, task, self._bridge, self._queue)
                 
                 prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
                 
-                prog_dlg.show()
+                self._show_progress_dialog(prog_dlg, detached=detached)
                 
         except Exception as e:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Error", f"Failed to probe URL: {str(e)}")
+            FramelessMessageBox.warning(dlg_parent, "Error", f"Failed to probe URL: {str(e)}")
 
     def _on_clipboard_url(self, url: str):
-        self._open_add_download(initial_url=url)
+        self._open_add_download(initial_url=url, detached=True)
 
     def _on_intercepted_download(self, download_info: dict):
         """Handle download intercepted from browser extension."""
@@ -1053,7 +1087,7 @@ class SpiderMainWindow(QMainWindow):
                         pass
 
                 dlg = DownloadFileInfoDialog(
-                    self,
+                    None,
                     url,
                     probed_name,
                     probed_size,
@@ -1074,6 +1108,7 @@ class SpiderMainWindow(QMainWindow):
                         selected_files=info.get("selected_files"),
                         torrent_info=info.get("torrent_info") or torrent_info,
                         total_size=info.get("size_bytes", probed_size),
+                        detached=True,
                     )
                 return
 
@@ -1110,7 +1145,7 @@ class SpiderMainWindow(QMainWindow):
                     except Exception:
                         pass
                 dlg = DownloadFileInfoDialog(
-                    self,
+                    None,
                     url,
                     probed_name,
                     probed_size,
@@ -1136,28 +1171,31 @@ class SpiderMainWindow(QMainWindow):
                         stream_manifest_url=probed_manifest_url,
                         stream_type=probed_stream_type,
                         download_mode=extra_meta.get("download_mode", ""),
+                        detached=True,
                     )
                 return
 
             # Handle FTP downloads
             if is_ftp or ftp_can_handle:
                 log.info("Routing to FTP download handler")
-                dlg = DownloadFileInfoDialog(self, url, filename or "ftp_download", 0)
+                dlg = DownloadFileInfoDialog(None, url, filename or "ftp_download", 0)
                 if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
-                    await self._handle_plugin_download(url, info["filename"], info["save_path"], referrer, headers, "ftp", info["category"])
+                    await self._handle_plugin_download(
+                        url, info["filename"], info["save_path"], referrer, headers, "ftp", info["category"], detached=True
+                    )
                 return
 
             # Handle direct HTTP downloads
             log.info("Routing to direct HTTP download handler")
-            await self._handle_direct_download(url, filename, save_path, referrer, headers)
+            await self._handle_direct_download(url, filename, save_path, referrer, headers, detached=True)
                 
         except Exception as e:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Error", f"Failed to handle intercepted download: {str(e)}")
+            FramelessMessageBox.warning(None, "Error", f"Failed to handle intercepted download: {str(e)}")
 
-    async def _handle_plugin_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, protocol: str, category: str = None):
+    async def _handle_plugin_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, protocol: str, category: str = None, detached: bool = False):
         """Handle plugin-based download (FTP, torrent) by adding to queue."""
+        dlg_parent = None if detached else self
         try:
             from plugins.plugin_base import PluginRegistry, PluginContext
             from core.queue_manager import DownloadState
@@ -1167,8 +1205,7 @@ class SpiderMainWindow(QMainWindow):
             plugin = registry.find(url)
             
             if not plugin:
-                from PyQt6.QtWidgets import QMessageBox
-                QMessageBox.warning(self, "Error", f"No plugin found for URL: {url}")
+                FramelessMessageBox.warning(dlg_parent, "Error", f"No plugin found for URL: {url}")
                 return
             
             # Use provided category or default based on protocol
@@ -1200,20 +1237,20 @@ class SpiderMainWindow(QMainWindow):
             self._bridge.tasks_changed.emit()
             
             # Show progress dialog
-            prog_dlg = DownloadProgressDialog(self, task, self._bridge, self._queue)
-            prog_dlg.show()
+            prog_dlg = DownloadProgressDialog(dlg_parent, task, self._bridge, self._queue)
+            self._show_progress_dialog(prog_dlg, detached=detached)
                 
         except Exception as e:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Error", f"Failed to handle plugin download: {str(e)}")
+            FramelessMessageBox.warning(dlg_parent, "Error", f"Failed to handle plugin download: {str(e)}")
 
-    async def _handle_direct_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict):
+    async def _handle_direct_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, detached: bool = False):
         """Handle direct HTTP download by showing dialog and adding to queue."""
+        dlg_parent = None if detached else self
         try:
             meta = await self._engine.probe(url, headers=headers)
             size = int(meta.get("size", 0))
             
-            dlg = DownloadFileInfoDialog(self, url, filename, size)
+            dlg = DownloadFileInfoDialog(dlg_parent, url, filename, size)
             if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                 info = dlg.get_info()
                 task = self._queue.create_task(
@@ -1237,13 +1274,12 @@ class SpiderMainWindow(QMainWindow):
                 await self._queue.add(task)
                 self._bridge.tasks_changed.emit()
                 
-                prog_dlg = DownloadProgressDialog(self, task, self._bridge, self._queue)
+                prog_dlg = DownloadProgressDialog(dlg_parent, task, self._bridge, self._queue)
                 prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
-                prog_dlg.show()
+                self._show_progress_dialog(prog_dlg, detached=detached)
                 
         except Exception as e:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Error", f"Failed to handle direct download: {str(e)}")
+            FramelessMessageBox.warning(dlg_parent, "Error", f"Failed to handle direct download: {str(e)}")
 
     async def _handle_streaming_download_with_queue(
         self,
@@ -1260,8 +1296,10 @@ class SpiderMainWindow(QMainWindow):
         stream_manifest_url: str = "",
         stream_type: str = "",
         download_mode: str = "",
+        detached: bool = False,
     ):
         """Handle streaming download through the download queue."""
+        dlg_parent = None if detached else self
         try:
             from config.settings import get_download_directory
             target_dir = save_path or get_download_directory()
@@ -1304,13 +1342,12 @@ class SpiderMainWindow(QMainWindow):
             await self._queue.add(task)
             self._bridge.tasks_changed.emit()
 
-            prog_dlg = DownloadProgressDialog(self, task, self._bridge, self._queue)
+            prog_dlg = DownloadProgressDialog(dlg_parent, task, self._bridge, self._queue)
             prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
-            prog_dlg.show()
+            self._show_progress_dialog(prog_dlg, detached=detached)
 
         except Exception as e:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Streaming Download Error",
+            FramelessMessageBox.warning(dlg_parent, "Streaming Download Error",
                 f"Failed to queue streaming download: {str(e)}")
 
     async def _handle_torrent_download_with_queue(
@@ -1324,8 +1361,10 @@ class SpiderMainWindow(QMainWindow):
         selected_files: list | None = None,
         torrent_info: dict | None = None,
         total_size: int = 0,
+        detached: bool = False,
     ):
         """Handle torrent/magnet download through the download queue."""
+        dlg_parent = None if detached else self
         try:
             from config.settings import get_download_directory
             from plugins.torrent_plugin import parse_magnet_uri_basic
@@ -1372,13 +1411,12 @@ class SpiderMainWindow(QMainWindow):
             await self._queue.add(task)
             self._bridge.tasks_changed.emit()
 
-            prog_dlg = DownloadProgressDialog(self, task, self._bridge, self._queue)
+            prog_dlg = DownloadProgressDialog(dlg_parent, task, self._bridge, self._queue)
             prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
-            prog_dlg.show()
+            self._show_progress_dialog(prog_dlg, detached=detached)
 
         except Exception as e:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Torrent Download Error",
+            FramelessMessageBox.warning(dlg_parent, "Torrent Download Error",
                 f"Failed to queue torrent download: {str(e)}")
 
     async def _handle_streaming_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, hls_info: dict = None, video_info: dict = None):
@@ -1413,17 +1451,14 @@ class SpiderMainWindow(QMainWindow):
             with concurrent.futures.ThreadPoolExecutor() as executor:
                 await asyncio.get_event_loop().run_in_executor(executor, run_ytdlp)
                 
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.information(self, "Download Complete", "Streaming download completed successfully.")
+            FramelessMessageBox.information(self, "Download Complete", "Streaming download completed successfully.")
                 
         except ImportError:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Missing Dependency", 
+            FramelessMessageBox.warning(self, "Missing Dependency", 
                 "yt-dlp is not installed. Streaming downloads require yt-dlp.\n\nInstall it with: pip install yt-dlp")
             await self._handle_direct_download(url, filename, save_path, referrer, headers)
         except Exception as e:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Streaming Download Error", 
+            FramelessMessageBox.warning(self, "Streaming Download Error", 
                 f"Failed to download streaming content: {str(e)}\n\nFalling back to direct download attempt.")
             await self._handle_direct_download(url, filename, save_path, referrer, headers)
 
@@ -1549,6 +1584,10 @@ class SpiderMainWindow(QMainWindow):
         
         # Cleanup is handled by main.py's cleanup function
         event.accept()
+        from PyQt6.QtWidgets import QApplication
+        app = QApplication.instance()
+        if app is not None and not app.quitOnLastWindowClosed():
+            app.quit()
 
     def minimize_window(self, event):
         self.showMinimized()
@@ -1639,7 +1678,7 @@ class SpiderMainWindow(QMainWindow):
         current = app_settings.get_ui_theme()
         new_theme = "light" if current == "dark" else "dark"
         app_settings.set_ui_theme(new_theme)
-        apply_theme_to_window(self)
+        self._apply_theme()
 
     
     def _clear_completed(self):
@@ -1753,10 +1792,6 @@ class SpiderMainWindow(QMainWindow):
         pass
 
     def _show_statistics(self):
-        pass
-
-
-    def _check_updates(self):
         pass
 
     def _extract_dropped_source(self, mime_data) -> str:

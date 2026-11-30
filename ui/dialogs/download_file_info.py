@@ -27,9 +27,10 @@ from utils.icon_manager import icons
 from resources.icons.icons import Icons
 from config import settings as app_settings
 from utils.file_categorizer import FileCategorizer, DownloadPathManager
+from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 
 
-class DownloadFileInfoDialog(QDialog):
+class DownloadFileInfoDialog(FramelessDialog):
     def __init__(
         self,
         parent,
@@ -43,7 +44,7 @@ class DownloadFileInfoDialog(QDialog):
         selected_quality: str = "",
         torrent_info: dict | None = None,
     ):
-        super().__init__(parent)
+        super().__init__(parent, stays_on_top=True, resizable=True)
         self.url = url
         self.size_bytes = int(size_bytes or 0)
         self.stream_type = (stream_type or "").strip()
@@ -95,20 +96,13 @@ class DownloadFileInfoDialog(QDialog):
             self.category = category
 
         self.setWindowTitle("Download File Info")
-        self.setMinimumWidth(560)
-        self.setWindowFlags(
-            Qt.WindowType.Dialog
-            | Qt.WindowType.CustomizeWindowHint
-            | Qt.WindowType.WindowTitleHint
-            | Qt.WindowType.WindowStaysOnTopHint
-        )
+        self.setMinimumWidth(580)
         self._setup_ui()
         self._load_remembered_directory()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         layout.setSpacing(12)
-        layout.setContentsMargins(15, 15, 15, 15)
 
         url_layout = QHBoxLayout()
         url_layout.addWidget(QLabel("URL:"))
@@ -267,7 +261,8 @@ class DownloadFileInfoDialog(QDialog):
         layout.addWidget(self.remember_cb)
 
         self.path_display = QLabel(app_settings.get_download_directory())
-        self.path_display.setStyleSheet("color: #8b949e; background: #161b22; padding: 5px; border-radius: 3px;")
+        self.path_display.setObjectName("pathCard")
+        self.path_display.setWordWrap(True)
         layout.addWidget(self.path_display)
 
         desc_layout = QHBoxLayout()
@@ -554,5 +549,4 @@ class DownloadFileInfoDialog(QDialog):
             if dlg.exec() == ProtocolOptionsDialog.DialogCode.Accepted:
                 self.protocol_options = dlg.get_options()
         except Exception as e:
-            from PyQt6.QtWidgets import QMessageBox
-            QMessageBox.warning(self, "Error", f"Failed to open protocol options: {str(e)}")
+            FramelessMessageBox.warning(self, "Error", f"Failed to open protocol options: {str(e)}")

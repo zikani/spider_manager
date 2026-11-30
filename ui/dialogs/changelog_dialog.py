@@ -18,20 +18,21 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtCore import QUrl
 
 from config.constants import APP_NAME, APP_VERSION
+from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 
 
-class ChangelogDialog(QDialog):
+class ChangelogDialog(FramelessDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Changelog")
-        self.resize(800, 600)
+        self.resize(820, 620)
         self._setup_ui()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         
         header = QLabel(f"{APP_NAME} Version History")
-        header.setStyleSheet("font-size: 18px; font-weight: bold; margin: 10px;")
+        header.setObjectName("dialogHeader")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(header)
         
@@ -403,8 +404,7 @@ Known Issues:
         clipboard = QApplication.clipboard()
         clipboard.setText(changelog_text)
         
-        from PyQt6.QtWidgets import QMessageBox
-        QMessageBox.information(self, "Changelog Copied", "Changelog copied to clipboard.")
+        FramelessMessageBox.information(self, "Changelog Copied", "Changelog copied to clipboard.")
 
     def _open_online_changelog(self):
         """Open online changelog in browser."""

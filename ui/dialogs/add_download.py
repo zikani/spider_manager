@@ -26,11 +26,12 @@ from core.download_engine import DownloadEngine
 from core.protocol_handler import UnsupportedProtocolError, normalize_url
 from core.queue_manager import QueueManager
 from ui.download_bridge import DownloadBridge
+from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 from utils.file_utils import sanitize_filename
 from utils.mime_detector import category_from_metadata
 
 
-class AddDownloadDialog(QDialog):
+class AddDownloadDialog(FramelessDialog):
     def __init__(
         self,
         parent,
@@ -59,7 +60,7 @@ class AddDownloadDialog(QDialog):
             self._detect_timer.start(150)
 
     def _build(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         layout.addWidget(QLabel("URL / Magnet / .torrent File"))
         url_row = QHBoxLayout()
         self.url_edit = QLineEdit()
@@ -379,10 +380,10 @@ class AddDownloadDialog(QDialog):
         try:
             url = normalize_url(raw)
         except UnsupportedProtocolError as e:
-            QMessageBox.warning(self, "Unsupported URL", str(e))
+            FramelessMessageBox.warning(self, "Unsupported URL", str(e))
             return
         except ValueError as e:
-            QMessageBox.warning(self, "Invalid URL", str(e))
+            FramelessMessageBox.warning(self, "Invalid URL", str(e))
             return
 
         save_path = self.path_edit.text().strip() or app_settings.get_download_directory()
@@ -486,7 +487,7 @@ class AddDownloadDialog(QDialog):
                 except Exception as e:
                     err_msg = str(e)
                     if "sign in to confirm" in err_msg.lower() or "not a bot" in err_msg.lower():
-                        QMessageBox.warning(
+                        FramelessMessageBox.warning(
                             self,
                             "YouTube Verification Required",
                             f"{err_msg}\n\n"
@@ -544,7 +545,7 @@ class AddDownloadDialog(QDialog):
         try:
             meta = await self._engine.probe(url)
         except Exception as e:
-            QMessageBox.warning(self, "Probe failed", str(e))
+            FramelessMessageBox.warning(self, "Probe failed", str(e))
             self.ok_btn.setEnabled(True)
             return
 

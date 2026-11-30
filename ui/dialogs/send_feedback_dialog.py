@@ -21,20 +21,21 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtCore import QUrl
 
 from config.constants import APP_NAME, APP_VERSION
+from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 
 
-class SendFeedbackDialog(QDialog):
+class SendFeedbackDialog(FramelessDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Send Feedback")
-        self.resize(600, 650)
+        self.resize(620, 680)
         self._setup_ui()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         
         header = QLabel("Send Feedback")
-        header.setStyleSheet("font-size: 18px; font-weight: bold; margin: 10px;")
+        header.setObjectName("dialogHeader")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(header)
         
@@ -73,7 +74,7 @@ class SendFeedbackDialog(QDialog):
         self.feedback_input = QTextEdit()
         self.feedback_input.setPlaceholderText(
             "Please share your thoughts, suggestions, or feedback...\n\n"
-            "We appreciate all feedback as it helps us improve {APP_NAME}!\n\n"
+            f"We appreciate all feedback as it helps us improve {APP_NAME}!\n\n"
             "Consider including:\n"
             "• What you like about the application\n"
             "• What could be improved\n"
@@ -205,20 +206,24 @@ class SendFeedbackDialog(QDialog):
         """Show preview of the feedback."""
         feedback = self._generate_feedback()
         
-        preview_dialog = QDialog(self)
+        preview_dialog = FramelessDialog(self)
         preview_dialog.setWindowTitle("Feedback Preview")
         preview_dialog.resize(700, 600)
         
-        layout = QVBoxLayout(preview_dialog)
+        layout = preview_dialog.body_layout
         
         preview_text = QTextEdit()
         preview_text.setPlainText(feedback)
         preview_text.setReadOnly(True)
         layout.addWidget(preview_text)
         
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
         close_btn = QPushButton("Close")
+        close_btn.setObjectName("primary")
         close_btn.clicked.connect(preview_dialog.accept)
-        layout.addWidget(close_btn)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
         
         preview_dialog.exec()
 
@@ -283,13 +288,13 @@ Include System Info: {self.include_system.isChecked()}
     def _send_feedback(self):
         """Send the feedback."""
         if not self.feedback_input.toPlainText().strip():
-            QMessageBox.warning(self, "Missing Information", 
+            FramelessMessageBox.warning(self, "Missing Information", 
                               "Please provide your feedback before sending.")
             return
         
         feedback = self._generate_feedback()
         
-        reply = QMessageBox.question(
+        reply = FramelessMessageBox.question(
             self, "Send Feedback",
             "Are you ready to send this feedback?\n\n"
             "Your feedback helps us improve Spider Manager for everyone!",
@@ -297,7 +302,7 @@ Include System Info: {self.include_system.isChecked()}
         )
         
         if reply == QMessageBox.StandardButton.Yes:
-            QMessageBox.information(
+            FramelessMessageBox.information(
                 self, "Feedback Sent",
                 "Thank you for your feedback!\n\n"
                 "We appreciate you taking the time to share your thoughts with us.\n"
@@ -317,4 +322,4 @@ Include System Info: {self.include_system.isChecked()}
         clipboard = QApplication.clipboard()
         clipboard.setText(feedback)
         
-        QMessageBox.information(self, "Copied", "Feedback copied to clipboard.")
+        FramelessMessageBox.information(self, "Copied", "Feedback copied to clipboard.")

@@ -17,13 +17,14 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtCore import QUrl
 
 from config.constants import APP_NAME
+from ui.widgets.frameless_dialog import FramelessDialog
 
 
-class TutorialDialog(QDialog):
+class TutorialDialog(FramelessDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Tutorial")
-        self.resize(800, 600)
+        self.resize(820, 620)
         self.current_step = 0
         self.tutorial_steps = self._get_tutorial_steps()
         self._setup_ui()
@@ -241,7 +242,7 @@ class TutorialDialog(QDialog):
         ]
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, len(self.tutorial_steps))
@@ -250,7 +251,7 @@ class TutorialDialog(QDialog):
         layout.addWidget(self.progress_bar)
         
         self.title_label = QLabel()
-        self.title_label.setStyleSheet("font-size: 16px; font-weight: bold;")
+        self.title_label.setObjectName("dialogHeader")
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.title_label)
         

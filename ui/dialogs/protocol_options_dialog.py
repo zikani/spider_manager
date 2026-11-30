@@ -21,11 +21,12 @@ from PyQt6.QtWidgets import (
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QIcon
 
+from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
 
 
-class ProtocolOptionsDialog(QDialog):
+class ProtocolOptionsDialog(FramelessDialog):
     """Protocol-specific download options dialog"""
     
     def __init__(self, protocol: str, parent=None):
@@ -34,11 +35,11 @@ class ProtocolOptionsDialog(QDialog):
         self.setup_ui()
         self.setWindowTitle(f"{protocol.upper()} Options")
         self.setWindowIcon(icons.get_icon(Icons.SPIDER_LOGO))
-        self.resize(500, 400)
+        self.resize(520, 440)
     
     def setup_ui(self):
         """Setup protocol-specific options"""
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         
         # Create tab widget for different protocol options
         self.tabs = QTabWidget()
@@ -59,13 +60,14 @@ class ProtocolOptionsDialog(QDialog):
         button_layout = QHBoxLayout()
         button_layout.addStretch()
         
-        ok_button = QPushButton("OK")
-        ok_button.clicked.connect(self.validate_and_accept)
-        button_layout.addWidget(ok_button)
-        
         cancel_button = QPushButton("Cancel")
         cancel_button.clicked.connect(self.reject)
         button_layout.addWidget(cancel_button)
+
+        ok_button = QPushButton("OK")
+        ok_button.setObjectName("primary")
+        ok_button.clicked.connect(self.validate_and_accept)
+        button_layout.addWidget(ok_button)
         
         layout.addLayout(button_layout)
     
@@ -341,7 +343,7 @@ class ProtocolOptionsDialog(QDialog):
         password = self.ftp_password.text()
         
         if username and not password:
-            reply = QMessageBox.question(
+            reply = FramelessMessageBox.question(
                 self,
                 "FTP Authentication",
                 "You provided a username but no password. Continue with anonymous password?",
@@ -352,7 +354,7 @@ class ProtocolOptionsDialog(QDialog):
         
         # Check timeout value
         if self.ftp_timeout.value() < 5:
-            QMessageBox.warning(
+            FramelessMessageBox.warning(
                 self,
                 "Invalid Timeout",
                 "Connection timeout must be at least 5 seconds."
@@ -365,7 +367,7 @@ class ProtocolOptionsDialog(QDialog):
         """Validate torrent options"""
         # Check connection limits
         if self.torrent_max_connections.value() < 1:
-            QMessageBox.warning(
+            FramelessMessageBox.warning(
                 self,
                 "Invalid Connections",
                 "Max connections must be at least 1."
@@ -373,7 +375,7 @@ class ProtocolOptionsDialog(QDialog):
             return False
         
         if self.torrent_max_upload_slots.value() < 1:
-            QMessageBox.warning(
+            FramelessMessageBox.warning(
                 self,
                 "Invalid Upload Slots",
                 "Max upload slots must be at least 1."
@@ -383,7 +385,7 @@ class ProtocolOptionsDialog(QDialog):
         # Check if both seed ratio and seed time are 0 (no seeding)
         if (self.torrent_seed_ratio.value() == 0.0 and 
             self.torrent_seed_time.value() == 0):
-            reply = QMessageBox.question(
+            reply = FramelessMessageBox.question(
                 self,
                 "No Seeding",
                 "You have disabled seeding. This may harm the torrent swarm. Continue?",

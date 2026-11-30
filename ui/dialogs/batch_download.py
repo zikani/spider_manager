@@ -22,9 +22,10 @@ from core.download_engine import DownloadEngine
 from core.protocol_handler import UnsupportedProtocolError, normalize_url
 from core.queue_manager import QueueManager
 from ui.download_bridge import DownloadBridge
+from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 
 
-class BatchDownloadDialog(QDialog):
+class BatchDownloadDialog(FramelessDialog):
     def __init__(
         self,
         parent,
@@ -37,11 +38,11 @@ class BatchDownloadDialog(QDialog):
         self._queue = queue
         self._bridge = bridge
         self.setWindowTitle("Batch download")
-        self.resize(520, 360)
+        self.resize(540, 400)
         self._build()
 
     def _build(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         layout.addWidget(QLabel("One URL per line"))
         self.urls_edit = QTextEdit()
         layout.addWidget(self.urls_edit, stretch=1)
@@ -79,7 +80,7 @@ class BatchDownloadDialog(QDialog):
     async def _do_add(self):
         lines = [ln.strip() for ln in self.urls_edit.toPlainText().splitlines() if ln.strip()]
         if not lines:
-            QMessageBox.information(self, "Batch", "No URLs entered.")
+            FramelessMessageBox.information(self, "Batch", "No URLs entered.")
             return
 
         save_path = self.path_edit.text().strip() or app_settings.get_download_directory()
@@ -158,7 +159,7 @@ class BatchDownloadDialog(QDialog):
         self._bridge.stats_changed.emit()
         self.add_btn.setEnabled(True)
         if errors:
-            QMessageBox.warning(
+            FramelessMessageBox.warning(
                 self,
                 "Batch complete with errors",
                 "\n".join(errors[:12]) + ("\n…" if len(errors) > 12 else ""),

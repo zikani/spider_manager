@@ -16,20 +16,21 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtCore import QUrl
 
 from config.constants import APP_NAME, APP_VERSION, APP_AUTHOR
+from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 
 
-class LicenseDialog(QDialog):
+class LicenseDialog(FramelessDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("License")
-        self.resize(800, 600)
+        self.resize(820, 620)
         self._setup_ui()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         
         header = QLabel(f"{APP_NAME} License Information")
-        header.setStyleSheet("font-size: 18px; font-weight: bold; margin: 10px;")
+        header.setObjectName("dialogHeader")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(header)
         
@@ -384,8 +385,7 @@ SOFTWARE."""
         clipboard = QApplication.clipboard()
         clipboard.setText(license_text)
         
-        from PyQt6.QtWidgets import QMessageBox
-        QMessageBox.information(self, "License Copied", "License text copied to clipboard.")
+        FramelessMessageBox.information(self, "License Copied", "License text copied to clipboard.")
 
     def _download_license(self):
         """Download license file."""

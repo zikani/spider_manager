@@ -1,11 +1,12 @@
 """
 progress_delegate.py - Custom progress bar cell renderer.
 """
-from PyQt6.QtCore import Qt, QRect, QPointF, QSize
-from PyQt6.QtGui import QPainter, QColor, QLinearGradient, QBrush, QIcon
-from PyQt6.QtWidgets import QStyledItemDelegate, QStyleOptionViewItem
+from PyQt6.QtCore import Qt, QRect, QPointF
+from PyQt6.QtGui import QPainter, QColor, QLinearGradient, QBrush
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
+from PyQt6.QtWidgets import QStyledItemDelegate
+from ui.themes.theme_manager import is_dark_theme
 
 STATE_SVG = {
     "dl": Icons.PLAY,
@@ -19,7 +20,9 @@ STATE_SVG = {
 
 class ProgressDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
+        dark = is_dark_theme()
         painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         progress = index.data(Qt.ItemDataRole.UserRole)
         if progress is None or not isinstance(progress, (int, float)):
             progress = 0
@@ -38,22 +41,22 @@ class ProgressDelegate(QStyledItemDelegate):
 
         bg_rect = option.rect.adjusted(2, 5, -2, -5)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor("#21262d"))
-        painter.drawRoundedRect(bg_rect, 5, 5)
+        painter.setBrush(QColor("#21262d" if dark else "#eaeef2"))
+        painter.drawRoundedRect(bg_rect, 6, 6)
 
         if state == "er":
-            fill_color = QColor("#f78166")
+            fill_color = QColor("#f78166" if dark else "#cf222e")
         elif state == "ca":
-            fill_color = QColor("#484f58")
+            fill_color = QColor("#484f58" if dark else "#8c959f")
         elif state == "ok":
             gradient = QLinearGradient(QPointF(bg_rect.topLeft()), QPointF(bg_rect.topRight()))
-            gradient.setColorAt(0, QColor("#238636"))
-            gradient.setColorAt(1, QColor("#3fb950"))
+            gradient.setColorAt(0, QColor("#238636" if dark else "#1a7f37"))
+            gradient.setColorAt(1, QColor("#3fb950" if dark else "#2da44e"))
             fill_color = QBrush(gradient)
         else:
             gradient = QLinearGradient(QPointF(bg_rect.topLeft()), QPointF(bg_rect.topRight()))
-            gradient.setColorAt(0, QColor("#1f6feb"))
-            gradient.setColorAt(1, QColor("#58a6ff"))
+            gradient.setColorAt(0, QColor("#1f6feb" if dark else "#0969da"))
+            gradient.setColorAt(1, QColor("#58a6ff" if dark else "#54aeff"))
             fill_color = QBrush(gradient)
 
         fill_width = bg_rect.width() * progress / 100
@@ -61,7 +64,7 @@ class ProgressDelegate(QStyledItemDelegate):
             fill_rect = QRect(bg_rect)
             fill_rect.setWidth(int(fill_width))
             painter.setBrush(fill_color)
-            painter.drawRoundedRect(fill_rect, 5, 5)
+            painter.drawRoundedRect(fill_rect, 6, 6)
 
         icon_enum = STATE_SVG.get(state)
         if icon_enum:
@@ -78,12 +81,10 @@ class ProgressDelegate(QStyledItemDelegate):
             text = "—"
         else:
             text = f"{int(progress)}%"
-        
-        painter.setPen(
-            QColor("#f78166")
-            if state == "er"
-            else QColor("#ffffff") if progress > 50 else QColor("#8b949e")
-        )
+
+        muted = QColor("#8b949e" if dark else "#59636e")
+        err_col = QColor("#f78166" if dark else "#cf222e")
+        painter.setPen(err_col if state == "er" else QColor("#ffffff") if progress > 50 else muted)
         text_rect = option.rect.adjusted(20, 0, 0, 0)
         painter.drawText(text_rect, Qt.AlignmentFlag.AlignCenter, text)
 

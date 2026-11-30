@@ -35,12 +35,13 @@ from utils.icon_manager import icons
 from resources.icons.icons import Icons
 from utils.logger import get_logger
 from core.history_manager import HistoryManager, HistoryEntry, HistoryFilter
+from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 from utils.file_utils import format_size, format_speed
 
 log = get_logger(__name__)
 
 
-class HistoryDialog(QDialog):
+class HistoryDialog(FramelessDialog):
     """User-friendly dialog for viewing and managing download history."""
 
     # Signal to reopen a download
@@ -60,9 +61,8 @@ class HistoryDialog(QDialog):
 
     def _setup_ui(self):
         """Setup the dialog UI."""
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(15)
+        layout = self.body_layout
+        layout.setSpacing(12)
 
         # Search and filter bar
         filter_layout = QHBoxLayout()
@@ -170,14 +170,15 @@ class HistoryDialog(QDialog):
         button_layout.addWidget(clear_old_btn)
 
         clear_all_btn = QPushButton("Clear All")
-        clear_all_btn.setStyleSheet("background-color: #ff5f57; color: white;")
+        clear_all_btn.setObjectName("danger")
         clear_all_btn.clicked.connect(self._clear_all_entries)
         button_layout.addWidget(clear_all_btn)
 
         button_layout.addSpacing(10)
 
         close_btn = QPushButton("Close")
-        close_btn.setFixedWidth(80)
+        close_btn.setObjectName("primary")
+        close_btn.setFixedWidth(90)
         close_btn.clicked.connect(self.accept)
         button_layout.addWidget(close_btn)
 
@@ -232,7 +233,7 @@ class HistoryDialog(QDialog):
             
         except Exception as e:
             log.error("Failed to load history: %s", e)
-            QMessageBox.critical(self, "Error", f"Failed to load history: {e}")
+            FramelessMessageBox.critical(self, "Error", f"Failed to load history: {e}")
 
     def _populate_table(self):
         """Populate table with current entries."""
@@ -461,10 +462,10 @@ class HistoryDialog(QDialog):
                 else:  # Linux
                     subprocess.run(['xdg-open', str(file_path.parent)])
             else:
-                QMessageBox.warning(self, "File Not Found", f"File not found: {file_path}")
+                FramelessMessageBox.warning(self, "File Not Found", f"File not found: {file_path}")
         except Exception as e:
             log.error("Failed to open file location: %s", e)
-            QMessageBox.critical(self, "Error", f"Failed to open file location: {e}")
+            FramelessMessageBox.critical(self, "Error", f"Failed to open file location: {e}")
 
     def _reopen_download(self, entry_id: str):
         """Reopen a download."""
@@ -473,7 +474,7 @@ class HistoryDialog(QDialog):
 
     def _delete_entry(self, entry_id: str):
         """Delete a history entry."""
-        reply = QMessageBox.question(
+        reply = FramelessMessageBox.question(
             self,
             "Confirm Delete",
             "Are you sure you want to delete this history entry?",
@@ -484,12 +485,12 @@ class HistoryDialog(QDialog):
             try:
                 if self.history_manager.delete_entry(entry_id):
                     self._load_history()
-                    QMessageBox.information(self, "Success", "Entry deleted successfully")
+                    FramelessMessageBox.information(self, "Success", "Entry deleted successfully")
                 else:
-                    QMessageBox.warning(self, "Not Found", "Entry not found")
+                    FramelessMessageBox.warning(self, "Not Found", "Entry not found")
             except Exception as e:
                 log.error("Failed to delete entry: %s", e)
-                QMessageBox.critical(self, "Error", f"Failed to delete entry: {e}")
+                FramelessMessageBox.critical(self, "Error", f"Failed to delete entry: {e}")
 
     def _export_csv(self):
         """Export history to CSV."""
@@ -503,10 +504,10 @@ class HistoryDialog(QDialog):
         if file_path:
             try:
                 self.history_manager.export_to_csv(file_path)
-                QMessageBox.information(self, "Success", f"History exported to {file_path}")
+                FramelessMessageBox.information(self, "Success", f"History exported to {file_path}")
             except Exception as e:
                 log.error("Failed to export CSV: %s", e)
-                QMessageBox.critical(self, "Error", f"Failed to export: {e}")
+                FramelessMessageBox.critical(self, "Error", f"Failed to export: {e}")
 
     def _export_json(self):
         """Export history to JSON."""
@@ -520,14 +521,14 @@ class HistoryDialog(QDialog):
         if file_path:
             try:
                 self.history_manager.export_to_json(file_path)
-                QMessageBox.information(self, "Success", f"History exported to {file_path}")
+                FramelessMessageBox.information(self, "Success", f"History exported to {file_path}")
             except Exception as e:
                 log.error("Failed to export JSON: %s", e)
-                QMessageBox.critical(self, "Error", f"Failed to export: {e}")
+                FramelessMessageBox.critical(self, "Error", f"Failed to export: {e}")
 
     def _clear_old_entries(self):
         """Clear entries older than 30 days."""
-        reply = QMessageBox.question(
+        reply = FramelessMessageBox.question(
             self,
             "Confirm Clear",
             "Are you sure you want to clear entries older than 30 days?",
@@ -538,14 +539,14 @@ class HistoryDialog(QDialog):
             try:
                 count = self.history_manager.clear_old_entries(30)
                 self._load_history()
-                QMessageBox.information(self, "Success", f"Cleared {count} old entries")
+                FramelessMessageBox.information(self, "Success", f"Cleared {count} old entries")
             except Exception as e:
                 log.error("Failed to clear old entries: %s", e)
-                QMessageBox.critical(self, "Error", f"Failed to clear entries: {e}")
+                FramelessMessageBox.critical(self, "Error", f"Failed to clear entries: {e}")
 
     def _clear_all_entries(self):
         """Clear all history entries."""
-        reply = QMessageBox.question(
+        reply = FramelessMessageBox.question(
             self,
             "Confirm Clear All",
             "Are you sure you want to clear ALL history entries? This cannot be undone.",
@@ -557,10 +558,10 @@ class HistoryDialog(QDialog):
             try:
                 count = self.history_manager.clear_all()
                 self._load_history()
-                QMessageBox.information(self, "Success", f"Cleared {count} entries")
+                FramelessMessageBox.information(self, "Success", f"Cleared {count} entries")
             except Exception as e:
                 log.error("Failed to clear all entries: %s", e)
-                QMessageBox.critical(self, "Error", f"Failed to clear entries: {e}")
+                FramelessMessageBox.critical(self, "Error", f"Failed to clear entries: {e}")
 
     def closeEvent(self, event):
         """Handle dialog close event."""

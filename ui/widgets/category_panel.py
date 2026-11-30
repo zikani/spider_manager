@@ -10,63 +10,92 @@ from resources.icons.icons import Icons
 
 from config.constants import DownloadState
 from core.queue_manager import QueueManager
+from ui.themes.theme_manager import is_dark_theme
 
 
 class CategoryItem(QFrame):
     def __init__(self, icon, text, count=0, active=False, filter_id=""):
         super().__init__()
-        self.setFixedHeight(28)
+        self.setFixedHeight(30)
         self.active = active
+        self.hovered = False
         self.icon = icon
         self.text = text
         self.count = count
         self.filter_id = filter_id
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
         self.update_style()
 
     def set_count(self, n: int) -> None:
         self.count = n
         self.update()
 
+    def enterEvent(self, event):
+        self.hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self.hovered = False
+        self.update()
+        super().leaveEvent(event)
+
     def update_style(self):
-        if self.active:
-            self.setStyleSheet(
-                "background: rgba(31,111,235,0.18); border-radius: 6px; color: #58a6ff;"
-            )
-        else:
-            self.setStyleSheet("background: transparent; border-radius: 6px;")
+        self.setStyleSheet("background: transparent; border-radius: 6px;")
         self.update()
 
     def paintEvent(self, event):
+        dark = is_dark_theme()
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        
+
+        rect = QRectF(self.rect()).adjusted(8, 1, -8, -1)
         if self.active:
-            painter.setBrush(QColor("rgba(31,111,235,0.18)"))
+            bg = QColor(31, 111, 235, 48) if dark else QColor(9, 105, 218, 28)
+            painter.setBrush(bg)
             painter.setPen(Qt.PenStyle.NoPen)
-            painter.drawRoundedRect(QRectF(self.rect()), 6, 6)
+            painter.drawRoundedRect(rect, 6, 6)
+
+            accent = QColor("#58a6ff") if dark else QColor("#0969da")
+            painter.setBrush(accent)
+            painter.drawRoundedRect(QRectF(rect.left(), rect.top() + 5, 3, rect.height() - 10), 1.5, 1.5)
+        elif self.hovered:
+            hover_bg = QColor(255, 255, 255, 16) if dark else QColor(15, 23, 42, 12)
+            painter.setBrush(hover_bg)
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.drawRoundedRect(rect, 6, 6)
 
         if self.icon:
-            icon_rect = QRectF(12, 6, 16, 16)
+            icon_rect = QRectF(18, 7, 16, 16)
             self.icon.paint(painter, icon_rect.toRect())
 
-        font = QFont("Segoe UI", 10, QFont.Weight.Medium if self.active else QFont.Weight.Normal)
+        font = QFont("Segoe UI", 10, QFont.Weight.DemiBold if self.active else QFont.Weight.Normal)
         painter.setFont(font)
-        painter.setPen(QColor("#58a6ff") if self.active else QColor("#e6edf3"))
-        painter.drawText(38, 19, self.text)
+        if self.active:
+            text_color = QColor("#58a6ff") if dark else QColor("#0969da")
+        else:
+            text_color = QColor("#e6edf3") if dark else QColor("#1f2328")
+        painter.setPen(text_color)
+        painter.drawText(42, 20, self.text)
 
         badge_font = QFont("Segoe UI", 9, QFont.Weight.Bold)
         painter.setFont(badge_font)
-        badge_bg = QColor("rgba(88,166,255,0.2)" if self.active else "#21262d")
+        if self.active:
+            badge_bg = QColor(88, 166, 255, 45) if dark else QColor(9, 105, 218, 30)
+            badge_fg = QColor("#58a6ff") if dark else QColor("#0969da")
+        else:
+            badge_bg = QColor("#21262d") if dark else QColor("#eaeef2")
+            badge_fg = QColor("#8b949e") if dark else QColor("#59636e")
         painter.setBrush(badge_bg)
         painter.setPen(Qt.PenStyle.NoPen)
-        
+
         badge_text = str(self.count)
-        badge_width = painter.fontMetrics().horizontalAdvance(badge_text) + 12
-        badge_rect = QRectF(self.width() - badge_width - 8, 6, badge_width, 16)
-        
+        badge_width = max(20, painter.fontMetrics().horizontalAdvance(badge_text) + 12)
+        badge_rect = QRectF(self.width() - badge_width - 14, 7, badge_width, 16)
+
         painter.drawRoundedRect(badge_rect, 8, 8)
-        painter.setPen(QColor("#58a6ff") if self.active else QColor("#8b949e"))
+        painter.setPen(badge_fg)
         painter.drawText(badge_rect, Qt.AlignmentFlag.AlignCenter, badge_text)
         painter.end()
 
@@ -77,21 +106,21 @@ class CategoryPanel(QWidget):
     def __init__(self, queue: QueueManager):
         super().__init__()
         self._queue = queue
-        self.setFixedWidth(190)
+        self.setObjectName("sidebar")
+        self.setFixedWidth(200)
         self.setAutoFillBackground(True)
-        pal = self.palette()
-        pal.setColor(self.backgroundRole(), QColor("#161b22"))
-        self.setPalette(pal)
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 8, 0, 8)
         layout.setSpacing(2)
 
+        self._section_labels: list[QLabel] = []
+        self._dividers: list[QFrame] = []
+
         def add_section(text):
             label = QLabel(text)
-            label.setStyleSheet(
-                "color: #8b949e; font-size: 10px; font-weight: bold; padding: 10px 16px 4px;"
-            )
+            label.setObjectName("section_header")
+            self._section_labels.append(label)
             layout.addWidget(label)
 
         add_section("CATEGORIES")
@@ -117,9 +146,7 @@ class CategoryPanel(QWidget):
         div = QFrame()
         div.setFrameShape(QFrame.Shape.HLine)
         div.setFrameShadow(QFrame.Shadow.Plain)
-        div.setStyleSheet(
-            "background-color: #30363d; margin: 6px 12px; height: 1px; border: none;"
-        )
+        self._dividers.append(div)
         layout.addWidget(div)
 
         add_section("FILE TYPE")
@@ -141,9 +168,7 @@ class CategoryPanel(QWidget):
         div2 = QFrame()
         div2.setFrameShape(QFrame.Shape.HLine)
         div2.setFrameShadow(QFrame.Shadow.Plain)
-        div2.setStyleSheet(
-            "background-color: #30363d; margin: 6px 12px; height: 1px; border: none;"
-        )
+        self._dividers.append(div2)
         layout.addWidget(div2)
 
         add_section("SCHEDULER")
@@ -153,33 +178,57 @@ class CategoryPanel(QWidget):
 
         self.speed_box = QWidget()
         self.speed_box.setObjectName("speedBox")
-        self.speed_box.setStyleSheet(
-            """
-            QLabel { background: transparent; }
-        """
-        )
         speed_layout = QVBoxLayout(self.speed_box)
-        speed_layout.setContentsMargins(12, 10, 12, 10)
+        speed_layout.setContentsMargins(14, 12, 14, 12)
         speed_layout.setSpacing(2)
 
-        speed_label = QLabel("TOTAL SPEED")
-        speed_label.setStyleSheet(
-            "color: #8b949e; font-size: 10px; font-weight: 600; "
-            "text-transform: uppercase; letter-spacing: 0.5px;"
-        )
-        self.speed_value = QLabel("0")
-        self.speed_value.setStyleSheet(
-            "color: #58a6ff; font-size: 20px; font-weight: 700;"
-        )
-        unit = QLabel("MB/s download")
-        unit.setStyleSheet("color: #8b949e; font-size: 11px;")
+        self._speed_label = QLabel("TOTAL SPEED")
+        self.speed_value = QLabel("0.00")
+        self._speed_unit = QLabel("MB/s download")
 
-        speed_layout.addWidget(speed_label)
+        speed_layout.addWidget(self._speed_label)
         speed_layout.addWidget(self.speed_value)
-        speed_layout.addWidget(unit)
+        speed_layout.addWidget(self._speed_unit)
         layout.addWidget(self.speed_box)
 
         layout.addStretch()
+        self.apply_theme()
+
+    def apply_theme(self) -> None:
+        dark = is_dark_theme()
+        bg = "#161b22" if dark else "#f6f8fa"
+        div_col = "#262c36" if dark else "#d8dee4"
+        muted = "#8b949e" if dark else "#59636e"
+        accent = "#58a6ff" if dark else "#0969da"
+        card_bg = "#0d1117" if dark else "#ffffff"
+        card_border = "#282f39" if dark else "#d8dee4"
+
+        pal = self.palette()
+        pal.setColor(self.backgroundRole(), QColor(bg))
+        self.setPalette(pal)
+
+        for lbl in self._section_labels:
+            lbl.setStyleSheet(
+                f"color: {muted}; font-size: 10px; font-weight: 700; "
+                "letter-spacing: 0.8px; padding: 10px 16px 4px; background: transparent;"
+            )
+        for d in self._dividers:
+            d.setStyleSheet(f"background-color: {div_col}; margin: 6px 14px; height: 1px; border: none;")
+
+        self.speed_box.setStyleSheet(
+            f"#speedBox {{ background-color: {card_bg}; border: 1px solid {card_border}; "
+            f"border-radius: 8px; margin: 8px 12px; }}"
+        )
+        self._speed_label.setStyleSheet(
+            f"color: {muted}; font-size: 10px; font-weight: 700; letter-spacing: 0.6px; background: transparent;"
+        )
+        self.speed_value.setStyleSheet(
+            f"color: {accent}; font-size: 20px; font-weight: 700; background: transparent;"
+        )
+        self._speed_unit.setStyleSheet(f"color: {muted}; font-size: 11px; background: transparent;")
+
+        for it in self.category_items + self.type_items + [self.sched]:
+            it.update()
 
     def _wire_item(self, item: CategoryItem):
         def handler(_e, it=item):

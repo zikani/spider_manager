@@ -32,6 +32,7 @@ from config import settings as app_settings
 from utils.sound_manager import get_sound_manager
 from core.download_engine import DownloadEngine
 from core.queue_manager import QueueManager
+from ui.widgets.frameless_dialog import FramelessDialog
 
 
 def _time_from_string(hhmm: str) -> QTime:
@@ -41,7 +42,7 @@ def _time_from_string(hhmm: str) -> QTime:
     return QTime(h, m)
 
 
-class PreferencesDialog(QDialog):
+class PreferencesDialog(FramelessDialog):
     def __init__(
         self,
         parent,
@@ -54,10 +55,11 @@ class PreferencesDialog(QDialog):
         self._queue = queue
         self._on_saved = on_saved
         self.setWindowTitle("Preferences")
-        self.setMinimumWidth(440)
+        self.setMinimumWidth(520)
+        self.resize(620, 520)
         self._tabs = QTabWidget()
         self._tabs.setTabPosition(QTabWidget.TabPosition.North)
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
 
         layout.addWidget(self._tabs)
 
@@ -100,8 +102,8 @@ class PreferencesDialog(QDialog):
         w = QWidget()
         layout = QVBoxLayout(w)
         
-        integration_label = QLabel("Browser/System Integration")
-        integration_label.setStyleSheet("font-weight: bold; border-bottom: 1px solid #30363d;")
+        integration_label = QLabel("Browser & System Integration")
+        integration_label.setStyleSheet("font-weight: 600; padding-bottom: 4px;")
         layout.addWidget(integration_label)
 
         self.launch_startup = QCheckBox("Launch Spider Manager on startup")
@@ -170,7 +172,7 @@ class PreferencesDialog(QDialog):
         form.addRow("Category:", cat_combo)
         
         self.path_label = QLabel(app_settings.get_download_directory())
-        self.path_label.setStyleSheet("border: 1px solid #30363d; padding: 4px;")
+        self.path_label.setObjectName("pathCard")
         browse = QPushButton("Browse...")
         browse.setIcon(icons.get_icon(Icons.FOLDER_OPEN))
         browse.clicked.connect(self._browse)
@@ -178,7 +180,7 @@ class PreferencesDialog(QDialog):
         form.addRow("", browse)
         
         self.temp_path_label = QLabel(app_settings.get_temp_directory())
-        self.temp_path_label.setStyleSheet("border: 1px solid #30363d; padding: 4px;")
+        self.temp_path_label.setObjectName("pathCard")
         form.addRow("Temporary directory:", self.temp_path_label)
         btn_temp_browse = QPushButton("Browse...")
         btn_temp_browse.setIcon(icons.get_icon(Icons.FOLDER_OPEN))

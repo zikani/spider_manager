@@ -16,13 +16,16 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtCore import QUrl
 from core.download_engine import DownloadTask, DownloadState
 from ui.download_bridge import DownloadBridge
+from ui.widgets.frameless_dialog import FramelessDialog
+from utils.icon_manager import icons
+from resources.icons.icons import Icons
 
 
-class DownloadProgressDialog(QDialog):
+class DownloadProgressDialog(FramelessDialog):
     speed_limit_changed = pyqtSignal(int)
 
     def __init__(self, parent, task: DownloadTask, bridge: DownloadBridge, queue_manager=None):
-        super().__init__(parent)
+        super().__init__(parent, show_minimize=True, resizable=True)
         self.task = task
         self.bridge = bridge
         self.queue_manager = queue_manager
@@ -39,8 +42,8 @@ class DownloadProgressDialog(QDialog):
             self.task.state_callback = _state_callback
 
         self.setWindowTitle(f"{int(task.progress)}% {task.filename}")
-        self.setMinimumWidth(650)
-        self.setMinimumHeight(500)
+        self.setMinimumWidth(660)
+        self.setMinimumHeight(520)
 
         self._setup_ui()
 
@@ -55,7 +58,7 @@ class DownloadProgressDialog(QDialog):
         self._refresh_stats()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
 
         self.tabs = QTabWidget()
         layout.addWidget(self.tabs)
@@ -94,17 +97,7 @@ class DownloadProgressDialog(QDialog):
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 100)
         self.progress_bar.setValue(int(self.task.progress))
-        self.progress_bar.setStyleSheet("""
-            QProgressBar {
-                border: 1px solid #30363d;
-                height: 25px;
-                background: #161b22;
-            }
-            QProgressBar::chunk {
-                background-color: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                    stop:0 #1f6feb, stop:1 #58a6ff);
-            }
-        """)
+        self.progress_bar.setFixedHeight(22)
         status_layout.addWidget(self.progress_bar)
 
         self.conn_title_lbl = QLabel(
@@ -177,25 +170,11 @@ class DownloadProgressDialog(QDialog):
         btn_layout = QHBoxLayout()
         self.details_btn   = QPushButton("<< Hide details")
         self.pause_btn     = QPushButton("Pause")
+        self.pause_btn.setObjectName("primary")
         self.cancel_btn    = QPushButton("Cancel")
         self.open_btn      = QPushButton("Open File")
+        self.open_btn.setObjectName("primary")
         self.open_folder_btn = QPushButton("Open Folder")
-
-        btn_style = """
-            QPushButton {
-                padding: 6px 12px;
-                border: 1px solid #30363d;
-                border-radius: 4px;
-                background-color: #21262d;
-                color: #c9d1d9;
-            }
-            QPushButton:hover { background-color: #30363d; }
-            QPushButton:pressed { background-color: #161b22; }
-            QPushButton:disabled { color: #6e7681; background-color: #161b22; }
-        """
-        for b in (self.details_btn, self.pause_btn, self.cancel_btn,
-                  self.open_btn, self.open_folder_btn):
-            b.setStyleSheet(btn_style)
 
         self.pause_btn.clicked.connect(self._toggle_pause)
         self.cancel_btn.clicked.connect(self._cancel_download)

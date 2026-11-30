@@ -19,20 +19,21 @@ from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtCore import QUrl
 
 from config.constants import APP_NAME, APP_VERSION
+from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 
 
-class ReportIssueDialog(QDialog):
+class ReportIssueDialog(FramelessDialog):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Report Issue")
-        self.resize(600, 700)
+        self.resize(620, 720)
         self._setup_ui()
 
     def _setup_ui(self):
-        layout = QVBoxLayout(self)
+        layout = self.body_layout
         
         header = QLabel("Report an Issue")
-        header.setStyleSheet("font-size: 18px; font-weight: bold; margin: 10px;")
+        header.setObjectName("dialogHeader")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(header)
         
@@ -164,20 +165,24 @@ class ReportIssueDialog(QDialog):
         """Show preview of the issue report."""
         report = self._generate_report()
         
-        preview_dialog = QDialog(self)
+        preview_dialog = FramelessDialog(self)
         preview_dialog.setWindowTitle("Issue Report Preview")
         preview_dialog.resize(700, 600)
         
-        layout = QVBoxLayout(preview_dialog)
+        layout = preview_dialog.body_layout
         
         preview_text = QTextEdit()
         preview_text.setPlainText(report)
         preview_text.setReadOnly(True)
         layout.addWidget(preview_text)
         
+        btn_row = QHBoxLayout()
+        btn_row.addStretch()
         close_btn = QPushButton("Close")
+        close_btn.setObjectName("primary")
         close_btn.clicked.connect(preview_dialog.accept)
-        layout.addWidget(close_btn)
+        btn_row.addWidget(close_btn)
+        layout.addLayout(btn_row)
         
         preview_dialog.exec()
 
@@ -231,18 +236,18 @@ Allow Contact: {self.allow_contact.isChecked()}
     def _submit_issue(self):
         """Submit the issue report."""
         if not self.title_input.text().strip():
-            QMessageBox.warning(self, "Missing Information", 
+            FramelessMessageBox.warning(self, "Missing Information", 
                               "Please provide a title for the issue.")
             return
         
         if not self.description_input.toPlainText().strip():
-            QMessageBox.warning(self, "Missing Information", 
+            FramelessMessageBox.warning(self, "Missing Information", 
                               "Please provide a description of the issue.")
             return
         
         report = self._generate_report()
         
-        reply = QMessageBox.question(
+        reply = FramelessMessageBox.question(
             self, "Submit Issue",
             "Are you ready to submit this issue report?\n\n"
             "The report will be sent to the development team for review.",
@@ -250,7 +255,7 @@ Allow Contact: {self.allow_contact.isChecked()}
         )
         
         if reply == QMessageBox.StandardButton.Yes:
-            QMessageBox.information(
+            FramelessMessageBox.information(
                 self, "Issue Submitted",
                 "Thank you for reporting this issue!\n\n"
                 "Your report has been received and will be reviewed by the development team.\n"
@@ -269,4 +274,4 @@ Allow Contact: {self.allow_contact.isChecked()}
         clipboard = QApplication.clipboard()
         clipboard.setText(report)
         
-        QMessageBox.information(self, "Copied", "Issue report copied to clipboard.")
+        FramelessMessageBox.information(self, "Copied", "Issue report copied to clipboard.")

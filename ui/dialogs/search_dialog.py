@@ -38,12 +38,13 @@ from resources.icons.icons import Icons
 from utils.logger import get_logger
 from core.history_manager import HistoryManager, HistoryEntry
 from core.search_engine import SearchEngine, SearchCriteria
+from ui.widgets.frameless_dialog import FramelessDialog, FramelessInputDialog, FramelessMessageBox
 from utils.file_utils import format_size, format_speed
 
 log = get_logger(__name__)
 
 
-class SearchDialog(QDialog):
+class SearchDialog(FramelessDialog):
     """User-friendly dialog for advanced search across download history."""
 
     # Signal to open selected entry in history
@@ -56,16 +57,15 @@ class SearchDialog(QDialog):
         self.current_results: List[HistoryEntry] = []
         
         self.setWindowTitle("Advanced Search")
-        self.setMinimumSize(1000, 700)
-        self.resize(1200, 800)
+        self.setMinimumSize(960, 680)
+        self.resize(1140, 780)
         
         self._setup_ui()
 
     def _setup_ui(self):
         """Setup the dialog UI."""
-        layout = QVBoxLayout(self)
-        layout.setContentsMargins(20, 20, 20, 20)
-        layout.setSpacing(15)
+        layout = self.body_layout
+        layout.setSpacing(12)
 
         # Create tab widget for simple vs advanced search
         self.tab_widget = QTabWidget()
@@ -156,7 +156,8 @@ class SearchDialog(QDialog):
         
         # Search button
         search_btn = QPushButton("Search")
-        search_btn.setFixedWidth(80)
+        search_btn.setObjectName("primary")
+        search_btn.setFixedWidth(90)
         search_btn.clicked.connect(self._perform_quick_search)
         search_layout.addWidget(search_btn)
         
@@ -305,7 +306,8 @@ class SearchDialog(QDialog):
 
         # Search button
         search_btn = QPushButton("Perform Advanced Search")
-        search_btn.setFixedHeight(40)
+        search_btn.setObjectName("primary")
+        search_btn.setFixedHeight(38)
         search_btn.clicked.connect(self._perform_advanced_search)
         layout.addWidget(search_btn)
 
@@ -383,7 +385,7 @@ class SearchDialog(QDialog):
         """Perform quick search."""
         query = self.quick_search_input.text().strip()
         if not query:
-            QMessageBox.warning(self, "Warning", "Please enter a search query")
+            FramelessMessageBox.warning(self, "Warning", "Please enter a search query")
             return
         
         try:
@@ -397,7 +399,7 @@ class SearchDialog(QDialog):
             
         except Exception as e:
             log.error("Failed to perform quick search: %s", e)
-            QMessageBox.critical(self, "Error", f"Search failed: {e}")
+            FramelessMessageBox.critical(self, "Error", f"Search failed: {e}")
 
     def _perform_advanced_search(self):
         """Perform advanced search."""
@@ -451,7 +453,7 @@ class SearchDialog(QDialog):
             
         except Exception as e:
             log.error("Failed to perform advanced search: %s", e)
-            QMessageBox.critical(self, "Error", f"Search failed: {e}")
+            FramelessMessageBox.critical(self, "Error", f"Search failed: {e}")
 
     def _reset_filters(self):
         """Reset all advanced search filters."""
@@ -555,7 +557,7 @@ class SearchDialog(QDialog):
 
     def _save_current_search(self):
         """Save current search criteria."""
-        name, ok = QMessageBox.getText(
+        name, ok = FramelessInputDialog.get_text(
             self,
             "Save Search",
             "Enter a name for this search:"
@@ -602,11 +604,11 @@ class SearchDialog(QDialog):
                 
                 self.search_engine.save_search(name.strip(), criteria)
                 self._refresh_saved_searches()
-                QMessageBox.information(self, "Success", "Search saved successfully")
+                FramelessMessageBox.information(self, "Success", "Search saved successfully")
                 
             except Exception as e:
                 log.error("Failed to save search: %s", e)
-                QMessageBox.critical(self, "Error", f"Failed to save search: {e}")
+                FramelessMessageBox.critical(self, "Error", f"Failed to save search: {e}")
 
     def _refresh_saved_searches(self):
         """Refresh saved searches table."""
@@ -702,7 +704,7 @@ class SearchDialog(QDialog):
         if current_row >= 0:
             name_item = self.saved_searches_table.item(current_row, 0)
             if name_item:
-                reply = QMessageBox.question(
+                reply = FramelessMessageBox.question(
                     self,
                     "Confirm Delete",
                     f"Are you sure you want to delete the saved search '{name_item.text()}'?",
@@ -712,7 +714,7 @@ class SearchDialog(QDialog):
                 if reply == QMessageBox.StandardButton.Yes:
                     if self.search_engine.delete_saved_search(name_item.text()):
                         self._refresh_saved_searches()
-                        QMessageBox.information(self, "Success", "Saved search deleted")
+                        FramelessMessageBox.information(self, "Success", "Saved search deleted")
 
     def closeEvent(self, event):
         """Handle dialog close event."""
