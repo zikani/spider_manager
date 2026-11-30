@@ -1,15 +1,15 @@
-name: Build
+name: Release
 
 on:
   push:
-    branches: [main]
     tags:
       - "v*"
-  pull_request:
-    branches: [main]
+
+permissions:
+  contents: write
 
 jobs:
-  build:
+  release:
     runs-on: windows-latest
 
     steps:
@@ -20,14 +20,12 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install pyinstaller
+          python -m pip install pyinstaller cairosvg Pillow
 
       - name: Generate executable icon
         run: python scripts/convert_svg_to_ico.py
@@ -35,20 +33,18 @@ jobs:
       - name: Build with PyInstaller
         run: pyinstaller spider_manager.spec --clean
 
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: spider-manager-windows
-          path: dist/
-          retention-days: 30
-
       - name: Create installer with NSIS
         run: '"C:\Program Files (x86)\NSIS\makensis.exe" installer.nsi'
         shell: pwsh
 
-      - name: Upload installer
-        uses: actions/upload-artifact@v4
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
         with:
-          name: spider-manager-installer
-          path: "*.exe"
-          retention-days: 30
+          files: |
+            *.exe
+            dist/**/*
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
