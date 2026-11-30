@@ -88,7 +88,8 @@ jobs:
 
       - name: Create installer with NSIS
         shell: pwsh
-        run: '"C:\Program Files (x86)\NSIS\makensis.exe" installer.nsi'
+        run: |
+          & "C:\Program Files (x86)\NSIS\makensis.exe" installer.nsi
 
       - name: Upload installer
         uses: actions/upload-artifact@v4
