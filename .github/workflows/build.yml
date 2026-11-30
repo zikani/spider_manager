@@ -49,7 +49,7 @@ jobs:
           from pathlib import Path
 
           from PIL import Image
-          from PyQt6.QtCore import Qt
+          from PyQt6.QtCore import QBuffer, QIODevice, Qt
           from PyQt6.QtGui import QGuiApplication, QImage, QPainter
           from PyQt6.QtSvg import QSvgRenderer
 
@@ -74,18 +74,32 @@ jobs:
           renderer.render(painter)
           painter.end()
 
-          buffer = io.BytesIO()
-          if not image.save(buffer, "PNG"):
+          buffer = QBuffer()
+          if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
+              raise RuntimeError("Could not open image buffer")
+
+          if not image.save(buffer, b"PNG"):
               raise RuntimeError("Failed to render SVG image")
 
-          icon = Image.open(io.BytesIO(buffer.getvalue())).convert("RGBA")
+          png_data = bytes(buffer.data())
+          buffer.close()
+
+          icon = Image.open(io.BytesIO(png_data)).convert("RGBA")
+
           icon.save(
               ico_path,
               format="ICO",
-              sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+              sizes=[
+                  (16, 16),
+                  (32, 32),
+                  (48, 48),
+                  (64, 64),
+                  (128, 128),
+                  (256, 256),
+              ],
           )
 
-          print(f"Generated icon: {ico_path}")
+          print(f"Successfully generated icon: {ico_path}")
           '@ | python -
 
       - name: Build with PyInstaller
