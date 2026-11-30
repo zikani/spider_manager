@@ -1,123 +1,107 @@
-<h4 align="right">
-  English
-</h4>
-
-> [!NOTE]
-> Spider Manager is currently in active development for v2.0.0 with enhanced protocol support and UI improvements.
-
-<!-- PROJECT LOGO -->
 <div align="center">
 
-### Professional internet download manager built with Python and PyQt6
+# Spider Manager
 
-##### [Documentation](docs/USER_GUIDE.md) · [Report Bug](issues) · [Request Feature](issues)
+### Take control of every download.
+
+A desktop download manager built with Python and PyQt6. Queue files, keep transfers moving with segmented downloads, and manage everything from one clean interface.
+
+[![Release](https://img.shields.io/github/v/release/zikani/spider_manager?style=for-the-badge)](https://github.com/zikani/spider_manager/releases/latest)
+[![Stars](https://img.shields.io/github/stars/zikani/spider_manager?style=for-the-badge)](https://github.com/zikani/spider_manager/stargazers)
+[![Issues](https://img.shields.io/github/issues/zikani/spider_manager?style=for-the-badge)](https://github.com/zikani/spider_manager/issues)
+[![License](https://img.shields.io/github/license/zikani/spider_manager?style=for-the-badge)](LICENSE)
+
+[Download for Windows](https://github.com/zikani/spider_manager/releases/latest) · [User guide](docs/USER_GUIDE.md) · [Report a bug](https://github.com/zikani/spider_manager/issues/new) · [Request a feature](https://github.com/zikani/spider_manager/issues/new)
 
 </div>
 
-<!-- ABOUT THE PROJECT -->
-## About The Project
+> [!NOTE]
+> Spider Manager is actively developed. Windows is the primary supported platform; Linux and macOS support is planned.
 
-* A professional download manager built with modern Python technologies
-* Inspired by IDM (Internet Download Manager) with multi-segment parallel downloading
-* Built with extensibility in mind through a comprehensive plugin system
-* Focused on performance, reliability, and user experience
+## Downloads at your pace
 
-|    Platform    | Required Version |  Architectures   | Compatible |
-|:--------------:|:----------------:|:----------------:|:----------:|
-| 🪟 **Windows** |     `10+`        | `x86_64`         |     ✅      |
-|  🐧 **Linux**  |     (Planned)    | `x86_64`/`arm64` |     🚧      |
-|  🍎 **macOS**  |     (Planned)    | `x86_64`/`arm64` |     🚧      |
+Spider Manager brings the controls you need to a single desktop app. Split supported downloads into parallel segments, pause and resume when plans change, and schedule transfers for a time that works for you.
+
+- **Make the most of your connection.** Multi-segment downloading and configurable speed limits help you tune transfers to your network.
+- **Keep your queue in reach.** Pause, resume, schedule, and organize downloads without juggling separate tools.
+- **Capture links from your browser.** Chrome and Firefox extensions can send links straight to Spider Manager.
+- **Bring media downloads into the same workflow.** yt-dlp integration supports video and audio sites, including YouTube and Vimeo.
+- **Stay informed, not distracted.** Follow live progress, use system-tray controls, and choose sound notifications and a light or dark theme.
+- **Make it yours.** An extensible plugin architecture supports additional download workflows.
+
+## Supported platform
+
+| Platform | Support | Architecture |
+|:--|:--|:--|
+| 🪟 **Windows** | Windows 10+ | `x86_64` |
+| 🐧 **Linux** | Planned | `x86_64` / `arm64` |
+| 🍎 **macOS** | Planned | `x86_64` / `arm64` |
 
 > [!WARNING]
-> Qt `6.6+` no longer supports CPUs without the `AVX` instruction set.
+> Qt 6.6 and later requires the AVX instruction set. Older CPUs without AVX may not be supported.
 
-> [!TIP]
-> **Cross-platform support** is planned for v2.0.0. Currently Windows is the primary supported platform.
+## Get started
 
-<!-- FEATURES -->
-## Features
+### Windows
 
-* **Multi-Segment Downloading**: Automatically splits files into multiple segments for faster downloads ⚡
-* **Speed Limiting**: Global bandwidth control with real-time monitoring 📊
-* **Browser Integration**: Chrome and Firefox extension support 🦊
-* **Video/Audio Support**: yt-dlp integration for YouTube, Vimeo, and other streaming sites 🎬
-* **FTP/FTPS Support**: Full FTP and FTPS protocol support with authentication and resume 📁
-* **BitTorrent Support**: Magnet link and .torrent file support with peer management 🔗
-* **Scheduling**: Time-based download windows for off-peak downloading ⏰
-* **File Categorization**: Automatic organization by file type 📂
-* **Sound Notifications**: Audio alerts for download events 🔔
-* **System Tray**: Minimize to tray with speed badge 🖥️
-* **Themes**: Dark and light theme support 🎨
-* **Resume Support**: Automatic resume of interrupted downloads 🔄
+1. Download the latest installer from [GitHub Releases](https://github.com/zikani/spider_manager/releases/latest).
+2. Run the installer and follow the setup wizard.
+3. Launch Spider Manager from the Start menu or desktop shortcut.
 
-<!-- ROADMAP -->
+### Run from source
+
+Requires Python 3.11 or later.
+
+```bash
+git clone https://github.com/zikani/spider_manager.git
+cd spider_manager
+
+# Optional, but recommended: create and activate a virtual environment
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# macOS / Linux
+source .venv/bin/activate
+
+pip install -r requirements.txt
+python main.py
+```
+
+## Browser extension
+
+The browser extension can send links to the desktop app. For development setup instructions, see the [user guide](docs/USER_GUIDE.md#browser-extension-setup).
+
+## Documentation
+
+- [User guide](docs/USER_GUIDE.md) — installation, quick start, browser setup, and troubleshooting
+- [API documentation](docs/API.md)
+- [Build instructions](docs/BUILD.md)
+
 ## Roadmap
 
-- ❌ Download history system with search and export
-- ❌ Advanced tagging and labeling system
-- ❌ Cloud storage integration (Google Drive, Dropbox, OneDrive)
-- ❌ Performance optimization (connection pooling, memory management)
-- ❌ Cross-platform support (Linux, macOS)
-- ❌ Enhanced statistics dashboard
-- ❌ AI-powered download acceleration
+Planned improvements include download history and search, richer download organization, expanded statistics, cloud-storage integrations, and support for Linux and macOS. Check [open issues](https://github.com/zikani/spider_manager/issues) for current requests and known issues.
 
-Visit [Open issues](issues) to see all requested features (and known issues).
-
-<!-- CONTRIBUTING -->
 ## Contributing
 
-Contributions make the open source community an amazing place to learn, inspire, and create. Any contributions you make are **greatly appreciated**.
+Ideas, bug reports, and pull requests are welcome. Please open an [issue](https://github.com/zikani/spider_manager/issues) to discuss a larger change before starting work.
 
-If you have a suggestion, fork the repo and create a pull request. You can also simply open an issue with the "Enhancement" tag. Don't forget to give the project a star⭐! Thanks again!
+1. Fork the repository.
+2. Create a branch: `git checkout -b feature/your-change`.
+3. Make and test your changes.
+4. Open a pull request.
 
-1. Fork the Project
-2. Create your Feature Branch (git checkout -b feature/AmazingFeature)
-3. Commit your Changes (git commit -m 'Add some AmazingFeature')
-4. Push to the Branch (git push origin feature/AmazingFeature)
-5. Open a Pull Request
+For code contributions, follow PEP 8, add type hints and docstrings to public functions, and include tests for new behavior.
 
-### Code Style Guidelines
-
-- Follow PEP 8 style guide
-- Use Black for formatting (line length: 100)
-- Add type hints for all functions
-- Write docstrings for all public functions
-- Add tests for new features
-- Keep functions focused and small
-
-### Testing Guidelines
-
-- Write unit tests for all new functionality
-- Aim for >80% code coverage
-- Use pytest for testing
-- Mock external dependencies (network, filesystem)
-- Add performance benchmarks for critical paths
-
-<!-- LICENSE -->
 ## License
 
-Distributed under the MIT License. Open `LICENSE` for more details.
+Spider Manager is distributed under the [MIT License](LICENSE).
 
-Copyright © 2024-2026 Spider Manager Team.
-
-<!-- CONTACT -->
-## Contact
-
-* **Documentation**: See `docs/USER_GUIDE.md` for user documentation
-* **API Docs**: See `docs/API.md` for API documentation
-* **Build Docs**: See `docs/BUILD.md` for build instructions
-* **Issues**: Report bugs on GitHub Issues
-
-<!-- REFERENCES -->
 ## References
 
-* [aiohttp](https://github.com/aio-libs/aiohttp) Async HTTP client/server for asyncio
-* [aioftp](https://github.com/aio-libs/aioftp) Ftp client/server for asyncio
-* [libtorrent](https://github.com/arvidn/libtorrent) An efficient feature complete C++ bittorrent implementation
-* [PyQt6](https://github.com/PyQt6/PyQt6) Python bindings for the Qt application framework
-* [qasync](https://github.com/CabbageDevelopment/qasync) Implementation of the PEP 3156 event loop
-* [yt-dlp](https://github.com/yt-dlp/yt-dlp) A youtube-dl fork with additional features and fixes
-* [FFmpeg](https://ffmpeg.org/) A complete, cross-platform solution to record, convert and stream audio and video
-* [pytest](https://github.com/pytest-dev/pytest) The pytest framework makes it easy to write simple tests
-* [Black](https://github.com/psf/black) The uncompromising Python code formatter
-* [mypy](https://github.com/python/mypy) Optional static typing for Python
+- [aiohttp](https://github.com/aio-libs/aiohttp) — asynchronous HTTP client/server
+- [aioftp](https://github.com/aio-libs/aioftp) — asynchronous FTP client/server
+- [libtorrent](https://github.com/arvidn/libtorrent) — BitTorrent implementation
+- [PyQt6](https://github.com/PyQt6/PyQt6) — Python bindings for Qt
+- [qasync](https://github.com/CabbageDevelopment/qasync) — asyncio event loop integration for Qt
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — video and audio downloader
+- [FFmpeg](https://ffmpeg.org/) — audio and video toolkit
