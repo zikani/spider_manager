@@ -16,7 +16,7 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DISPLAY_NUM = os.environ.get("VNC_DISPLAY", ":99")
 SCREEN_GEOMETRY = os.environ.get("VNC_GEOMETRY", "1280x800x24")
 VNC_PORT = int(os.environ.get("VNC_PORT", "5900"))
-WEB_PORT = int(os.environ.get("PORT", "3000"))
+WEB_PORT = int(os.environ.get("VNC_WEB_PORT") or os.environ.get("DEFAULT_APP_PORT") or "3000")
 NOVNC_DIR = Path("/usr/share/novnc")
 
 
@@ -52,6 +52,29 @@ def _cleanup_stale_x(display: str) -> None:
             pass
 
 
+def _ensure_novnc_index() -> None:
+    index_path = NOVNC_DIR / "index.html"
+    if NOVNC_DIR.is_dir() and not index_path.exists():
+        try:
+            index_path.write_text(
+                '<!doctype html><html><head><meta charset="utf-8">'
+                '<meta http-equiv="refresh" content="0; url=vnc.html?autoconnect=1&resize=scale">'
+                "<title>Spider Manager</title></head><body>"
+                '<script>location.replace("vnc.html?autoconnect=1&resize=scale");</script>'
+                "</body></html>\n",
+                encoding="utf-8",
+            )
+        except OSError:
+            pass
+
+
+def _app_python() -> str:
+    venv_py = BASE_DIR / ".venv" / "bin" / "python"
+    if venv_py.is_file():
+        return str(venv_py)
+    return sys.executable
+
+
 def main() -> int:
     procs: list[subprocess.Popen[bytes]] = []
     stopping = False
@@ -84,6 +107,7 @@ def main() -> int:
 
     try:
         # 1. Start websockify/noVNC first so WEB_PORT binds immediately.
+        _ensure_novnc_index()
         websockify_cmd = [
             "websockify",
             "--web",
@@ -93,7 +117,10 @@ def main() -> int:
         ]
         ws_proc = subprocess.Popen(websockify_cmd, cwd=str(BASE_DIR))
         procs.append(ws_proc)
-        _wait_for_port("127.0.0.1", WEB_PORT, timeout=5.0)
+        if not _wait_for_port("127.0.0.1", WEB_PORT, timeout=8.0) or ws_proc.poll() is not None:
+            print(f"ERROR: websockify failed to bind port {WEB_PORT}", file=sys.stderr)
+            shutdown()
+            return 1
 
         # 2. Start virtual X11 display.
         _cleanup_stale_x(DISPLAY_NUM)
@@ -111,7 +138,7 @@ def main() -> int:
         ]
         xvfb_proc = subprocess.Popen(xvfb_cmd, cwd=str(BASE_DIR))
         procs.append(xvfb_proc)
-        if not _wait_for_x_socket(DISPLAY_NUM, timeout=10.0):
+        if not _wait_for_x_socket(DISPLAY_NUM, timeout=10.0) or xvfb_proc.poll() is not None:
             print(f"ERROR: Xvfb failed to start on {DISPLAY_NUM}", file=sys.stderr)
             shutdown()
             return 1
@@ -147,12 +174,15 @@ def main() -> int:
         ]
         vnc_proc = subprocess.Popen(x11vnc_cmd, env=x_env, cwd=str(BASE_DIR))
         procs.append(vnc_proc)
-        _wait_for_port("127.0.0.1", VNC_PORT, timeout=10.0)
+        if not _wait_for_port("127.0.0.1", VNC_PORT, timeout=10.0) or vnc_proc.poll() is not None:
+            print(f"ERROR: x11vnc failed to start on port {VNC_PORT}", file=sys.stderr)
+            shutdown()
+            return 1
 
         # 5. Launch Spider Manager GUI inside the Xvfb session.
         while not stopping:
             app_proc = subprocess.Popen(
-                [sys.executable, str(BASE_DIR / "main.py")],
+                [_app_python(), str(BASE_DIR / "main.py")],
                 env=x_env,
                 cwd=str(BASE_DIR),
             )
