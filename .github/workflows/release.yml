@@ -1,63 +1,160 @@
+
 name: Release
 
 on:
   push:
     tags:
-      - 'v*'
+      - "v*"
+
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Version tag to release (example: v1.1.0)"
+        required: true
+        type: string
 
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
+    name: Build and publish Windows release
     runs-on: windows-latest
 
     steps:
-    - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag_name || github.ref }}
 
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.11'
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
 
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
-        pip install pyinstaller
+      - name: Determine release version
+        id: version
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag_name }}"
+          }
+          else {
+            $tag = "${{ github.ref_name }}"
+          }
 
-    - name: Generate UI resources
-      run: |
-        python scripts/convert_svg_to_ico.py
-        $rcc = Join-Path (python -c "import sysconfig; print(sysconfig.get_path('scripts'))") "pyrcc6.exe"
-        if (-not (Test-Path $rcc)) {
-          throw "PyQt6 resource compiler not found: $rcc"
-        }
-        & $rcc resources/icons/icons.qrc -o resources/icons/icons_rc.py
-      shell: pwsh
+          if ($tag -notmatch '^v\d+\.\d+\.\d+([.-].*)?$') {
+            throw "Invalid release tag: $tag"
+          }
 
-    - name: Build with PyInstaller
-      run: |
-        pyinstaller spider_manager.spec --clean
+          $version = $tag.Substring(1)
 
-    - name: Create installer with NSIS
-      run: |
-        "C:\Program Files (x86)\NSIS\makensis.exe" installer.nsi
+          "TAG=$tag" >> $env:GITHUB_OUTPUT
+          "VERSION=$version" >> $env:GITHUB_OUTPUT
 
-    - name: Extract version from tag
-      id: get_version
-      run: |
-        echo "VERSION=${GITHUB_REF#refs/tags/v}" >> $env:GITHUB_OUTPUT
-      shell: pwsh
+          Write-Host "Release version: $version"
 
-    - name: Create Release
-      uses: softprops/action-gh-release@v1
-      with:
-        files: |
-          *.exe
-          dist/**/*
-        draft: false
-        prerelease: false
-        generate_release_notes: true
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+          python -m pip install pyinstaller
+
+      - name: Generate application icon
+        shell: pwsh
+        run: |
+          @'
+          import io
+          from pathlib import Path
+
+          from PIL import Image
+          from PyQt6.QtCore import QBuffer, QIODevice, Qt
+          from PyQt6.QtGui import QGuiApplication, QImage, QPainter
+          from PyQt6.QtSvg import QSvgRenderer
+
+          svg_path = Path("resources/icons/brand/spider_logo.svg")
+          ico_path = Path("resources/icons/brand/spider_logo.ico")
+
+          if not svg_path.is_file():
+              raise FileNotFoundError(f"SVG icon not found: {svg_path}")
+
+          ico_path.parent.mkdir(parents=True, exist_ok=True)
+
+          app = QGuiApplication([])
+          renderer = QSvgRenderer(str(svg_path))
+
+          if not renderer.isValid():
+              raise RuntimeError("Invalid SVG icon")
+
+          image = QImage(256, 256, QImage.Format.Format_ARGB32)
+          image.fill(Qt.GlobalColor.transparent)
+
+          painter = QPainter(image)
+          renderer.render(painter)
+          painter.end()
+
+          buffer = QBuffer()
+          if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
+              raise RuntimeError("Could not open image buffer")
+
+          if not image.save(buffer, b"PNG"):
+              raise RuntimeError("Failed to render SVG")
+
+          png_data = bytes(buffer.data())
+          buffer.close()
+
+          icon = Image.open(io.BytesIO(png_data)).convert("RGBA")
+
+          icon.save(
+              ico_path,
+              format="ICO",
+              sizes=[
+                  (16, 16),
+                  (32, 32),
+                  (48, 48),
+                  (64, 64),
+                  (128, 128),
+                  (256, 256),
+              ],
+          )
+
+          print(f"Generated icon: {ico_path}")
+          '@ | python -
+
+      - name: Build with PyInstaller
+        shell: pwsh
+        run: |
+          python -m PyInstaller spider_manager.spec --clean --noconfirm
+
+          if (-not (Test-Path "dist/SpiderManager.exe")) {
+            throw "SpiderManager.exe was not generated"
+          }
+
+      - name: Generate SHA256 checksum
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash "dist/SpiderManager.exe" -Algorithm SHA256).Hash.ToLower()
+
+          "$hash  SpiderManager.exe" |
+            Out-File "dist/SHA256SUMS.txt" -Encoding ascii
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.TAG }}
+          name: Spider Manager ${{ steps.version.outputs.VERSION }}
+          files: |
+            dist/SpiderManager.exe
+            dist/SHA256SUMS.txt
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
