@@ -2,18 +2,29 @@ name: Build
 
 on:
   push:
-    branches: [main]
-    tags:
-      - "v*"
+    branches:
+      - main
+      - develop
   pull_request:
-    branches: [main]
+    branches:
+      - main
+      - develop
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  build:
+  build-windows:
+    name: Build Windows executable
     runs-on: windows-latest
 
     steps:
-      - name: Check out repository
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Python
@@ -24,12 +35,13 @@ jobs:
           cache-dependency-path: requirements.txt
 
       - name: Install dependencies
+        shell: pwsh
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install pyinstaller
+          python -m pip install pyinstaller Pillow
 
-      - name: Render SVG and generate executable icon
+      - name: Generate application icon
         shell: pwsh
         run: |
           @'
@@ -37,21 +49,23 @@ jobs:
           from pathlib import Path
 
           from PIL import Image
-          from PyQt6.QtCore import QBuffer, QIODevice, Qt
+          from PyQt6.QtCore import Qt
           from PyQt6.QtGui import QGuiApplication, QImage, QPainter
           from PyQt6.QtSvg import QSvgRenderer
 
           svg_path = Path("resources/icons/brand/spider_logo.svg")
           ico_path = Path("resources/icons/brand/spider_logo.ico")
 
-          if not svg_path.exists():
-              raise FileNotFoundError(f"SVG icon not found: {svg_path}")
+          if not svg_path.is_file():
+              raise FileNotFoundError(f"Icon source not found: {svg_path}")
+
+          ico_path.parent.mkdir(parents=True, exist_ok=True)
 
           app = QGuiApplication([])
           renderer = QSvgRenderer(str(svg_path))
 
           if not renderer.isValid():
-              raise RuntimeError(f"Could not load SVG: {svg_path}")
+              raise RuntimeError(f"Invalid SVG file: {svg_path}")
 
           image = QImage(256, 256, QImage.Format.Format_ARGB32)
           image.fill(Qt.GlobalColor.transparent)
@@ -60,49 +74,34 @@ jobs:
           renderer.render(painter)
           painter.end()
 
-          png_buffer = QBuffer()
-          png_buffer.open(QIODevice.OpenModeFlag.WriteOnly)
+          buffer = io.BytesIO()
+          if not image.save(buffer, "PNG"):
+              raise RuntimeError("Failed to render SVG image")
 
-          if not image.save(png_buffer, b"PNG"):
-              raise RuntimeError("Could not render SVG to PNG")
-
-          icon_image = Image.open(io.BytesIO(bytes(png_buffer.data()))).convert("RGBA")
-          icon_image.save(
+          icon = Image.open(io.BytesIO(buffer.getvalue())).convert("RGBA")
+          icon.save(
               ico_path,
               format="ICO",
-              sizes=[(size, size) for size in (16, 32, 48, 64, 128, 256)],
+              sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
           )
 
-          print(f"Generated {ico_path}")
+          print(f"Generated icon: {ico_path}")
           '@ | python -
 
       - name: Build with PyInstaller
-        run: pyinstaller spider_manager.spec --clean
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: spider-manager-windows
-          path: dist/
-          retention-days: 30
-
-      - name: Install NSIS
         shell: pwsh
         run: |
-          choco install nsis --no-progress -y
-          $makensis = "${env:ProgramFiles(x86)}\NSIS\makensis.exe"
-          if (-not (Test-Path $makensis)) {
-            throw "NSIS compiler not found at $makensis"
+          python -m PyInstaller spider_manager.spec --clean --noconfirm
+
+          $executable = "dist/SpiderManager.exe"
+          if (-not (Test-Path $executable)) {
+            throw "Expected executable was not created: $executable"
           }
 
-      - name: Create installer with NSIS
-        shell: pwsh
-        run: |
-          & "${env:ProgramFiles(x86)}\NSIS\makensis.exe" installer.nsi
-
-      - name: Upload installer
+      - name: Upload Windows executable
         uses: actions/upload-artifact@v4
         with:
-          name: spider-manager-installer
-          path: "*.exe"
+          name: SpiderManager-Windows-${{ github.sha }}
+          path: dist/SpiderManager.exe
+          if-no-files-found: error
           retention-days: 30
