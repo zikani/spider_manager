@@ -9,19 +9,19 @@ on:
 jobs:
   test:
     runs-on: windows-latest
-    
+
     strategy:
       matrix:
         python-version: ['3.11', '3.12']
-    
+
     steps:
     - uses: actions/checkout@v4
-    
+
     - name: Set up Python ${{ matrix.python-version }}
       uses: actions/setup-python@v5
       with:
         python-version: ${{ matrix.python-version }}
-    
+
     - name: Cache pip dependencies
       uses: actions/cache@v4
       with:
@@ -29,23 +29,27 @@ jobs:
         key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
         restore-keys: |
           ${{ runner.os }}-pip-
-    
+
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
         pip install pytest pytest-cov pytest-asyncio pytest-mock
-        pip install PyQt6-Tools
-    
+
     - name: Generate UI resources
       run: |
         python scripts/convert_svg_to_ico.py
-        pyrcc6 resources/icons/icons.qrc -o resources/icons/icons_rc.py
-    
+        $rcc = Join-Path (python -c "import sysconfig; print(sysconfig.get_path('scripts'))") "pyrcc6.exe"
+        if (-not (Test-Path $rcc)) {
+          throw "PyQt6 resource compiler not found: $rcc"
+        }
+        & $rcc resources/icons/icons.qrc -o resources/icons/icons_rc.py
+      shell: pwsh
+
     - name: Run tests
       run: |
         pytest tests/ -v --cov=. --cov-report=xml --cov-report=term
-    
+
     - name: Upload coverage to Codecov
       uses: codecov/codecov-action@v4
       with:
