@@ -43,10 +43,17 @@ pip install pyinstaller
 
 ### Step 2: Create PyInstaller Spec File
 
-Create `spider_manager.spec`:
+The spec file uses directory mode (COLLECT) to avoid the "failed to load PyInstaller's embedded pkg archive" error. The key changes are:
+- Set `noarchive=True` in Analysis
+- Use `exclude_binaries=True` in EXE
+- Add a COLLECT section to bundle everything together
+
+The spec file is already provided as `spider_manager.spec`. For reference, here's the structure:
 
 ```python
 # -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
+from PyInstaller.utils.hooks import collect_submodules, collect_data_files
 
 block_cipher = None
 
@@ -57,8 +64,12 @@ a = Analysis(
     datas=[
         ('resources', 'resources'),
         ('config', 'config'),
-        ('ui/themes', 'ui/themes'),
-    ],
+        ('ui', 'ui'),
+        ('core', 'core'),
+        ('utils', 'utils'),
+        ('plugins', 'plugins'),
+        ('extension', 'extension'),
+    ] + collect_data_files('config') + collect_data_files('ui') + collect_data_files('core') + collect_data_files('utils') + collect_data_files('plugins'),
     hiddenimports=[
         'PyQt6.QtCore',
         'PyQt6.QtGui',
@@ -67,30 +78,25 @@ a = Analysis(
         'aiohttp',
         'aiofiles',
         'yt_dlp',
-    ],
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
+        # ... more imports
+    ] + collect_submodules('utils') + collect_submodules('config') + collect_submodules('core') + collect_submodules('ui') + collect_submodules('plugins'),
     excludes=[
         'tkinter',
         'matplotlib',
         'pandas',
         'numpy',
+        # ... more excludes
     ],
-    win_no_prefer_redirects=False,
-    win_private_assemblies=False,
-    cipher=block_cipher,
-    noarchive=False,
+    noarchive=True,  # Important: set to True to avoid pkg archive error
 )
+
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
-    [],
+    [],  # Exclude binaries from EXE
+    exclude_binaries=True,  # Important: exclude binaries from EXE
     name='SpiderManager',
     debug=False,
     bootloader_ignore_signals=False,
@@ -98,13 +104,24 @@ exe = EXE(
     upx=True,
     upx_exclude=[],
     runtime_tmpdir=None,
-    console=False,  # Set to True for debugging
+    console=False,
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon='resources/icons/spider_logo.ico',
+    icon='resources/icons/brand/spider_logo.ico',
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name='SpiderManager',
 )
 ```
 
@@ -114,7 +131,7 @@ exe = EXE(
 # Build executable
 pyinstaller spider_manager.spec
 
-# Output will be in dist/SpiderManager.exe
+# Output will be in dist/SpiderManager/SpiderManager.exe (directory mode)
 ```
 
 ### Step 4: Create NSIS Installer Script
@@ -156,7 +173,7 @@ RequestExecutionLevel admin
 
 Section "Main Files" SEC01
   SetOutPath "$INSTDIR"
-  File /r "dist\SpiderManager\*"
+  File /r "dist\SpiderManager\*"  # Note: directory mode build
   
   ; Create uninstaller
   WriteUninstaller "$INSTDIR\uninstall.exe"
@@ -293,7 +310,7 @@ python scripts/build_windows.py
 ### Test Executable
 
 ```bash
-# Run the built executable
+# Run the built executable (directory mode)
 dist/SpiderManager/SpiderManager.exe
 ```
 

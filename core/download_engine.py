@@ -1356,6 +1356,11 @@ class DownloadEngine:
                 "--progress-template", "%(progress)j",
                 "--output", output_tmpl,
                 "--no-playlist",
+                "--retries", "10",
+                "--fragment-retries", "15",
+                "--socket-timeout", "60",
+                "--ignore-errors",
+                "--no-check-certificate",
                 task.url,
             ]
 
@@ -1381,8 +1386,13 @@ class DownloadEngine:
             if proxy:
                 cmd += ["--proxy", proxy]
 
-            # Add impersonation to bypass Cloudflare anti-bot challenges
-            cmd += ["--extractor-args", "generic:impersonate"]
+            # Add impersonation to bypass Cloudflare anti-bot challenges and 403 errors
+            cmd += ["--extractor-args", "generic:impersonate,youtube:player_client=android,youtube:player_client=android,youtube:player_client=ios,youtube:player_client=web,youtube:player_skip=webpage,youtube:player_skip=config,youtube:player_skip=age_gate,youtube:player_skip=id"]
+
+            # Add additional options to handle 403 errors
+            cmd += ["--add-header", "Accept-Language:en-US,en;q=0.9"]
+            cmd += ["--add-header", "Accept-Encoding:gzip, deflate, br"]
+            cmd += ["--user-agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"]
 
             log.info("[yt-dlp] Starting: %s", task.url)
             task.state      = DownloadState.DOWNLOADING

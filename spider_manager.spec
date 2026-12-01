@@ -29,17 +29,23 @@ a = Analysis(
         'PyQt6.QtMultimediaWidgets',
         'qasync',
         'aiohttp',
+        'aiohttp.http_parser',
+        'aiohttp.streams',
         'aiofiles',
+        'aiofiles.os',
         'yt_dlp',
+        'yt_dlp.utils',
         'pyperclip',
         'psutil',
         'humanize',
         'mutagen',
-        'Pillow',
         'cryptography',
         'rich',
         'logging',
         'logging.handlers',
+        'aioftp',
+        'libtorrent',
+        'xml.etree.ElementTree',
     ] + collect_submodules('utils') + collect_submodules('config') + collect_submodules('core') + collect_submodules('ui') + collect_submodules('plugins'),
     hookspath=[],
     hooksconfig={},
@@ -60,7 +66,7 @@ a = Analysis(
     win_no_prefer_redirects=False,
     win_private_assemblies=False,
     cipher=block_cipher,
-    noarchive=False,
+    noarchive=True,
 )
 
 pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
@@ -68,10 +74,8 @@ pyz = PYZ(a.pure, a.zipped_data, cipher=block_cipher)
 exe = EXE(
     pyz,
     a.scripts,
-    a.binaries,
-    a.zipfiles,
-    a.datas,
     [],
+    exclude_binaries=True,
     name='SpiderManager',
     debug=False,
     bootloader_ignore_signals=False,
@@ -86,4 +90,15 @@ exe = EXE(
     codesign_identity=None,
     entitlements_file=None,
     icon='resources/icons/brand/spider_logo.ico' if Path('resources/icons/brand/spider_logo.ico').exists() else None,
+)
+
+coll = COLLECT(
+    exe,
+    a.binaries,
+    a.zipfiles,
+    a.datas,
+    strip=False,
+    upx=True,
+    upx_exclude=[],
+    name='SpiderManager',
 )

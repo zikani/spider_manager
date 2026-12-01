@@ -348,13 +348,16 @@ class YtDlpPlugin(SpiderPlugin):
             "extract_flat":      extract_flat,
             "format":            format_str,
             "simulate":          simulate,
-            "retries":           5,
-            "fragment_retries":  10,
-            "socket_timeout":    30,
-            "sleep_interval":    0,
-            "max_sleep_interval": 0,
+            "retries":           10,  # Increased from 5
+            "fragment_retries":  15,  # Increased from 10
+            "socket_timeout":    60,  # Increased from 30
+            "sleep_interval":    1,  # Changed from 0
+            "max_sleep_interval": 5,  # Changed from 0
             "hls_prefer_native": ctx.prefer_native_hls,
             "concurrent_fragment_downloads": ctx.max_concurrent_fragments,
+            "ignoreerrors":      False,  # Don't ignore errors, let them propagate
+            "nocheckcertificate": False,  # Keep certificate validation
+            "prefer_ffmpeg":      True,  # Prefer ffmpeg for merging
         }
 
         if ctx.proxy:
@@ -392,20 +395,32 @@ class YtDlpPlugin(SpiderPlugin):
             opts["max_sleep_interval"] = playlist_sleep * 2
 
         # Enable impersonation for generic extractor to bypass Cloudflare
-
-
         # This can be overridden by ctx.extra["extractor_args"]
-
-
         extractor_args = ctx.extra.get("extractor_args")
-
 
         if extractor_args:
             opts["extractor_args"] = extractor_args
-
-
         else:
-            opts["extractor_args"] = {"generic": ["impersonate"]}
+            # Enable aggressive impersonation for YouTube to bypass sign-in requirement
+            opts["extractor_args"] = {
+                "generic": ["impersonate"],
+                "youtube": [
+                    "player_client=android",
+                    "player_client=android",
+                    "player_client=ios",
+                    "player_client=web",
+                    "player_skip=webpage",
+                    "player_skip=config",
+                    "player_skip=age_gate",
+                    "player_skip=id",
+                ],
+            }
+
+        # Set user agent to help bypass detection
+        opts["user_agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+
+        # Don't use cookies-from-browser automatically as it often fails
+        # Users can manually provide cookies via cookies_file if needed
 
         if is_streaming:
             opts["live_from_start"] = ctx.extra.get("live_from_start", False)
