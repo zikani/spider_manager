@@ -23,12 +23,13 @@ from qasync import asyncSlot
 
 from config import settings as app_settings
 from core.download_engine import DownloadEngine
-from core.protocol_handler import UnsupportedProtocolError, normalize_url
+from core.protocol_handler import UnsupportedProtocolError, is_torrent_or_magnet_url, normalize_url
 from core.queue_manager import QueueManager
 from ui.download_bridge import DownloadBridge
 from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 from utils.file_utils import sanitize_filename
 from utils.mime_detector import category_from_metadata
+from utils.url_parser import extract_filename
 
 
 class AddDownloadDialog(FramelessDialog):
@@ -140,11 +141,7 @@ class AddDownloadDialog(FramelessDialog):
 
     @staticmethod
     def _is_torrent_url(url: str) -> bool:
-        if not url:
-            return False
-        u = url.strip().lower()
-        path_only = u.split("?", 1)[0]
-        return u.startswith(("magnet:", "torrent:")) or path_only.endswith(".torrent")
+        return is_torrent_or_magnet_url(url)
 
     def _browse_torrent_file(self):
         fpath, _ = QFileDialog.getOpenFileName(
@@ -413,10 +410,13 @@ class AddDownloadDialog(FramelessDialog):
                 except Exception:
                     pass
 
+            extracted = extract_filename(url)
+            if extracted.lower().endswith(".torrent") and len(extracted) > 8:
+                extracted = extracted[:-8]
             default_name = (
                 meta.get("name")
                 or (f"magnet_{meta['info_hash'][:12]}" if meta.get("info_hash") else "")
-                or (Path(url).stem if url_lower.endswith(".torrent") else "torrent_download")
+                or (extracted if extracted and extracted != "download" else "torrent_download")
             )
             raw_name = self.name_edit.text().strip() or default_name or "torrent_download"
             name = sanitize_filename(Path(raw_name).name)
@@ -512,14 +512,38 @@ class AddDownloadDialog(FramelessDialog):
                 category="Video",
             )
             qdata = self.quality_combo.currentData() or {}
-            task.preferred_quality = str(qdata.get("quality") or "")
-            task.selected_format_id = str(qdata.get("format_id") or "")
+            chosen_q = str(qdata.get("quality") or "")
+            chosen_fid = str(qdata.get("format_id") or "")
+            task.preferred_quality = chosen_q
+            task.selected_format_id = chosen_fid
+            task.source_url = url
             if result is not None:
                 task.stream_manifest_url = result.stream_manifest_url or ""
                 task.stream_type = result.stream_type or ""
                 task.stream_duration_sec = float(result.duration_sec or 0.0)
                 task.is_live = bool(result.is_live)
-            task.download_mode = "ytdlp"
+                task.source_user_agent = result.source_user_agent or ""
+                # Only reuse pre-extracted direct CDN URLs directly if user kept default selection
+                if (
+                    not result.is_live
+                    and not chosen_fid
+                    and (not chosen_q or chosen_q == app_settings.get_preferred_video_quality())
+                    and result.url
+                    and result.url.startswith(("http://", "https://"))
+                    and not YtDlpPlugin.is_youtube_url(result.url)
+                ):
+                    task.url = result.url
+                    task.secondary_url = result.secondary_url or ""
+                    task.headers = dict(result.headers or {})
+                    task.secondary_headers = dict(result.secondary_headers or {})
+                    task.stream_expires_at = float(result.stream_expires_at or 0.0)
+
+            if task.is_live:
+                task.download_mode = "ytdlp"
+            elif YtDlpPlugin.is_youtube_url(url) or task.secondary_url:
+                task.download_mode = "ytdlp_split"
+            else:
+                task.download_mode = "ytdlp"
             task.total_size = probed_size
 
             def _pc(t):
@@ -555,14 +579,21 @@ class AddDownloadDialog(FramelessDialog):
         )
         raw_name = self.name_edit.text().strip() or meta["filename"] or "download"
         name = sanitize_filename(Path(raw_name).name)
+        is_probed_torrent = (
+            bool(meta.get("is_torrent"))
+            or "bittorrent" in ctype
+            or (meta.get("filename") or "").lower().endswith(".torrent")
+        )
 
         task = self._queue.create_task(
             url=meta["url"],
             filename=name,
             save_path=save_path,
-            category="Video" if is_manifest_mime else category_from_metadata(name, meta.get("content_type")),
+            category="Torrents" if is_probed_torrent else ("Video" if is_manifest_mime else category_from_metadata(name, meta.get("content_type"))),
         )
-        if "mpegurl" in ctype:
+        if is_probed_torrent:
+            task.download_mode = "torrent"
+        elif "mpegurl" in ctype:
             task.download_mode = "stream_hls"
             task.stream_type = "hls"
             task.stream_manifest_url = meta["url"]

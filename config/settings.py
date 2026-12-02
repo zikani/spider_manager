@@ -355,6 +355,32 @@ def set_sound_notifications_enabled(enabled: bool) -> None:
     _settings().setValue("sound_notifications_enabled", bool(enabled))
 
 
+def _parse_bool(value, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    s = str(value).strip().lower()
+    if s in ("true", "1", "yes", "on"):
+        return True
+    if s in ("false", "0", "no", "off", ""):
+        return False
+    return default
+
+
+DEFAULT_IDENTITY_PRESETS: list[dict] = [
+    {
+        "name": "Baidu Netdisk",
+        "client_profile": "raw",
+        "user_agent": "pan.baidu.com",
+        "hosts": ["*.pcs.baidu.com"],
+        "is_enabled": True,
+    },
+]
+
+
 def get_cookies_file() -> str:
     """Get path to Netscape cookies.txt file for yt-dlp/streaming downloads."""
     return _settings().value("cookies_file", "", type=str) or ""
@@ -363,6 +389,81 @@ def get_cookies_file() -> str:
 def set_cookies_file(path: str) -> None:
     """Set path to Netscape cookies.txt file for yt-dlp/streaming downloads."""
     _settings().setValue("cookies_file", (path or "").strip())
+
+
+def get_user_cookie() -> str:
+    """Get raw Cookie header string (e.g. from browser DevTools) for yt-dlp/wreq."""
+    return _settings().value("user_cookie", "", type=str) or ""
+
+
+def set_user_cookie(cookie: str) -> None:
+    """Set raw Cookie header string for yt-dlp/wreq."""
+    _settings().setValue("user_cookie", (cookie or "").strip())
+
+
+def get_client_profile() -> str:
+    """Get wreq browser TLS/HTTP2 emulation profile ('auto', 'raw', family, or exact profile)."""
+    v = (_settings().value("client_profile", "auto", type=str) or "auto").strip()
+    return v or "auto"
+
+
+def set_client_profile(profile: str) -> None:
+    """Set wreq browser TLS/HTTP2 emulation profile."""
+    _settings().setValue("client_profile", (profile or "auto").strip() or "auto")
+
+
+def get_verify_ssl() -> bool:
+    """Whether TLS certificate verification (certifi) is enabled for wreq/yt-dlp."""
+    return _parse_bool(_settings().value("verify_ssl", True), default=True)
+
+
+def set_verify_ssl(enabled: bool) -> None:
+    """Enable or disable TLS certificate verification for wreq/yt-dlp."""
+    _settings().setValue("verify_ssl", bool(enabled))
+
+
+def get_use_system_dns() -> bool:
+    """Whether wreq should use the OS system DNS resolver."""
+    return _parse_bool(_settings().value("use_system_dns", True), default=True)
+
+
+def set_use_system_dns(enabled: bool) -> None:
+    """Enable or disable OS system DNS resolution in wreq."""
+    _settings().setValue("use_system_dns", bool(enabled))
+
+
+def get_identity_presets() -> list[dict]:
+    """Get host-specific TLS/User-Agent identity presets."""
+    import json
+
+    raw = _settings().value("identity_presets", "", type=str) or ""
+    if not raw:
+        return [dict(item, hosts=list(item.get("hosts") or [])) for item in DEFAULT_IDENTITY_PRESETS]
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            cleaned: list[dict] = []
+            for item in parsed:
+                if not isinstance(item, dict):
+                    continue
+                cleaned.append({
+                    "name": str(item.get("name") or ""),
+                    "client_profile": str(item.get("client_profile") or "auto"),
+                    "user_agent": str(item.get("user_agent") or ""),
+                    "hosts": [str(h) for h in (item.get("hosts") or []) if h],
+                    "is_enabled": bool(item.get("is_enabled", True)),
+                })
+            return cleaned
+    except Exception:
+        pass
+    return [dict(item, hosts=list(item.get("hosts") or [])) for item in DEFAULT_IDENTITY_PRESETS]
+
+
+def set_identity_presets(presets: list[dict]) -> None:
+    """Persist host-specific TLS/User-Agent identity presets."""
+    import json
+
+    _settings().setValue("identity_presets", json.dumps(list(presets or [])))
 
 
 def get_preferred_video_quality() -> str:
@@ -390,7 +491,6 @@ def set_preferred_video_ext(ext: str) -> None:
 
 def get_settings() -> dict:
     """Get all settings as a dictionary for plugin compatibility."""
-    s = _settings()
     return {
         "download_path": get_download_directory(),
         "preferred_video_ext": get_preferred_video_ext(),
@@ -398,6 +498,11 @@ def get_settings() -> dict:
         "embed_subtitles": False,
         "write_thumbnail": False,
         "cookies_file": get_cookies_file(),
+        "user_cookie": get_user_cookie(),
+        "client_profile": get_client_profile(),
+        "verify_ssl": get_verify_ssl(),
+        "use_system_dns": get_use_system_dns(),
+        "identity_presets": get_identity_presets(),
         "max_concurrent_fragments": 4,
         "stream_segment_timeout": 30.0,
         "prefer_native_hls": False,

@@ -40,9 +40,14 @@ class ClipboardMonitor(QObject):
         text = self._clipboard.text().strip()
         if not text or len(text) > 8192:
             return
-        first = text.split()[0][:2048].strip()
+        first_line = text.splitlines()[0].strip()
+        low = first_line.lower()
+        if low.startswith(("magnet:", "torrent:", "urn:btih:", "urn:btmh:", "btih:")) or low.split("#", 1)[0].split("?", 1)[0].strip("\"'").endswith(".torrent"):
+            candidate = first_line[:4096]
+        else:
+            candidate = text.split()[0][:2048].strip()
         try:
-            url = normalize_url(first)
+            url = normalize_url(candidate)
         except (UnsupportedProtocolError, ValueError):
             return
         now = time.monotonic()

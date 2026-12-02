@@ -515,26 +515,25 @@ class DownloadFileInfoDialog(FramelessDialog):
 
     @staticmethod
     def _is_torrent_source(url: str) -> bool:
-        if not url:
-            return False
-        u = url.strip().lower()
-        path_only = u.split("?", 1)[0]
-        return u.startswith(("magnet:", "torrent:")) or path_only.endswith(".torrent")
+        from core.protocol_handler import is_torrent_or_magnet_url
+        return is_torrent_or_magnet_url(url)
 
     def _detect_protocol(self, url: str) -> str:
         """Detect the protocol from the URL."""
         if not url:
             return "http"
-        url_lower = url.lower()
-        if url_lower.startswith("ftp://") or url_lower.startswith("ftps://"):
+        from core.protocol_handler import is_torrent_or_magnet_url, _extract_bare_magnet_uri, _clean_raw_source
+        cleaned = _clean_raw_source(url)
+        url_lower = cleaned.lower()
+        if url_lower.startswith(("ftp://", "ftps://")):
             return "ftp"
-        elif url_lower.startswith("magnet:"):
+        if url_lower.startswith("magnet:") or _extract_bare_magnet_uri(cleaned) is not None:
             return "magnet"
-        elif url_lower.startswith("torrent:") or url_lower.split("?", 1)[0].endswith(".torrent"):
+        if is_torrent_or_magnet_url(cleaned):
             return "torrent"
-        elif url_lower.startswith("http://"):
+        if url_lower.startswith("http://"):
             return "http"
-        elif url_lower.startswith("https://"):
+        if url_lower.startswith("https://"):
             return "https"
         return "http"
 

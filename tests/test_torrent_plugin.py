@@ -238,3 +238,36 @@ class TestTorrentOptions:
         assert options.seed_time_limit == 3600
         assert options.sequential_download is True
         assert options.prioritize_first_last is False
+
+
+class TestTorrentPluginExtendedSources:
+    """Verify libtorrent 2.x paused-flag fix and extended torrent/magnet source formats."""
+
+    def test_can_handle_extended_sources(self):
+        plugin = TorrentPlugin()
+        assert plugin.can_handle("https://example.com/file.torrent?passkey=xyz#top") is True
+        assert plugin.can_handle("file:///tmp/ubuntu.torrent") is True
+        assert plugin.can_handle(r"C:\Downloads\ubuntu.torrent") is True
+        assert plugin.can_handle("0123456789abcdef0123456789abcdef01234567") is True
+        assert plugin.can_handle("urn:btih:0123456789abcdef0123456789abcdef01234567") is True
+
+    @pytest.mark.asyncio
+    async def test_add_torrent_source_magnet_is_not_paused(self, tmp_path):
+        import libtorrent as lt
+
+        TorrentPlugin._shared_session = None
+        plugin = TorrentPlugin()
+        ctx = PluginContext(output_dir=str(tmp_path))
+        session = plugin._get_or_create_session(lt)
+        magnet = "magnet:?xt=urn:btih:fedcba9876543210fedcba9876543210fedcba98&dn=TestMagnet"
+        handle = await plugin._add_torrent_source(lt, session, magnet, str(tmp_path), ctx)
+        try:
+            st = handle.status()
+            assert not bool(st.flags & lt.torrent_flags.paused)
+        finally:
+            try:
+                session.remove_torrent(handle)
+            except Exception:
+                pass
+            TorrentPlugin._shared_session = None
+

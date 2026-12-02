@@ -21,11 +21,14 @@ from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import io
 import os
+import re
+import tempfile
 import time
 from pathlib import Path
-from typing import Optional
-from urllib.parse import urlparse
+from typing import Any, Optional
+from urllib.parse import parse_qs, urlparse
 
 from plugins.plugin_base import (
     DownloadMode,
@@ -39,10 +42,426 @@ from plugins.plugin_base import (
     SpiderPlugin,
     StreamSegment,
 )
+from plugins.wreq_client import (
+    WREQ_AVAILABLE,
+    register_wreq_handler,
+    wreq_fetch_text_sync,
+)
 from utils.file_utils import sanitize_filename
 from utils.logger import get_logger
 
 log = get_logger(__name__)
+
+_ANTIBOT_MARKERS = (
+    "sign in to confirm",
+    "not a bot",
+    "http error 403",
+    "403: forbidden",
+    "forbidden",
+    "cloudflare",
+    "captcha",
+    "http error 429",
+    "too many requests",
+)
+
+_YOUTUBE_FALLBACK_CLIENT_SETS: tuple[list[str], ...] = (
+    ["tv", "web_safari", "android_vr"],
+    ["mweb", "android"],
+)
+
+_DIRECT_PROTOCOLS: frozenset[str] = frozenset({"https", "http"})
+
+_ERROR_HINTS: tuple[tuple[str, str], ...] = (
+    ("sign in to confirm", "YouTube flagged this IP/session for bot verification. Paste your browser Cookies or configure a Netscape cookies.txt / residential proxy in Preferences."),
+    ("not a bot", "YouTube flagged this IP/session for bot verification. Paste your browser Cookies or configure a Netscape cookies.txt / residential proxy in Preferences."),
+    ("cookies are no longer valid", "Provided cookies are expired or invalid. Refresh your cookies in Preferences."),
+    ("members-only", "This video requires channel membership cookies."),
+    ("join this channel", "This video requires channel membership cookies."),
+    ("private video", "This video is private and requires authorized cookies."),
+    ("sign in to confirm your age", "This video is age-restricted and requires signed-in cookies."),
+    ("not available in your country", "This video is geo-blocked in your region. Try configuring a proxy in Preferences."),
+    ("geo-restricted", "This content is geo-restricted. Try configuring a proxy in Preferences."),
+    ("video unavailable", "This video is unavailable or has been removed."),
+    ("n challenge", "YouTube challenge solver failed. Ensure Node/Deno/QuickJS is available or update yt-dlp."),
+    ("signature extraction failed", "YouTube signature extraction failed. Ensure Node/Deno/QuickJS is available or update yt-dlp."),
+    ("http error 403", "CDN rejected request with HTTP 403 Forbidden. Try refreshing cookies or changing TLS Client Profile in Preferences."),
+)
+
+_FORMAT_WARNING_HINTS: tuple[str, ...] = (
+    "cookies are no longer valid",
+    "only images are available",
+    "requested format is not available",
+)
+
+
+def _is_antibot_error(err: Exception | str) -> bool:
+    msg = str(err).lower()
+    return any(marker in msg for marker in _ANTIBOT_MARKERS)
+
+
+def format_ytdlp_error(err: Exception | str) -> str:
+    """Attach Ghost-Downloader-3 style actionable hint to a yt-dlp error message."""
+    raw = str(err).strip()
+    low = raw.lower()
+    for token, hint in _ERROR_HINTS:
+        if token in low:
+            if hint in raw:
+                return raw
+            return f"{raw}\n\nTip: {hint}"
+    return raw
+
+
+def extract_url_expire(url: str) -> float:
+    """Extract UNIX expiration timestamp from `?expire=` query parameter, or 0.0."""
+    if not url:
+        return 0.0
+    try:
+        qs = parse_qs(urlparse(url).query)
+        vals = qs.get("expire") or qs.get("exp") or []
+        if vals:
+            return float(int(vals[0]))
+    except Exception:
+        pass
+    return 0.0
+
+
+def is_url_fresh(url: str, buffer_seconds: int = 60, now: float | None = None) -> bool:
+    """Return True if direct stream URL has not expired (or has no explicit expiry)."""
+    exp = extract_url_expire(url)
+    if exp <= 0:
+        return bool(url)
+    cur = time.time() if now is None else float(now)
+    return cur < (exp - buffer_seconds)
+
+
+def _cookie_domains_for_url(url: str) -> list[str]:
+    host = ""
+    if url:
+        try:
+            host = (urlparse(url).hostname or "").strip().lower()
+        except Exception:
+            host = ""
+    if not host:
+        return [".youtube.com", ".google.com"]
+    parts = host.split(".")
+    root = f".{'.'.join(parts[-2:])}" if len(parts) >= 2 else host
+    domains = [root]
+    if "youtube.com" in host or "youtu.be" in host:
+        for d in (".youtube.com", ".google.com"):
+            if d not in domains:
+                domains.append(d)
+    elif host != root.lstrip(".") and f".{host}" not in domains:
+        domains.append(f".{host}")
+    return domains
+
+
+def cookies_from_header_string(cookie_str: str, url: str = "") -> io.StringIO | None:
+    """
+    Convert a raw Cookie header string (e.g. `SID=...; HSID=...`) into an in-memory
+    Netscape HTTP Cookie File (`io.StringIO`) accepted by `yt_dlp.YoutubeDL({'cookiefile': ...})`.
+    """
+    raw = (cookie_str or "").strip()
+    if not raw:
+        return None
+    if raw.lower().startswith("cookie:"):
+        raw = raw[7:].strip()
+
+    # If caller pasted an actual Netscape cookie text block directly, pass it through
+    if raw.startswith("# Netscape HTTP Cookie File") or "\tTRUE\t" in raw or "\tFALSE\t" in raw:
+        buf = io.StringIO(raw if raw.endswith("\n") else raw + "\n")
+        buf.seek(0)
+        return buf
+
+    pairs: list[tuple[str, str]] = []
+    for part in raw.split(";"):
+        piece = part.strip()
+        if not piece or "=" not in piece:
+            continue
+        k, v = piece.split("=", 1)
+        k = k.strip()
+        v = v.strip()
+        if k:
+            pairs.append((k, v))
+
+    if not pairs:
+        return None
+
+    expiry = str(int(time.time()) + 86400 * 365)
+    domains = _cookie_domains_for_url(url)
+    lines = ["# Netscape HTTP Cookie File", "# Generated by Spider Manager"]
+    for dom in domains:
+        subdomains = "TRUE" if dom.startswith(".") else "FALSE"
+        for k, v in pairs:
+            lines.append(f"{dom}\t{subdomains}\t/\tTRUE\t{expiry}\t{k}\t{v}")
+
+    buf = io.StringIO("\n".join(lines) + "\n")
+    buf.seek(0)
+    return buf
+
+
+def write_temp_netscape_cookies(cookie_str: str, url: str = "") -> str:
+    """Materialize a raw Cookie header string into a temporary Netscape cookies file path."""
+    buf = cookies_from_header_string(cookie_str, url=url)
+    if buf is None:
+        return ""
+    fd, path = tempfile.mkstemp(prefix="spider_cookies_", suffix=".txt")
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        fh.write(buf.getvalue())
+    return path
+
+
+def _video_codec_rank(vcodec: str) -> int:
+    vc = (vcodec or "").lower()
+    if vc.startswith(("av01", "av1")):
+        return 4
+    if vc.startswith(("vp9", "vp09")):
+        return 3
+    if vc.startswith(("hev1", "hvc1", "h265", "hevc")):
+        return 2
+    if vc.startswith(("avc1", "h264")):
+        return 1
+    return 0
+
+
+def _audio_codec_rank(acodec: str, prefer_ext: str = "mp4") -> int:
+    ac = (acodec or "").lower()
+    if prefer_ext in ("mp4", "m4a"):
+        if ac.startswith(("mp4a", "aac")):
+            return 3
+        if "opus" in ac:
+            return 2
+    else:
+        if "opus" in ac:
+            return 3
+        if ac.startswith(("mp4a", "aac")):
+            return 2
+    return 1 if ac and ac != "none" else 0
+
+
+def build_format_pair(
+    formats: list[dict[str, Any]],
+    *,
+    preferred_quality: str = "best",
+    preferred_ext: str = "mp4",
+    selected_format_id: str = "",
+    prefer_audio_lang: str = "en",
+) -> dict[str, Any] | None:
+    """
+    Ghost-Downloader-3 ADR-0007 format-pair selector.
+
+    Filters playable direct HTTP(S) tracks (`googlevideo.com` / CDN URLs) from `info['formats']`
+    and selects either:
+      - `mode="split_av"`: separate direct `video_url` + `audio_url` for concurrent wreq download + ffmpeg copy merge
+      - `mode="direct"`: single muxed video+audio or audio-only direct URL
+    Returns `None` if no direct HTTP(S) media tracks are available (caller uses HLS/DASH/yt-dlp fallback).
+    """
+    if not formats:
+        return None
+
+    direct_formats: list[dict[str, Any]] = []
+    for f in formats:
+        if not isinstance(f, dict):
+            continue
+        furl = (f.get("url") or "").strip()
+        if not furl or not furl.startswith(("http://", "https://")):
+            continue
+        proto = (f.get("protocol") or "").lower().strip()
+        ext = (f.get("ext") or "").lower().strip()
+        if proto and proto not in _DIRECT_PROTOCOLS:
+            continue
+        if ext == "mhtml" or "storyboard" in (f.get("format_note") or "").lower():
+            continue
+        if ".m3u8" in furl.lower() or ".mpd" in furl.lower():
+            continue
+        direct_formats.append(f)
+
+    if not direct_formats:
+        return None
+
+    q = (preferred_quality or "best").lower().strip()
+    sel = (selected_format_id or "").strip()
+    pref_ext = (preferred_ext or "mp4").lower().strip()
+    lang_low = (prefer_audio_lang or "").lower().strip()
+
+    video_only = [
+        f for f in direct_formats
+        if (f.get("vcodec") or "none") != "none" and (f.get("acodec") or "none") == "none"
+    ]
+    audio_only = [
+        f for f in direct_formats
+        if (f.get("acodec") or "none") != "none" and (f.get("vcodec") or "none") == "none"
+    ]
+    muxed = [
+        f for f in direct_formats
+        if (f.get("vcodec") or "none") != "none" and (f.get("acodec") or "none") != "none"
+    ]
+
+    def _pick_audio(explicit_aid: str = "") -> dict[str, Any] | None:
+        if explicit_aid:
+            m = next((f for f in audio_only if str(f.get("format_id", "")) == explicit_aid), None)
+            if m:
+                return m
+        if not audio_only:
+            return None
+
+        def _a_key(f: dict[str, Any]):
+            flang = (f.get("language") or "").lower().strip()
+            lang_match = 1 if (lang_low and flang and (flang == lang_low or flang.startswith(lang_low + "-"))) else 0
+            return (
+                lang_match,
+                _audio_codec_rank(f.get("acodec") or "", pref_ext),
+                float(f.get("abr") or f.get("tbr") or 0),
+                int(f.get("filesize") or f.get("filesize_approx") or 0),
+            )
+
+        return max(audio_only, key=_a_key)
+
+    def _video_sort_key(f: dict[str, Any]):
+        ext = (f.get("ext") or "").lower()
+        ext_match = 1 if (pref_ext and ext == pref_ext) else 0
+        return (
+            int(f.get("height") or 0),
+            float(f.get("fps") or 0),
+            _video_codec_rank(f.get("vcodec") or ""),
+            ext_match,
+            float(f.get("tbr") or f.get("vbr") or 0),
+        )
+
+    # Explicit user format ID (supports "137+140" or single "137" or single "22")
+    if sel and sel not in ("auto", "best"):
+        if "+" in sel:
+            vid_id, aud_id = sel.split("+", 1)
+            vfmt = next((f for f in direct_formats if str(f.get("format_id", "")) == vid_id.strip()), None)
+            afmt = _pick_audio(aud_id.strip())
+            if vfmt and afmt:
+                exp = min((e for e in (extract_url_expire(vfmt["url"]), extract_url_expire(afmt["url"])) if e > 0), default=0.0)
+                return {
+                    "mode": "split_av",
+                    "video_url": vfmt["url"],
+                    "audio_url": afmt["url"],
+                    "video_headers": dict(vfmt.get("http_headers") or {}),
+                    "audio_headers": dict(afmt.get("http_headers") or {}),
+                    "video_format": vfmt,
+                    "audio_format": afmt,
+                    "ext": pref_ext if pref_ext in ("mp4", "mkv", "webm") else (vfmt.get("ext") or "mp4"),
+                    "filesize": int(vfmt.get("filesize") or vfmt.get("filesize_approx") or 0)
+                                + int(afmt.get("filesize") or afmt.get("filesize_approx") or 0),
+                    "expire": exp,
+                }
+        else:
+            exact = next((f for f in direct_formats if str(f.get("format_id", "")) == sel), None)
+            if exact:
+                is_vo = (exact.get("vcodec") or "none") != "none" and (exact.get("acodec") or "none") == "none"
+                if is_vo:
+                    afmt = _pick_audio()
+                    if afmt:
+                        exp = min((e for e in (extract_url_expire(exact["url"]), extract_url_expire(afmt["url"])) if e > 0), default=0.0)
+                        return {
+                            "mode": "split_av",
+                            "video_url": exact["url"],
+                            "audio_url": afmt["url"],
+                            "video_headers": dict(exact.get("http_headers") or {}),
+                            "audio_headers": dict(afmt.get("http_headers") or {}),
+                            "video_format": exact,
+                            "audio_format": afmt,
+                            "ext": pref_ext if pref_ext in ("mp4", "mkv", "webm") else (exact.get("ext") or "mp4"),
+                            "filesize": int(exact.get("filesize") or exact.get("filesize_approx") or 0)
+                                        + int(afmt.get("filesize") or afmt.get("filesize_approx") or 0),
+                            "expire": exp,
+                        }
+                return {
+                    "mode": "direct",
+                    "video_url": exact["url"],
+                    "audio_url": "",
+                    "video_headers": dict(exact.get("http_headers") or {}),
+                    "audio_headers": {},
+                    "video_format": exact,
+                    "audio_format": None,
+                    "ext": exact.get("ext") or pref_ext,
+                    "filesize": int(exact.get("filesize") or exact.get("filesize_approx") or 0),
+                    "expire": extract_url_expire(exact["url"]),
+                }
+
+    # Audio-only preference
+    if q == "audio":
+        afmt = _pick_audio() or (muxed[-1] if muxed else None)
+        if afmt:
+            return {
+                "mode": "direct",
+                "video_url": afmt["url"],
+                "audio_url": "",
+                "video_headers": dict(afmt.get("http_headers") or {}),
+                "audio_headers": {},
+                "video_format": None,
+                "audio_format": afmt,
+                "ext": afmt.get("ext") or "m4a",
+                "filesize": int(afmt.get("filesize") or afmt.get("filesize_approx") or 0),
+                "expire": extract_url_expire(afmt["url"]),
+            }
+        return None
+
+    # Video resolution / quality constraint
+    target_h: int | None = None
+    target_fps: float | None = None
+    m = re.match(r"^(\d+)p(?:(\d+)fps)?$", q)
+    if m:
+        target_h = int(m.group(1))
+        if m.group(2):
+            target_fps = float(m.group(2))
+
+    # Prefer split video-only + audio-only whenever adaptive tracks exist (YouTube 1080p+/4K)
+    if video_only and audio_only:
+        candidates = video_only
+        if target_h is not None:
+            under = [f for f in video_only if 0 < int(f.get("height") or 0) <= target_h]
+            if under:
+                candidates = under
+        if target_fps is not None:
+            fps_ok = [f for f in candidates if float(f.get("fps") or 0) <= target_fps + 0.5]
+            if fps_ok:
+                candidates = fps_ok
+
+        vfmt = min(candidates, key=_video_sort_key) if q == "worst" else max(candidates, key=_video_sort_key)
+        afmt = _pick_audio()
+        if vfmt and afmt:
+            # Determine cleanest container extension compatible with chosen streams or preference
+            out_ext = pref_ext if pref_ext in ("mp4", "mkv", "webm") else "mp4"
+            exp = min((e for e in (extract_url_expire(vfmt["url"]), extract_url_expire(afmt["url"])) if e > 0), default=0.0)
+            return {
+                "mode": "split_av",
+                "video_url": vfmt["url"],
+                "audio_url": afmt["url"],
+                "video_headers": dict(vfmt.get("http_headers") or {}),
+                "audio_headers": dict(afmt.get("http_headers") or {}),
+                "video_format": vfmt,
+                "audio_format": afmt,
+                "ext": out_ext,
+                "filesize": int(vfmt.get("filesize") or vfmt.get("filesize_approx") or 0)
+                            + int(afmt.get("filesize") or afmt.get("filesize_approx") or 0),
+                "expire": exp,
+            }
+
+    if muxed:
+        candidates = muxed
+        if target_h is not None:
+            under = [f for f in muxed if 0 < int(f.get("height") or 0) <= target_h]
+            if under:
+                candidates = under
+        chosen_m = min(candidates, key=_video_sort_key) if q == "worst" else max(candidates, key=_video_sort_key)
+        return {
+            "mode": "direct",
+            "video_url": chosen_m["url"],
+            "audio_url": "",
+            "video_headers": dict(chosen_m.get("http_headers") or {}),
+            "audio_headers": {},
+            "video_format": chosen_m,
+            "audio_format": None,
+            "ext": chosen_m.get("ext") or pref_ext,
+            "filesize": int(chosen_m.get("filesize") or chosen_m.get("filesize_approx") or 0),
+            "expire": extract_url_expire(chosen_m["url"]),
+        }
+
+    return None
 
 
 
@@ -357,20 +776,20 @@ class YtDlpPlugin(SpiderPlugin):
         postprocessors: Optional[list[dict]] = None,
         extra_opts: Optional[dict] = None,
         is_streaming: bool = False,
+        target_url: str = "",
+        use_cookies: bool = True,
     ) -> dict:
         """
-        Build a complete yt-dlp options dict.
-
-        Args:
-            ctx:             Runtime context.
-            format_str:      yt-dlp format selector.
-            extract_flat:    List playlist entries without resolving each.
-            simulate:        True = metadata-only (no download). Always True here.
-            postprocessors:  FFmpeg postprocessor chain.
-            extra_opts:      Arbitrary yt-dlp option overrides (advanced users).
-            is_streaming:    True if this is a streaming URL (HLS/DASH).
+        Build a complete yt-dlp options dict following Ghost-Downloader-3 ADR-0007:
+          - WreqRH registered for TLS/HTTP2 impersonation
+          - remote_components={'ejs:github'} + JS runtimes (qjs/quickjs, deno, node)
+          - Netscape cookies.txt OR raw Cookie header converted to StringIO
+          - nocheckcertificate honoring ctx.verify_ssl
         """
         import shutil
+
+        if WREQ_AVAILABLE:
+            register_wreq_handler()
 
         opts: dict = {
             "quiet":             True,
@@ -386,6 +805,8 @@ class YtDlpPlugin(SpiderPlugin):
             "max_sleep_interval": 0,
             "hls_prefer_native": ctx.prefer_native_hls,
             "concurrent_fragment_downloads": ctx.max_concurrent_fragments,
+            "remote_components": {"ejs:github"},
+            "nocheckcertificate": not bool(getattr(ctx, "verify_ssl", True)),
         }
 
         ffmpeg_loc = ctx.ffmpeg_path or shutil.which("ffmpeg")
@@ -393,10 +814,11 @@ class YtDlpPlugin(SpiderPlugin):
             opts["ffmpeg_location"] = ffmpeg_loc
 
         js_runtimes: dict[str, dict] = {}
-        if shutil.which("deno"):
-            js_runtimes["deno"] = {}
-        if shutil.which("node"):
-            js_runtimes["node"] = {}
+        for rt_key, bins in (("qjs", ("qjs", "quickjs")), ("deno", ("deno",)), ("node", ("node",))):
+            for b in bins:
+                if shutil.which(b):
+                    js_runtimes[rt_key] = {}
+                    break
         if js_runtimes:
             opts["js_runtimes"] = js_runtimes
 
@@ -404,12 +826,19 @@ class YtDlpPlugin(SpiderPlugin):
             opts["proxy"] = ctx.proxy
 
         http_headers: dict[str, str] = {}
+        raw_cookie_header = ""
         extra_headers = ctx.extra.get("headers") if isinstance(ctx.extra, dict) else None
         if isinstance(extra_headers, dict):
             for hk, hv in extra_headers.items():
-                if hk.lower() not in ("host", "content-length", "range") and not hk.lower().startswith("response-"):
+                hl = hk.lower()
+                if hl == "cookie":
+                    raw_cookie_header = str(hv)
+                    continue
+                if hl not in ("host", "content-length", "range") and not hl.startswith("response-"):
                     http_headers[hk] = str(hv)
-        if ctx.user_agent and "User-Agent" not in http_headers and "user-agent" not in {k.lower() for k in http_headers}:
+        if ctx.source_user_agent and "user-agent" not in {k.lower() for k in http_headers}:
+            http_headers["User-Agent"] = ctx.source_user_agent
+        elif ctx.user_agent and "user-agent" not in {k.lower() for k in http_headers}:
             if "Spider-Manager" not in ctx.user_agent and is_streaming:
                 http_headers["User-Agent"] = ctx.user_agent
         if isinstance(ctx.extra, dict) and ctx.extra.get("referrer"):
@@ -417,8 +846,19 @@ class YtDlpPlugin(SpiderPlugin):
         if http_headers:
             opts["http_headers"] = http_headers
 
-        if ctx.cookies_file and os.path.isfile(ctx.cookies_file):
-            opts["cookiefile"] = ctx.cookies_file
+        if use_cookies:
+            if ctx.cookies_file and os.path.isfile(ctx.cookies_file):
+                opts["cookiefile"] = ctx.cookies_file
+            else:
+                cookie_source = (
+                    (ctx.extra.get("user_cookie") if isinstance(ctx.extra, dict) else "")
+                    or getattr(ctx, "user_cookie", "")
+                    or raw_cookie_header
+                )
+                if cookie_source:
+                    cookie_io = cookies_from_header_string(cookie_source, url=target_url)
+                    if cookie_io is not None:
+                        opts["cookiefile"] = cookie_io
 
         if ctx.embed_subs:
             opts.update({
@@ -450,6 +890,14 @@ class YtDlpPlugin(SpiderPlugin):
             opts["extractor_args"] = extractor_args
         else:
             opts["extractor_args"] = {"generic": ["impersonate"]}
+            profile_name = (getattr(ctx, "client_profile", "auto") or "auto").lower().strip()
+            if WREQ_AVAILABLE and profile_name != "raw":
+                try:
+                    from yt_dlp.networking.impersonate import ImpersonateTarget
+                    target_str = profile_name if profile_name in ("chrome", "firefox", "edge", "safari") else "chrome"
+                    opts.setdefault("impersonate", ImpersonateTarget.from_str(target_str))
+                except Exception:
+                    pass
 
         if is_streaming:
             opts["live_from_start"] = ctx.extra.get("live_from_start", False)
@@ -544,17 +992,46 @@ class YtDlpPlugin(SpiderPlugin):
             raw = cached.get("formats") or []
             return self._process_format_list(raw)
 
-        opts = self._build_ydl_opts(ctx, format_str="all", simulate=True)
+        opts = self._build_ydl_opts(ctx, format_str="all", simulate=True, target_url=url, use_cookies=True)
 
         def _extract() -> list[dict]:
+            import yt_dlp
+            if WREQ_AVAILABLE:
+                register_wreq_handler()
             try:
-                import yt_dlp
                 with yt_dlp.YoutubeDL(opts) as ydl:
                     info = ydl.extract_info(url, download=False)
                     if info:
                         self._cache_put(url, info)
                     return info.get("formats", []) if info else []
             except Exception as exc:
+                err_low = str(exc).lower()
+                if "cookiefile" in opts and "requested format is not available" in err_low:
+                    try:
+                        no_cookie_opts = self._build_ydl_opts(
+                            ctx, format_str="all", simulate=True, target_url=url, use_cookies=False
+                        )
+                        with yt_dlp.YoutubeDL(no_cookie_opts) as ydl:
+                            info = ydl.extract_info(url, download=False)
+                            if info:
+                                self._cache_put(url, info)
+                            return info.get("formats", []) if info else []
+                    except Exception:
+                        pass
+                if self.is_youtube_url(url) and _is_antibot_error(exc):
+                    for clients in _YOUTUBE_FALLBACK_CLIENT_SETS:
+                        retry_opts = dict(opts)
+                        retry_ea = dict(retry_opts.get("extractor_args") or {})
+                        retry_ea["youtube"] = {"player_client": clients}
+                        retry_opts["extractor_args"] = retry_ea
+                        try:
+                            with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                                info = ydl.extract_info(url, download=False)
+                                if info:
+                                    self._cache_put(url, info)
+                                return info.get("formats", []) if info else []
+                        except Exception:
+                            continue
                 log.warning("[yt-dlp] preferred_formats failed: %s", exc)
                 return []
 
@@ -701,21 +1178,62 @@ class YtDlpPlugin(SpiderPlugin):
                 extract_flat = flat,
                 simulate     = True,
                 is_streaming = is_streaming_url,
+                target_url   = url,
+                use_cookies  = True,
             )
 
-            def _extract() -> dict:
-                with yt_dlp.YoutubeDL(opts) as ydl:
+            def _extract(extract_opts: dict) -> dict:
+                with yt_dlp.YoutubeDL(extract_opts) as ydl:
                     return ydl.extract_info(url, download=False)
 
             try:
-                info = await self._run(_extract)
+                info = await self._run(_extract, opts)
             except yt_dlp.utils.DownloadError as exc:
-                if is_streaming_url:
-                    log.warning("[yt-dlp] Stream extraction failed, trying generic: %s", exc)
-                    return await self._handle_raw_stream(url, stream_type, ctx)
-                raise PluginError(f"[yt-dlp] {exc}") from exc
+                err_low = str(exc).lower()
+                # Ghost-Downloader-3 ADR-0007: retry without cookies when account cookies break format availability
+                if "cookiefile" in opts and "requested format is not available" in err_low:
+                    log.info("[yt-dlp] Requested format unavailable with cookies — retrying without cookies")
+                    no_cookie_opts = self._build_ydl_opts(
+                        ctx,
+                        format_str   = format_str,
+                        extract_flat = flat,
+                        simulate     = True,
+                        is_streaming = is_streaming_url,
+                        target_url   = url,
+                        use_cookies  = False,
+                    )
+                    try:
+                        info = await self._run(_extract, no_cookie_opts)
+                    except yt_dlp.utils.DownloadError as no_cookie_exc:
+                        exc = no_cookie_exc
+                        info = None
+                else:
+                    info = None
+
+                if info is None:
+                    if self.is_youtube_url(url) and _is_antibot_error(exc):
+                        last_exc: Exception = exc
+                        for clients in _YOUTUBE_FALLBACK_CLIENT_SETS:
+                            retry_opts = dict(opts)
+                            retry_ea = dict(retry_opts.get("extractor_args") or {})
+                            retry_ea["youtube"] = {"player_client": clients}
+                            retry_opts["extractor_args"] = retry_ea
+                            log.info("[yt-dlp] Retrying YouTube extraction via wreq + player_client=%s", ",".join(clients))
+                            try:
+                                info = await self._run(_extract, retry_opts)
+                                if info:
+                                    break
+                            except yt_dlp.utils.DownloadError as retry_exc:
+                                last_exc = retry_exc
+                        if not info:
+                            raise PluginError(f"[yt-dlp] {format_ytdlp_error(last_exc)}") from last_exc
+                    elif is_streaming_url:
+                        log.warning("[yt-dlp] Stream extraction failed, trying generic: %s", exc)
+                        return await self._handle_raw_stream(url, stream_type, ctx)
+                    else:
+                        raise PluginError(f"[yt-dlp] {format_ytdlp_error(exc)}") from exc
             except Exception as exc:
-                raise PluginError(f"[yt-dlp] extraction failed: {exc}") from exc
+                raise PluginError(f"[yt-dlp] extraction failed: {format_ytdlp_error(exc)}") from exc
 
             if not info:
                 if is_streaming_url:
@@ -792,10 +1310,19 @@ class YtDlpPlugin(SpiderPlugin):
         import re
 
         def _fetch() -> str:
+            req_headers = dict(ctx.extra.get("headers") or {}) if isinstance(ctx.extra, dict) else {}
+            if WREQ_AVAILABLE:
+                return wreq_fetch_text_sync(
+                    manifest_url,
+                    headers=req_headers or None,
+                    proxy=ctx.proxy,
+                    timeout=15.0,
+                    user_agent=ctx.user_agent or "",
+                )
             import urllib.request
             req = urllib.request.Request(
                 manifest_url,
-                headers={"User-Agent": ctx.user_agent or "Spider-Manager/1.0"}
+                headers={"User-Agent": ctx.user_agent or "Spider-Manager/1.0", **req_headers}
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
                 return resp.read().decode("utf-8", errors="replace")
@@ -872,10 +1399,19 @@ class YtDlpPlugin(SpiderPlugin):
         """Parse a DASH manifest and return available representations."""
 
         def _fetch() -> str:
+            req_headers = dict(ctx.extra.get("headers") or {}) if isinstance(ctx.extra, dict) else {}
+            if WREQ_AVAILABLE:
+                return wreq_fetch_text_sync(
+                    manifest_url,
+                    headers=req_headers or None,
+                    proxy=ctx.proxy,
+                    timeout=15.0,
+                    user_agent=ctx.user_agent or "",
+                )
             import urllib.request
             req = urllib.request.Request(
                 manifest_url,
-                headers={"User-Agent": ctx.user_agent or "Spider-Manager/1.0"}
+                headers={"User-Agent": ctx.user_agent or "Spider-Manager/1.0", **req_headers}
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
                 return resp.read().decode("utf-8", errors="replace")
@@ -1034,6 +1570,35 @@ class YtDlpPlugin(SpiderPlugin):
             if best_thumb and best_thumb.get("url"):
                 thumbnail_url = best_thumb["url"]
 
+        split_pair = None
+        if not is_live and (info.get("formats") or []):
+            split_pair = build_format_pair(
+                info.get("formats") or [],
+                preferred_quality=ctx.preferred_quality,
+                preferred_ext=ctx.preferred_ext,
+                selected_format_id=getattr(ctx, "selected_format_id", ""),
+                prefer_audio_lang=ctx.dash_prefer_audio_lang,
+            )
+
+        if split_pair:
+            direct_url = split_pair["video_url"]
+            if split_pair.get("ext"):
+                ext = split_pair["ext"]
+                filename = sanitize_filename(f"{raw_title}.{ext}")
+            if not size and split_pair.get("filesize"):
+                size = int(split_pair["filesize"])
+            if split_pair.get("video_headers"):
+                http_headers = {**http_headers, **split_pair["video_headers"]}
+
+        secondary_url = split_pair.get("audio_url", "") if split_pair else ""
+        secondary_headers = dict(split_pair.get("audio_headers") or {}) if split_pair else {}
+        stream_expires_at = float(
+            (split_pair.get("expire") if split_pair else 0.0)
+            or extract_url_expire(direct_url or manifest_url_raw)
+        )
+        if secondary_url and not is_live:
+            dl_mode = DownloadMode.YTDLP
+
         result = PluginResult(
             url                 = direct_url or manifest_url_raw,
             filename            = filename,
@@ -1061,6 +1626,11 @@ class YtDlpPlugin(SpiderPlugin):
             chosen_format = chosen,
             all_formats   = all_formats,
             subtitles     = subtitles,
+            secondary_url = secondary_url,
+            secondary_headers = secondary_headers,
+            stream_expires_at = stream_expires_at,
+            source_user_agent = getattr(ctx, "source_user_agent", "") or "",
+            source_url    = webpage_url or original_url or "",
         )
 
         result.__dict__["chapters"]  = chapters
@@ -1068,6 +1638,8 @@ class YtDlpPlugin(SpiderPlugin):
         result.__dict__["extractor"] = info.get("extractor_key") or info.get("ie_key") or ""
         result.__dict__["age_limit"] = int(info.get("age_limit") or 0)
         result.__dict__["tags"]      = list(info.get("tags") or [])
+        if split_pair:
+            result.__dict__["split_pair"] = split_pair
 
         return result
 

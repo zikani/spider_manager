@@ -79,6 +79,22 @@ from utils.logger import get_logger
 from utils.network_utils import current_proxy
 from utils.url_parser import extract_filename
 
+try:
+    from plugins.wreq_client import (
+        WREQ_AVAILABLE,
+        WreqPermanentError,
+        match_identity_preset,
+        wreq_fetch_bytes,
+        wreq_fetch_text,
+        wreq_probe,
+        wreq_stream_download,
+    )
+except Exception:
+    WREQ_AVAILABLE = False
+    WreqPermanentError = RuntimeError  # type: ignore[misc,assignment]
+    match_identity_preset = lambda *_a, **_kw: None  # type: ignore[assignment]
+    wreq_stream_download = None  # type: ignore[assignment]
+
 log = get_logger(__name__)
 
 
@@ -160,6 +176,12 @@ class DownloadTask:
     is_live:             bool                     = False
     preferred_quality:   str                      = ""
     selected_format_id:  str                      = ""
+    secondary_url:       str                      = ""
+    secondary_headers:   dict                     = field(default_factory=dict)
+    stream_expires_at:   float                    = 0.0
+    source_user_agent:   str                      = ""
+    source_url:          str                      = ""
+    client_profile:      str                      = ""
 
     torrent_info_hash:   str                      = ""
     torrent_peers:       int                      = 0
@@ -791,14 +813,69 @@ class DownloadEngine:
           size, filename, resumable, content_type, url, accepts_ranges
         """
         # Validate protocol using protocol registry
-        if not self.validate_protocol(url):
-            protocol = self._protocol_registry.detect_protocol(url)
+        protocol = self._protocol_registry.detect_protocol(url)
+        if protocol in ("magnet", "torrent"):
+            from core.protocol_handler import normalize_url
+            from plugins.torrent_plugin import TorrentPlugin, parse_magnet_uri_basic
+            from plugins.plugin_base import PluginContext
+            norm = normalize_url(url)
+            if protocol == "magnet":
+                basic = parse_magnet_uri_basic(norm)
+                fname = basic.get("dn") or (
+                    f"magnet_{basic['info_hash'][:12]}" if basic.get("info_hash") else "torrent_download"
+                )
+                return {
+                    "size": 0,
+                    "filename": sanitize_filename(fname),
+                    "resumable": True,
+                    "content_type": "application/x-bittorrent",
+                    "url": norm,
+                    "accepts_ranges": False,
+                    "is_torrent": True,
+                    "torrent_info": {
+                        "name": basic.get("dn", ""),
+                        "info_hash": basic.get("info_hash", ""),
+                        "trackers": list(basic.get("tr", [])),
+                        "files": [],
+                        "size": 0,
+                    },
+                }
+            t_plugin = TorrentPlugin()
+            ctx = PluginContext.from_settings()
+            if headers:
+                ctx.extra["headers"] = dict(headers)
+            meta = await t_plugin.get_metadata(norm, ctx)
+            fname = meta.get("name") or extract_filename(norm) or "torrent_download"
+            return {
+                "size": int(meta.get("size") or 0),
+                "filename": sanitize_filename(fname),
+                "resumable": True,
+                "content_type": "application/x-bittorrent",
+                "url": norm,
+                "accepts_ranges": False,
+                "is_torrent": True,
+                "torrent_info": meta,
+            }
+
+        if not self._protocol_registry.is_protocol_supported(protocol):
             raise UnsupportedProtocolError(f"Protocol '{protocol}' is not supported")
-        
-        session = await self._get_session()
-        h       = dict(headers or {})
+
         proxy   = current_proxy()
 
+        # If a host-specific Identity Preset matches (e.g. Baidu Netdisk *.pcs.baidu.com),
+        # probe directly via wreq so the preset UA / raw TLS profile is honored immediately.
+        if WREQ_AVAILABLE and match_identity_preset(url):
+            try:
+                return await wreq_probe(url, headers=headers, proxy=proxy)
+            except WreqPermanentError:
+                raise
+            except Exception as preset_exc:
+                log.debug("[probe] wreq preset probe failed for %s: %s", url, preset_exc)
+
+        session = await self._get_session()
+        h       = dict(headers or {})
+
+        head_exc: Exception | None = None
         try:
             async with session.head(
                 url, headers=h, allow_redirects=True, proxy=proxy
@@ -806,15 +883,32 @@ class DownloadEngine:
                 if resp.status < 400:
                     return self._parse_probe_response(resp, str(resp.url))
         except Exception as e:
+            head_exc = e
             log.debug("HEAD failed for %s (%s), falling back to GET probe", url, e)
 
         h["Range"] = f"bytes=0-{PROBE_FALLBACK_BYTES - 1}"
-        async with session.get(
-            url, headers=h, allow_redirects=True, proxy=proxy
-        ) as resp:
-            resp.raise_for_status()
-            await resp.content.read(64)
-            return self._parse_probe_response(resp, str(resp.url))
+        try:
+            async with session.get(
+                url, headers=h, allow_redirects=True, proxy=proxy
+            ) as resp:
+                resp.raise_for_status()
+                await resp.content.read(64)
+                return self._parse_probe_response(resp, str(resp.url))
+        except Exception as get_exc:
+            status = getattr(get_exc, "status", None)
+            should_wreq_fallback = (
+                WREQ_AVAILABLE
+                and not isinstance(head_exc, asyncio.TimeoutError)
+                and not isinstance(get_exc, asyncio.TimeoutError)
+                and (status in (403, 429) or isinstance(get_exc, aiohttp.ClientError))
+            )
+            if should_wreq_fallback:
+                try:
+                    log.info("[probe] aiohttp failed (%s) — retrying via wreq browser emulation", get_exc)
+                    return await wreq_probe(url, headers=headers, proxy=proxy)
+                except Exception as wreq_exc:
+                    log.debug("[probe] wreq fallback failed for %s: %s", url, wreq_exc)
+            raise get_exc
 
     @staticmethod
     def _parse_probe_response(resp: aiohttp.ClientResponse, final_url: str) -> dict:
@@ -847,6 +941,7 @@ class DownloadEngine:
             "stream_hls":  self._run_hls,
             "stream_dash": self._run_dash,
             "ytdlp":       self._run_ytdlp,
+            "ytdlp_split": self._run_ytdlp_split,
             "blob":        self._run_blob,
             "torrent":     self._run_torrent,
         }.get(task.download_mode, self._run_direct)(task)
@@ -1077,6 +1172,34 @@ class DownloadEngine:
 
         proxy = current_proxy()
 
+        use_wreq_primary = bool(
+            WREQ_AVAILABLE
+            and wreq_stream_download is not None
+            and (
+                match_identity_preset(task.url) is not None
+                or bool(task.source_user_agent)
+                or bool(task.client_profile)
+                or "googlevideo.com" in task.url.lower()
+            )
+        )
+        if use_wreq_primary:
+            try:
+                await self._download_segment_wreq(
+                    url=task.url,
+                    task=task,
+                    seg=seg,
+                    headers=headers,
+                    proxy=proxy,
+                    already=already,
+                )
+                return
+            except WreqPermanentError:
+                raise
+            except asyncio.CancelledError:
+                raise
+            except Exception as wreq_err:
+                log.debug("[direct] wreq primary failed for seg %d (%s), trying aiohttp fallback", seg.index, wreq_err)
+
         for attempt in range(DEFAULT_RETRY_COUNT):
             try:
                 async with session.get(task.url, headers=headers, proxy=proxy) as resp:
@@ -1107,6 +1230,22 @@ class DownloadEngine:
             except asyncio.CancelledError:
                 raise
             except aiohttp.ClientResponseError as e:
+                if e.status in (403, 429) and WREQ_AVAILABLE and wreq_stream_download is not None:
+                    try:
+                        log.info("[direct] HTTP %s for seg %d — retrying via wreq browser emulation", e.status, seg.index)
+                        await self._download_segment_wreq(
+                            url=task.url,
+                            task=task,
+                            seg=seg,
+                            headers=headers,
+                            proxy=proxy,
+                            already=already,
+                        )
+                        return
+                    except WreqPermanentError:
+                        raise
+                    except Exception as wreq_exc:
+                        log.debug("[direct] wreq fallback failed for seg %d: %s", seg.index, wreq_exc)
                 if e.status in (403, 404, 410):
                     raise
                 if attempt == DEFAULT_RETRY_COUNT - 1:
@@ -1120,6 +1259,54 @@ class DownloadEngine:
                 log.warning("[direct] seg %d retry %d/%d (%s): %s",
                             seg.index, attempt + 1, DEFAULT_RETRY_COUNT, task.filename, e)
                 await asyncio.sleep(RETRY_DELAY * (2 ** attempt))
+
+    async def _download_segment_wreq(
+        self,
+        *,
+        url: str,
+        task: DownloadTask,
+        seg: DownloadSegment,
+        headers: dict[str, str],
+        proxy: str | None,
+        already: int = 0,
+    ) -> None:
+        """Stream one byte-range segment using Ghost-Downloader-3's wreq client."""
+        if not WREQ_AVAILABLE or wreq_stream_download is None:
+            raise RuntimeError("wreq streaming helper unavailable")
+
+        os.makedirs(os.path.dirname(seg.temp_path) or ".", exist_ok=True)
+        write_mode = "ab" if (already > 0 and seg.end > 0) else "wb"
+        if write_mode == "wb":
+            seg.downloaded = 0
+
+        async with aiofiles.open(seg.temp_path, write_mode) as f:
+            async def _on_chunk(chunk: bytes) -> None:
+                if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+                    return
+                await f.write(chunk)
+                await self.speed_limiter.consume(len(chunk))
+                seg.downloaded += len(chunk)
+                task.downloaded += len(chunk)
+                task._fire_progress()
+
+            status, _resp_hdrs = await wreq_stream_download(
+                url,
+                _on_chunk,
+                headers=headers,
+                proxy=proxy,
+                timeout=READ_TIMEOUT,
+                source_user_agent=task.source_user_agent,
+                client_profile=task.client_profile or None,
+                should_stop=lambda: task.state in (DownloadState.PAUSED, DownloadState.CANCELLED),
+            )
+
+        if status == 416:
+            seg.complete = True
+            return
+        if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+            return
+        if seg.expected_bytes == 0 or seg.downloaded >= seg.expected_bytes:
+            seg.complete = True
 
     async def _merge_and_verify(self, task: DownloadTask):
         """Concatenate segment temp files, move to final path, verify checksum."""
@@ -1363,6 +1550,28 @@ class DownloadEngine:
                 raise
             except Exception as e:
                 if attempt == DEFAULT_RETRY_COUNT - 1:
+                    if WREQ_AVAILABLE:
+                        try:
+                            data = await wreq_fetch_bytes(seg.url, headers=headers, proxy=proxy, timeout=HLS_SEGMENT_TIMEOUT)
+                            if seg.key_url:
+                                data = await _decrypt_segment(
+                                    data,
+                                    seg.key_url,
+                                    seg.key_iv,
+                                    session,
+                                    proxy,
+                                    seg.index,
+                                    headers=task.headers,
+                                )
+                            os.makedirs(os.path.dirname(seg.temp_path) or ".", exist_ok=True)
+                            async with aiofiles.open(seg.temp_path, "wb") as f:
+                                await f.write(data)
+                            seg.complete = True
+                            task.downloaded += len(data)
+                            task._fire_progress()
+                            return
+                        except Exception as wreq_exc:
+                            log.debug("[HLS] seg %d wreq fallback failed: %s", seg.index, wreq_exc)
                     log.error("[HLS] seg %d gave up after %d attempts: %s",
                               seg.index, DEFAULT_RETRY_COUNT, e)
                     raise
@@ -1504,17 +1713,36 @@ class DownloadEngine:
                 raise
             except Exception as e:
                 if attempt == DEFAULT_RETRY_COUNT - 1:
+                    if WREQ_AVAILABLE:
+                        try:
+                            data = await wreq_fetch_bytes(url, headers=task.headers, proxy=proxy)
+                            async with aiofiles.open(out_path, "wb") as f:
+                                await f.write(data)
+                            await self.speed_limiter.consume(len(data))
+                            task.downloaded += len(data)
+                            task._fire_progress()
+                            return
+                        except Exception as wreq_exc:
+                            log.debug("[DASH] wreq fallback failed: %s", wreq_exc)
                     raise
                 log.warning("[DASH] Track retry %d/%d: %s", attempt + 1, DEFAULT_RETRY_COUNT, e)
                 await asyncio.sleep(RETRY_DELAY * (2 ** attempt))
 
 
-    def _build_ytdlp_cmd(self, target_url: str, task: DownloadTask) -> list[str]:
-        """Build the yt-dlp CLI command for a task and target URL."""
+    def _build_ytdlp_cmd(
+        self,
+        target_url: str,
+        task: DownloadTask,
+        extra_args: list[str] | None = None,
+    ) -> list[str]:
+        """Build the yt-dlp CLI command (backed by WreqRH when available) for a task and target URL."""
         from config import settings as app_settings
 
-        ytdlp_bin = shutil.which("yt-dlp") or shutil.which("yt_dlp")
-        cmd_prefix = [ytdlp_bin] if ytdlp_bin else [sys.executable, "-m", "yt_dlp"]
+        if WREQ_AVAILABLE:
+            cmd_prefix = [sys.executable, "-m", "plugins.wreq_ytdlp_cli"]
+        else:
+            ytdlp_bin = shutil.which("yt-dlp") or shutil.which("yt_dlp")
+            cmd_prefix = [ytdlp_bin] if ytdlp_bin else [sys.executable, "-m", "yt_dlp"]
 
         generic_names = {"", "video_download", "download", "stream", "blob_stream.mp4", "media.mp4"}
         raw_stem = Path(task.filename).stem if task.filename else ""
@@ -1546,11 +1774,14 @@ class DownloadEngine:
         if has_ffmpeg:
             cmd += ["--ffmpeg-location", ffmpeg_bin]
 
-        # Enable JS runtime for YouTube signature/n-challenge solving
-        if shutil.which("node"):
-            cmd += ["--js-runtimes", "node"]
-        elif shutil.which("deno"):
-            cmd += ["--js-runtimes", "deno"]
+        # Enable JS runtime & EJS challenge solver for YouTube signature/n-challenge solving
+        for rt_key, bins in (("qjs", ("qjs", "quickjs")), ("deno", ("deno",)), ("node", ("node",))):
+            if any(shutil.which(b) for b in bins):
+                cmd += ["--js-runtimes", rt_key]
+        cmd += ["--remote-components", "ejs:github"]
+
+        if not app_settings.get_verify_ssl():
+            cmd += ["--no-check-certificate"]
 
         # Format selection & container merge
         if selected_fid and selected_fid not in ("auto", "best"):
@@ -1578,18 +1809,33 @@ class DownloadEngine:
                 fmt = f"best{height_filter}[ext={pref_ext}]/best{height_filter}/best"
                 cmd += ["-f", fmt]
 
-        # Netscape cookies.txt from settings (if configured)
+        # Netscape cookies.txt or raw Cookie string -> temp Netscape cookies file
         cookies_file = app_settings.get_cookies_file()
         if cookies_file and os.path.isfile(cookies_file):
             cmd += ["--cookies", cookies_file]
+        else:
+            raw_cookie = (
+                (task.headers or {}).get("Cookie")
+                or (task.headers or {}).get("cookie")
+                or app_settings.get_user_cookie()
+            )
+            if raw_cookie:
+                try:
+                    from plugins.yt_dlp_plugin import write_temp_netscape_cookies
+                    tmp_cookie = write_temp_netscape_cookies(str(raw_cookie), url=target_url)
+                    if tmp_cookie:
+                        setattr(task, "_temp_cookie_file", tmp_cookie)
+                        cmd += ["--cookies", tmp_cookie]
+                except Exception:
+                    pass
 
-        # Pass HTTP headers (including Cookie header string) safely via --add-header
+        # Pass HTTP headers (excluding Cookie handled above & hop-by-hop) cleanly via --add-header
         has_origin = False
         for hk, hv in (task.headers or {}).items():
             if not isinstance(hv, (str, int, float)):
                 continue
             hl = hk.lower()
-            if hl in ("host", "content-length", "range") or hl.startswith("response-"):
+            if hl in ("host", "content-length", "range", "cookie") or hl.startswith("response-"):
                 continue
             if hl == "origin":
                 has_origin = True
@@ -1598,6 +1844,9 @@ class DownloadEngine:
                     cmd += ["--referer", str(hv)]
                 continue
             cmd += ["--add-header", f"{hk}:{hv}"]
+
+        if task.source_user_agent and "user-agent" not in {k.lower() for k in (task.headers or {})}:
+            cmd += ["--user-agent", task.source_user_agent]
 
         if task.referrer:
             cmd += ["--referer", task.referrer]
@@ -1610,11 +1859,21 @@ class DownloadEngine:
         if proxy:
             cmd += ["--proxy", proxy]
 
-        # Use curl_cffi impersonation only for non-YouTube URLs where generic Cloudflare bypass helps
+        # Enable wreq browser impersonation across streaming sites & YouTube
         url_lower = target_url.lower()
         is_youtube = "youtube.com" in url_lower or "youtu.be" in url_lower
-        if not is_youtube:
+        profile_name = (task.client_profile or app_settings.get_client_profile() or "auto").lower().strip()
+        if WREQ_AVAILABLE and profile_name != "raw":
+            if not extra_args or "--impersonate" not in extra_args:
+                imp_target = profile_name if profile_name in ("chrome", "firefox", "edge", "safari") else "chrome"
+                cmd += ["--impersonate", imp_target]
+            if not is_youtube:
+                cmd += ["--extractor-args", "generic:impersonate"]
+        elif not is_youtube and profile_name != "raw":
             cmd += ["--extractor-args", "generic:impersonate"]
+
+        if extra_args:
+            cmd += list(extra_args)
 
         # Speed limit support (bytes/s -> yt-dlp -r)
         limit_bps = getattr(self.speed_limiter, "limit_bps", 0) or 0
@@ -1624,11 +1883,16 @@ class DownloadEngine:
         cmd.append(target_url)
         return cmd
 
-    async def _exec_ytdlp_url(self, target_url: str, task: DownloadTask) -> tuple[int, str, str]:
+    async def _exec_ytdlp_url(
+        self,
+        target_url: str,
+        task: DownloadTask,
+        extra_args: list[str] | None = None,
+    ) -> tuple[int, str, str]:
         """Execute yt-dlp subprocess for target_url and return (returncode, final_filepath, stderr_tail)."""
         import json as _json
 
-        cmd = self._build_ytdlp_cmd(target_url, task)
+        cmd = self._build_ytdlp_cmd(target_url, task, extra_args=extra_args)
         log.info("[yt-dlp] Starting: %s", target_url)
 
         if sys.platform == "win32":
@@ -1716,6 +1980,285 @@ class DownloadEngine:
 
         return proc.returncode or 0, final_filepath, "\n".join(stderr_chunks)[-1200:]
 
+    async def _download_url_segmented_wreq(
+        self,
+        task: DownloadTask,
+        url: str,
+        out_path: str,
+        headers: dict[str, str],
+        temp_prefix: str,
+        known_size: int = 0,
+    ) -> None:
+        """
+        Download a single CDN media track (video or audio) using multi-segment wreq
+        Range downloads and merge parts into `out_path` (Ghost-Downloader-3 ADR-0007).
+        """
+        proxy = current_proxy()
+        probe_size = int(known_size or 0)
+        resumable = False
+        if WREQ_AVAILABLE:
+            try:
+                meta = await wreq_probe(
+                    url,
+                    headers=headers,
+                    proxy=proxy,
+                    source_user_agent=task.source_user_agent,
+                    client_profile=task.client_profile or None,
+                )
+                if int(meta.get("size") or 0) > 0:
+                    probe_size = int(meta["size"])
+                resumable = bool(meta.get("resumable") or meta.get("accepts_ranges"))
+            except WreqPermanentError:
+                raise
+            except Exception as exc:
+                log.debug("[split-av] wreq probe skipped/failed (%s), using single stream", exc)
+
+        temp_dir = self._temp_dir_for(task)
+        os.makedirs(temp_dir, exist_ok=True)
+        os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+
+        if probe_size >= MIN_SEGMENT_BYTES and resumable:
+            n = min(self.segments, max(1, probe_size // MIN_SEGMENT_BYTES))
+        else:
+            n = 1
+
+        segs: list[DownloadSegment] = []
+        if n == 1 or probe_size <= 0:
+            segs.append(
+                DownloadSegment(
+                    index=0,
+                    start=0,
+                    end=max(0, probe_size - 1) if probe_size > 0 else 0,
+                    temp_path=os.path.join(temp_dir, f"{task.id}_{temp_prefix}.part0"),
+                )
+            )
+        else:
+            seg_size = probe_size // n
+            for i in range(n):
+                start = i * seg_size
+                end = probe_size - 1 if i == n - 1 else start + seg_size - 1
+                segs.append(
+                    DownloadSegment(
+                        index=i,
+                        start=start,
+                        end=end,
+                        temp_path=os.path.join(temp_dir, f"{task.id}_{temp_prefix}.part{i}"),
+                    )
+                )
+
+        if probe_size > 0:
+            task.total_size = max(task.total_size, probe_size)
+
+        async def _dl_one(seg: DownloadSegment) -> None:
+            seg_headers = dict(headers)
+            already = 0
+            if os.path.exists(seg.temp_path):
+                already = os.path.getsize(seg.temp_path)
+                if seg.expected_bytes > 0 and already >= seg.expected_bytes:
+                    seg.downloaded = seg.expected_bytes
+                    seg.complete = True
+                    return
+                if already > 0 and seg.end > 0:
+                    seg.downloaded = already
+            if seg.end > 0:
+                seg_headers["Range"] = f"bytes={seg.start + already}-{seg.end}"
+
+            if WREQ_AVAILABLE and wreq_stream_download is not None:
+                await self._download_segment_wreq(
+                    url=url,
+                    task=task,
+                    seg=seg,
+                    headers=seg_headers,
+                    proxy=proxy,
+                    already=already,
+                )
+            else:
+                session = await self._get_session()
+                async with session.get(url, headers=seg_headers, proxy=proxy) as resp:
+                    resp.raise_for_status()
+                    write_mode = "ab" if already > 0 and resp.status == 206 else "wb"
+                    async with aiofiles.open(seg.temp_path, write_mode) as f:
+                        async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
+                            if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+                                return
+                            await f.write(chunk)
+                            await self.speed_limiter.consume(len(chunk))
+                            seg.downloaded += len(chunk)
+                            task.downloaded += len(chunk)
+                            task._fire_progress()
+                    seg.complete = True
+
+        try:
+            await asyncio.gather(*[_dl_one(s) for s in segs])
+            if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+                return
+            async with aiofiles.open(out_path, "wb") as out:
+                for seg in sorted(segs, key=lambda s: s.index):
+                    if not os.path.exists(seg.temp_path):
+                        continue
+                    async with aiofiles.open(seg.temp_path, "rb") as part:
+                        while True:
+                            buf = await part.read(CHUNK_SIZE * 4)
+                            if not buf:
+                                break
+                            await out.write(buf)
+        finally:
+            if task.state not in (DownloadState.PAUSED,):
+                for s in segs:
+                    _safe_remove(s.temp_path)
+
+    async def _run_ytdlp_split(self, task: DownloadTask):
+        """
+        Ghost-Downloader-3 ADR-0007 split YouTube / streaming pipeline:
+          1. Verify direct video/audio URLs are present & not expired (`?expire=` fresh check);
+             if missing or expired, re-extract via `YtDlpPlugin` (library mode + WreqRH + EJS/cookies).
+          2. Download video + audio CDN tracks concurrently via wreq multi-segment Range downloads.
+          3. Mux via `ffmpeg -i video -i audio -c copy -movflags +faststart`.
+          4. Fall back seamlessly to `_run_ytdlp` subprocess if direct split fails or stream is HLS/DASH/live.
+        """
+        from plugins.plugin_base import PluginContext
+        from plugins.yt_dlp_plugin import YtDlpPlugin, is_url_fresh
+
+        os.makedirs(task.save_path, exist_ok=True)
+        task.state = DownloadState.DOWNLOADING
+        task.started_at = task.started_at or time.time()
+
+        source_page = task.source_url or task.referrer or task.url
+        speed_task = asyncio.create_task(self._speed_loop(task))
+        video_tmp = ""
+        audio_tmp = ""
+
+        try:
+            needs_extract = False
+            video_url = task.url
+            audio_url = task.secondary_url
+            video_headers = dict(task.headers or {})
+            audio_headers = dict(task.secondary_headers or task.headers or {})
+
+            # If task still points to a page URL (e.g. youtube.com/watch) instead of resolved CDN URL,
+            # or if CDN URLs are close to their ?expire= deadline, run extraction now.
+            is_cdn_video = (
+                video_url.startswith(("http://", "https://"))
+                and not YtDlpPlugin.is_youtube_url(video_url)
+                and (bool(audio_url) or "googlevideo.com" in video_url.lower() or "videoplayback" in video_url.lower())
+            )
+            if not is_cdn_video:
+                needs_extract = True
+            elif task.stream_expires_at and time.time() >= (task.stream_expires_at - 60):
+                needs_extract = True
+            elif not is_url_fresh(video_url) or (audio_url and not is_url_fresh(audio_url)):
+                needs_extract = True
+
+            if needs_extract:
+                log.info("[split-av] Extracting fresh direct tracks for %s", source_page)
+                plugin = YtDlpPlugin()
+                ctx = PluginContext.from_settings()
+                if task.preferred_quality:
+                    ctx.preferred_quality = task.preferred_quality
+                if task.selected_format_id:
+                    ctx.selected_format_id = task.selected_format_id
+                if task.source_user_agent:
+                    ctx.source_user_agent = task.source_user_agent
+                if task.client_profile:
+                    ctx.client_profile = task.client_profile
+                ctx.extra = {"headers": dict(task.headers or {}), "referrer": task.referrer}
+                plugin.clear_cache()
+                res = await plugin.process(source_page, ctx)
+
+                if res.is_live or res.stream_type in ("hls", "dash"):
+                    task.url = source_page
+                    task.download_mode = "ytdlp"
+                    speed_task.cancel()
+                    try:
+                        await speed_task
+                    except asyncio.CancelledError:
+                        pass
+                    await self._run_ytdlp(task)
+                    return
+
+                video_url = res.url
+                audio_url = res.secondary_url
+                video_headers = dict(res.headers or {})
+                audio_headers = dict(res.secondary_headers or res.headers or {})
+                task.url = video_url
+                task.secondary_url = audio_url
+                task.headers = video_headers
+                task.secondary_headers = audio_headers
+                task.stream_expires_at = float(res.stream_expires_at or 0.0)
+                task.source_url = source_page
+                if res.filename and task.filename in ("", "video_download", "download"):
+                    task.filename = res.filename
+                if res.size and res.size > 0:
+                    task.total_size = int(res.size)
+
+            temp_dir = self._temp_dir_for(task)
+            os.makedirs(temp_dir, exist_ok=True)
+            video_tmp = os.path.join(temp_dir, f"{task.id}_split_video.mp4")
+            audio_tmp = os.path.join(temp_dir, f"{task.id}_split_audio.m4a")
+
+            if audio_url:
+                await asyncio.gather(
+                    self._download_url_segmented_wreq(task, video_url, video_tmp, video_headers, "sv"),
+                    self._download_url_segmented_wreq(task, audio_url, audio_tmp, audio_headers, "sa"),
+                )
+            else:
+                await self._download_url_segmented_wreq(task, video_url, video_tmp, video_headers, "sv")
+
+            if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+                return
+
+            task.state = DownloadState.MERGING
+            task._fire_state()
+
+            out_path = task.full_path
+            os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
+
+            if audio_url and os.path.exists(audio_tmp):
+                await ffmpeg_merge_av_tracks(video_tmp, audio_tmp, out_path)
+            else:
+                try:
+                    await aiofiles.os.replace(video_tmp, out_path)
+                except (ImportError, AttributeError):
+                    shutil.move(video_tmp, out_path)
+
+            if task.expected_checksum and os.path.exists(out_path):
+                _verify_checksum(out_path, task.expected_checksum)
+
+            if os.path.exists(out_path):
+                actual = os.path.getsize(out_path)
+                task.total_size = max(task.total_size, actual)
+                task.downloaded = actual
+
+            task.speed = 0.0
+            task.eta = 0
+            task.state = DownloadState.COMPLETED
+            task.completed_at = time.time()
+            log.info("[split-av] Complete via wreq + ffmpeg merge: %s", task.filename)
+
+        except asyncio.CancelledError:
+            raise
+        except Exception as split_exc:
+            log.warning("[split-av] wreq split pipeline failed (%s) — falling back to yt-dlp", split_exc)
+            speed_task.cancel()
+            try:
+                await speed_task
+            except asyncio.CancelledError:
+                pass
+            if source_page and source_page != task.url:
+                task.url = source_page
+            task.download_mode = "ytdlp"
+            await self._run_ytdlp(task)
+            return
+        finally:
+            _safe_remove(video_tmp)
+            _safe_remove(audio_tmp)
+            if not speed_task.done():
+                speed_task.cancel()
+                try:
+                    await speed_task
+                except asyncio.CancelledError:
+                    pass
+
     async def _run_ytdlp(self, task: DownloadTask):
         """
         Run yt-dlp as a subprocess with real-time JSON progress parsing,
@@ -1727,10 +2270,11 @@ class DownloadEngine:
             task.state      = DownloadState.DOWNLOADING
             task.started_at = task.started_at or time.time()
 
-            candidates = [task.url]
+            primary_url = task.source_url or task.url
+            candidates = [primary_url]
             if (
                 task.stream_manifest_url
-                and task.stream_manifest_url != task.url
+                and task.stream_manifest_url != primary_url
                 and task.stream_manifest_url.startswith(("http://", "https://"))
             ):
                 candidates.append(task.stream_manifest_url)
@@ -1745,6 +2289,28 @@ class DownloadEngine:
                 rc, final_filepath, err_text = await self._exec_ytdlp_url(target_url, task)
                 if rc == 0:
                     break
+
+                err_low = err_text.lower()
+                is_yt_target = "youtube.com" in target_url.lower() or "youtu.be" in target_url.lower()
+                is_antibot = any(
+                    tok in err_low
+                    for tok in ("sign in to confirm", "not a bot", "403", "forbidden", "cloudflare", "429")
+                )
+                if is_yt_target and is_antibot:
+                    for client_spec in ("tv,web_safari,android_vr", "mweb,android"):
+                        log.info("[yt-dlp] Retrying YouTube via wreq + player_client=%s", client_spec)
+                        rc, final_filepath, err_text = await self._exec_ytdlp_url(
+                            target_url,
+                            task,
+                            extra_args=[
+                                "--extractor-args", f"youtube:player_client={client_spec}",
+                                "--impersonate", "chrome",
+                            ],
+                        )
+                        if rc == 0:
+                            break
+                    if rc == 0:
+                        break
 
             # Last-resort ffmpeg remux for raw HLS/DASH manifest URLs if yt-dlp exited non-zero
             if rc != 0:
@@ -1785,15 +2351,13 @@ class DownloadEngine:
                 task.eta          = 0
                 task.state        = DownloadState.COMPLETED
                 task.completed_at = time.time()
-                log.info("[yt-dlp] Complete: %s -> %s", task.url, task.filename)
+                log.info("[yt-dlp] Complete: %s -> %s", primary_url, task.filename)
             else:
-                if "sign in to confirm" in err_text.lower() or "not a bot" in err_text.lower():
-                    err_text = (
-                        f"{err_text}\n\n"
-                        "Tip: YouTube flagged this IP for bot verification. "
-                        "Configure a Netscape cookies.txt file (or a residential proxy) "
-                        "in Preferences -> Downloads / Proxy."
-                    )
+                try:
+                    from plugins.yt_dlp_plugin import format_ytdlp_error
+                    err_text = format_ytdlp_error(err_text)
+                except Exception:
+                    pass
                 task.state  = DownloadState.ERROR
                 task.error  = f"yt-dlp exit {rc}: {err_text}"
                 log.error("[yt-dlp] %s", task.error)
@@ -1804,6 +2368,11 @@ class DownloadEngine:
             task.state = DownloadState.ERROR
             task.error = str(e)
             log.error("[yt-dlp] Failed: %s", e)
+        finally:
+            tmp_cookie = getattr(task, "_temp_cookie_file", "")
+            if tmp_cookie:
+                _safe_remove(tmp_cookie)
+                setattr(task, "_temp_cookie_file", "")
 
 
     async def _run_blob(self, task: DownloadTask):
@@ -1830,8 +2399,14 @@ class DownloadEngine:
         Torrent/magnet download pipeline using TorrentPlugin.
         Delegates to the plugin's download_torrent method which uses libtorrent.
         """
+        from core.protocol_handler import normalize_url
         from plugins.plugin_base import PluginContext
         from plugins.torrent_plugin import TorrentPlugin, parse_magnet_uri_basic
+
+        try:
+            task.url = normalize_url(task.url)
+        except Exception:
+            pass
 
         task.state = DownloadState.DOWNLOADING
         task.started_at = task.started_at or time.time()
@@ -1949,7 +2524,7 @@ class DownloadEngine:
         headers: dict,
         proxy: str | None,
     ) -> str:
-        """Fetch URL as text with retry."""
+        """Fetch URL as text with retry and wreq anti-bot fallback."""
         for attempt in range(DEFAULT_RETRY_COUNT):
             try:
                 async with session.get(url, headers=headers, proxy=proxy) as resp:
@@ -1959,6 +2534,11 @@ class DownloadEngine:
                 raise
             except Exception as e:
                 if attempt == DEFAULT_RETRY_COUNT - 1:
+                    if WREQ_AVAILABLE:
+                        try:
+                            return await wreq_fetch_text(url, headers=headers, proxy=proxy)
+                        except Exception:
+                            pass
                     raise
                 await asyncio.sleep(RETRY_DELAY * (2 ** attempt))
         return ""

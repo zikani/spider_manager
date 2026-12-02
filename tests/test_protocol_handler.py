@@ -191,3 +191,73 @@ class TestProtocolFallback:
         # Actual download integration will be tested in download engine tests
         assert registry.is_protocol_supported("http")
         assert not registry.is_protocol_supported("https")
+
+
+class TestMagnetAndTorrentSupport:
+    """Verify magnet URIs, torrent URIs, local/file:// paths, and bare info-hashes."""
+
+    def test_normalize_magnet_variants(self):
+        m = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu"
+        assert normalize_url(m) == m
+        assert normalize_url(f'  "{m}"  ') == m
+        assert normalize_url("MAGNET:?xt=urn:btih:abc&amp;dn=Test") == "magnet:?xt=urn:btih:abc&dn=Test"
+        assert normalize_url("magnet://?xt=urn:btih:abc") == "magnet:?xt=urn:btih:abc"
+
+    def test_normalize_bare_infohash_to_magnet(self):
+        h40 = "0123456789ABCDEF0123456789ABCDEF01234567"
+        assert normalize_url(h40) == f"magnet:?xt=urn:btih:{h40.lower()}"
+        assert normalize_url(f"urn:btih:{h40}") == f"magnet:?xt=urn:btih:{h40}"
+        h32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+        assert normalize_url(h32) == f"magnet:?xt=urn:btih:{h32}"
+
+    def test_normalize_torrent_urls_and_local_paths(self, tmp_path):
+        local_t = tmp_path / "ubuntu.torrent"
+        local_t.write_bytes(b"d8:announce0:e")
+        assert normalize_url(str(local_t)) == str(local_t)
+        assert normalize_url(f'"{local_t}"') == str(local_t)
+        assert normalize_url("file:///tmp/ubuntu.torrent") == "file:///tmp/ubuntu.torrent"
+        assert normalize_url("file:///tmp/ubuntu.torrent?v=1") == "file:///tmp/ubuntu.torrent?v=1"
+        assert normalize_url(r"C:\Downloads\ubuntu.torrent") == r"C:\Downloads\ubuntu.torrent"
+        assert normalize_url(r'"D:\ISOs\linux.torrent"') == r"D:\ISOs\linux.torrent"
+        assert normalize_url("ubuntu.torrent") == "ubuntu.torrent"
+        assert normalize_url("torrent://tracker.example.com/ubuntu.torrent") == "torrent://tracker.example.com/ubuntu.torrent"
+
+    def test_detect_protocol_torrent_and_magnet_variants(self):
+        from core.protocol_handler import is_torrent_or_magnet_url, TorrentHandler, MagnetHandler
+
+        reg = ProtocolRegistry()
+        register_default_handlers(reg)
+
+        assert reg.detect_protocol("MAGNET:?xt=urn:btih:abc") == "magnet"
+        assert reg.detect_protocol("0123456789abcdef0123456789abcdef01234567") == "magnet"
+        assert reg.detect_protocol("file:///tmp/test.torrent") == "torrent"
+        assert reg.detect_protocol(r"C:\Downloads\test.torrent") == "torrent"
+        assert reg.detect_protocol("torrent://example.com/test.torrent") == "torrent"
+        assert reg.is_protocol_supported("magnet")
+        assert reg.is_protocol_supported("torrent")
+
+        th = TorrentHandler()
+        mh = MagnetHandler()
+        assert th.can_handle("https://tracker.org/dl.torrent?passkey=123#top")
+        assert th.can_handle("file:///tmp/test.torrent")
+        assert th.can_handle(r"C:\Downloads\test.torrent")
+        assert mh.can_handle("MAGNET:?xt=urn:btih:abc")
+        assert mh.can_handle("0123456789abcdef0123456789abcdef01234567")
+
+        assert is_torrent_or_magnet_url("https://tracker.org/dl.torrent?passkey=123#frag")
+        assert is_torrent_or_magnet_url(r"C:\Downloads\test.torrent")
+        assert is_torrent_or_magnet_url("0123456789abcdef0123456789abcdef01234567")
+
+    @pytest.mark.asyncio
+    async def test_download_engine_probe_supports_magnet_and_torrent(self, tmp_path):
+        from core.download_engine import DownloadEngine
+
+        engine = DownloadEngine()
+        try:
+            meta = await engine.probe("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu+ISO")
+            assert meta["is_torrent"] is True
+            assert meta["filename"] == "Ubuntu ISO"
+            assert meta["torrent_info"]["info_hash"] == "0123456789abcdef0123456789abcdef01234567"
+        finally:
+            await engine.close()
+

@@ -124,6 +124,61 @@ class TestNativeMessagingIntegration:
         wrapper_path = os.path.join(os.path.dirname(__file__), '..', 'host_wrapper.bat')
         assert os.path.exists(wrapper_path)
 
+    @pytest.mark.asyncio
+    async def test_ipc_accepts_magnet_torrent_and_ftp(self):
+        """ExtensionIPCHandler must accept magnet, torrent, .torrent?query, file:// .torrent, and ftp URLs."""
+        import asyncio
+        from unittest.mock import Mock
+
+        captured = []
+        handler = ExtensionIPCHandler(Mock(), dialog_callback=captured.append)
+
+        class DummyReader:
+            def __init__(self, payload: bytes):
+                self._payload = payload
+            async def read(self, _n: int) -> bytes:
+                return self._payload
+
+        class DummyWriter:
+            def __init__(self):
+                self.written = []
+                self._closed = False
+            def write(self, data: bytes):
+                self.written.append(data)
+            async def drain(self):
+                pass
+            def is_closing(self):
+                return self._closed
+            def close(self):
+                self._closed = True
+
+        samples = [
+            {"url": "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&amp;dn=Ubuntu+ISO"},
+            {"url": "https://tracker.example.org/dl.torrent?passkey=abc123"},
+            {"url": "torrent://tracker.example.org/file.torrent"},
+            {"url": "file:///tmp/ubuntu.torrent"},
+            {"url": "ftp://ftp.example.org/pub/archive.zip"},
+            {"url": "0123456789abcdef0123456789abcdef01234567"},
+        ]
+
+        for msg in samples:
+            reader = DummyReader(json.dumps(msg).encode("utf-8"))
+            writer = DummyWriter()
+            await handler.handle_client(reader, writer)
+            await asyncio.sleep(0)
+
+        assert len(captured) == len(samples)
+        assert captured[0]["is_torrent"] is True
+        assert captured[0]["download_mode"] == "torrent"
+        assert captured[0]["filename"] == "Ubuntu ISO"
+        assert captured[1]["is_torrent"] is True
+        assert captured[2]["is_torrent"] is True
+        assert captured[3]["is_torrent"] is True
+        assert captured[4]["url"] == "ftp://ftp.example.org/pub/archive.zip"
+        assert captured[5]["is_torrent"] is True
+        assert captured[5]["url"].startswith("magnet:?xt=urn:btih:")
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+

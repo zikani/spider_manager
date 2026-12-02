@@ -19,10 +19,12 @@ from qasync import asyncSlot
 from config import settings as app_settings
 from config.constants import category_for_filename
 from core.download_engine import DownloadEngine
-from core.protocol_handler import UnsupportedProtocolError, normalize_url
+from core.protocol_handler import UnsupportedProtocolError, is_torrent_or_magnet_url, normalize_url
 from core.queue_manager import QueueManager
 from ui.download_bridge import DownloadBridge
 from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
+from utils.file_utils import sanitize_filename
+from utils.url_parser import extract_filename
 
 
 class BatchDownloadDialog(FramelessDialog):
@@ -86,6 +88,7 @@ class BatchDownloadDialog(FramelessDialog):
         save_path = self.path_edit.text().strip() or app_settings.get_download_directory()
         Path(save_path).mkdir(parents=True, exist_ok=True)
 
+        from plugins.torrent_plugin import parse_magnet_uri_basic
         from plugins.yt_dlp_plugin import YtDlpPlugin
         from plugins.browser_extension import ExtensionIPCHandler
 
@@ -102,7 +105,7 @@ class BatchDownloadDialog(FramelessDialog):
 
             url_lower = url.lower()
             is_magnet = url_lower.startswith("magnet:")
-            is_torrent = url_lower.startswith("torrent:") or url_lower.endswith(".torrent")
+            is_torrent = is_torrent_or_magnet_url(url)
             is_video_or_stream = (
                 YtDlpPlugin.is_youtube_url(url)
                 or YtDlpPlugin.is_streaming_url(url)
@@ -111,13 +114,29 @@ class BatchDownloadDialog(FramelessDialog):
             )
 
             if is_magnet or is_torrent:
+                t_name = "torrent_download"
+                info_hash = ""
+                trackers = []
+                if is_magnet:
+                    basic = parse_magnet_uri_basic(url)
+                    info_hash = basic.get("info_hash", "")
+                    trackers = list(basic.get("tr", []))
+                    t_name = basic.get("dn") or (f"magnet_{info_hash[:12]}" if info_hash else "torrent_download")
+                else:
+                    extracted = extract_filename(url)
+                    if extracted.lower().endswith(".torrent") and len(extracted) > 8:
+                        extracted = extracted[:-8]
+                    if extracted and extracted != "download":
+                        t_name = extracted
                 task = self._queue.create_task(
                     url=url,
-                    filename="torrent_download",
+                    filename=sanitize_filename(t_name),
                     save_path=save_path,
                     category="Torrents",
                 )
                 task.download_mode = "torrent"
+                task.torrent_info_hash = info_hash
+                task.torrent_trackers = trackers
                 task.total_size = 0
             elif is_video_or_stream:
                 task = self._queue.create_task(
@@ -134,14 +153,22 @@ class BatchDownloadDialog(FramelessDialog):
                 except Exception as e:
                     errors.append(f"{url[:48]}… — {e}")
                     continue
+                ctype = (meta.get("content_type") or "").lower()
                 name = meta["filename"] or "download"
                 name = Path(name).name or "download"
+                is_probed_torrent = (
+                    bool(meta.get("is_torrent"))
+                    or "bittorrent" in ctype
+                    or name.lower().endswith(".torrent")
+                )
                 task = self._queue.create_task(
                     url=meta["url"],
                     filename=name,
                     save_path=save_path,
-                    category=category_for_filename(name),
+                    category="Torrents" if is_probed_torrent else category_for_filename(name),
                 )
+                if is_probed_torrent:
+                    task.download_mode = "torrent"
                 task.total_size = int(meta.get("size") or 0)
 
             def _pc(t):

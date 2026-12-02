@@ -119,6 +119,14 @@ def main():
     queue.queue_finished.connect(lambda: sound_manager.play(sound_manager.EVENT_QUEUE_FINISHED))
     window.show()
 
+    from core.protocol_handler import is_torrent_or_magnet_url
+    for arg in sys.argv[1:]:
+        if not arg or arg.startswith("-"):
+            continue
+        if is_torrent_or_magnet_url(arg) or arg.lower().startswith(("http://", "https://", "ftp://", "ftps://")):
+            loop.call_soon(lambda src=arg: window._open_add_download(initial_url=src))
+            break
+
     ipc_handler = ExtensionIPCHandler(queue, dialog_callback=window._on_intercepted_download)
     loop.call_soon(lambda: asyncio.create_task(ipc_handler.start()))
 

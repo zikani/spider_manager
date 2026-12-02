@@ -200,6 +200,13 @@ class PluginResult:
     plugin_name: str = ""
     extracted_at: float = field(default_factory=time.time)
 
+    # Split A/V & direct CDN stream metadata (Ghost-Downloader-3 ADR-0007)
+    secondary_url: str = ""
+    secondary_headers: dict = field(default_factory=dict)
+    stream_expires_at: float = 0.0
+    source_user_agent: str = ""
+    source_url: str = ""
+
 
     def __post_init__(self) -> None:
         if not self.url:
@@ -257,6 +264,16 @@ class PluginResult:
             "expected_checksum": self.expected_checksum,
             "download_mode":     self.download_mode.value,
         }
+        if self.secondary_url:
+            kwargs["secondary_url"] = self.secondary_url
+        if self.secondary_headers:
+            kwargs["secondary_headers"] = dict(self.secondary_headers)
+        if self.stream_expires_at:
+            kwargs["stream_expires_at"] = float(self.stream_expires_at)
+        if self.source_user_agent:
+            kwargs["source_user_agent"] = self.source_user_agent
+        if self.source_url:
+            kwargs["source_url"] = self.source_url
 
         if self.is_streaming:
             kwargs.update({
@@ -312,6 +329,13 @@ class PluginContext:
     ffmpeg_path:               Optional[str] = None
     stream_retry_count:        int           = 3
 
+    user_cookie:               str           = ""
+    client_profile:            str           = "auto"
+    verify_ssl:                bool          = True
+    use_system_dns:            bool          = True
+    source_user_agent:         str           = ""
+    selected_format_id:        str           = ""
+
     extra: dict = field(default_factory=dict)
 
     @classmethod
@@ -336,6 +360,10 @@ class PluginContext:
             dash_prefer_audio_lang   = s.get("dash_prefer_audio_lang", "en"),
             ffmpeg_path              = s.get("ffmpeg_path") or None,
             stream_retry_count       = s.get("stream_retry_count", 3),
+            user_cookie              = s.get("user_cookie", ""),
+            client_profile           = s.get("client_profile", "auto"),
+            verify_ssl               = bool(s.get("verify_ssl", True)),
+            use_system_dns           = bool(s.get("use_system_dns", True)),
         )
 
 

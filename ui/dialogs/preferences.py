@@ -245,6 +245,10 @@ class PreferencesDialog(FramelessDialog):
         cookies_row.addWidget(cookies_browse_btn)
         form.addRow("yt-dlp Cookies file:", cookies_row)
 
+        self.user_cookie_edit = QLineEdit(app_settings.get_user_cookie())
+        self.user_cookie_edit.setPlaceholderText("Optional raw Cookie header string (e.g. SID=...; HSID=...)")
+        form.addRow("Browser Cookie string:", self.user_cookie_edit)
+
         self._tabs.addTab(w, "Downloads")
 
     def _build_connection_tab(self):
@@ -271,6 +275,35 @@ class PreferencesDialog(FramelessDialog):
         self.timeout_spin.setSuffix(" seconds")
         self.timeout_spin.setValue(30)
         form.addRow("Connection timeout:", self.timeout_spin)
+
+        self.client_profile_combo = QComboBox()
+        self.client_profile_combo.addItem("Auto (Match Browser / Firefox fallback)", "auto")
+        self.client_profile_combo.addItem("Firefox (Latest)", "firefox")
+        self.client_profile_combo.addItem("Chrome (Latest)", "chrome")
+        self.client_profile_combo.addItem("Edge (Latest)", "edge")
+        self.client_profile_combo.addItem("Safari (macOS)", "safari")
+        self.client_profile_combo.addItem("Opera (Latest)", "opera")
+        self.client_profile_combo.addItem("Raw (Disable TLS/HTTP2 emulation)", "raw")
+        cur_profile = app_settings.get_client_profile()
+        matched_idx = -1
+        for i in range(self.client_profile_combo.count()):
+            if str(self.client_profile_combo.itemData(i)).lower() == cur_profile.lower():
+                matched_idx = i
+                break
+        if matched_idx < 0 and cur_profile:
+            self.client_profile_combo.addItem(cur_profile, cur_profile)
+            matched_idx = self.client_profile_combo.count() - 1
+        if matched_idx >= 0:
+            self.client_profile_combo.setCurrentIndex(matched_idx)
+        form.addRow("TLS / HTTP2 Client Profile:", self.client_profile_combo)
+
+        self.verify_ssl_check = QCheckBox("Verify TLS certificates (certifi)")
+        self.verify_ssl_check.setChecked(app_settings.get_verify_ssl())
+        form.addRow(self.verify_ssl_check)
+
+        self.use_system_dns_check = QCheckBox("Use OS system DNS resolver")
+        self.use_system_dns_check.setChecked(app_settings.get_use_system_dns())
+        form.addRow(self.use_system_dns_check)
         
         self._tabs.addTab(w, "Connection")
 
@@ -496,9 +529,14 @@ class PreferencesDialog(FramelessDialog):
         ext_data = self.video_ext_combo.currentData()
         app_settings.set_preferred_video_ext(ext_data if isinstance(ext_data, str) else "mp4")
         app_settings.set_cookies_file(self.cookies_file_edit.text().strip())
+        app_settings.set_user_cookie(self.user_cookie_edit.text().strip())
         
         app_settings.set_segment_count(self.segments_spin.value())
         app_settings.set_max_concurrent(self.concurrent_spin.value())
+        prof_data = self.client_profile_combo.currentData()
+        app_settings.set_client_profile(prof_data if isinstance(prof_data, str) else "auto")
+        app_settings.set_verify_ssl(self.verify_ssl_check.isChecked())
+        app_settings.set_use_system_dns(self.use_system_dns_check.isChecked())
 
         proxy_mode = self.proxy_mode_combo.currentData()
         app_settings.set_proxy_mode(proxy_mode if isinstance(proxy_mode, str) else "none")

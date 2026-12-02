@@ -3,13 +3,21 @@ Protocol Handler - Central registry for protocol-specific download handlers.
 Supports HTTP, HTTPS, FTP, BitTorrent, and Magnet protocols.
 """
 
+import html
+import os
+import re
 from abc import ABC, abstractmethod
 from typing import Optional, Dict, Any
-from urllib.parse import urlparse, urlunparse
+from urllib.parse import urlparse, urlunparse, unquote
 
 from utils.logger import get_logger
 
 log = get_logger(__name__)
+
+_WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:[\\/]")
+_HEX_INFOHASH_RE = re.compile(r"^[0-9a-fA-F]{40}$")
+_B32_INFOHASH_RE = re.compile(r"^[A-Z2-7]{32}$")
+_URN_BTIH_RE = re.compile(r"^(?:urn:)?(btih|btmh):([0-9a-zA-Z]{32,64})$", re.IGNORECASE)
 
 
 class UnsupportedProtocolError(ValueError):
@@ -17,32 +25,116 @@ class UnsupportedProtocolError(ValueError):
     pass
 
 
+def _clean_raw_source(url: str) -> str:
+    """Strip surrounding whitespace, matching quotes/angle brackets, and HTML entities on magnet/torrent URIs."""
+    u = (url or "").strip()
+    if len(u) >= 2 and ((u[0] == '"' and u[-1] == '"') or (u[0] == "'" and u[-1] == "'") or (u[0] == "<" and u[-1] == ">")):
+        u = u[1:-1].strip()
+    low = u.lower()
+    if low.startswith(("magnet:", "torrent:", "urn:btih:", "urn:btmh:", "btih:")) and "&" in u:
+        u = html.unescape(u)
+    return u
+
+
+def _strip_query_fragment(url: str) -> str:
+    """Return URL/path without query string or fragment."""
+    return (url or "").split("#", 1)[0].split("?", 1)[0]
+
+
+def _extract_bare_magnet_uri(u: str) -> Optional[str]:
+    """Convert bare BitTorrent info-hash or urn:btih:... into a canonical magnet: URI."""
+    m = _URN_BTIH_RE.match(u)
+    if m:
+        kind = m.group(1).lower()
+        val = m.group(2)
+        return f"magnet:?xt=urn:{kind}:{val}"
+    if _HEX_INFOHASH_RE.match(u):
+        return f"magnet:?xt=urn:btih:{u.lower()}"
+    if _B32_INFOHASH_RE.match(u):
+        return f"magnet:?xt=urn:btih:{u.upper()}"
+    return None
+
+
+def _is_local_torrent_path(u: str) -> bool:
+    """Return True if string looks like a local/UNC/file:// .torrent path."""
+    if not u:
+        return False
+    parsed = urlparse(u)
+    scheme = (parsed.scheme or "").lower()
+    if scheme == "file":
+        return _strip_query_fragment(unquote(parsed.path or "")).lower().endswith(".torrent")
+
+    clean_path = _strip_query_fragment(u)
+    if not clean_path.lower().endswith(".torrent"):
+        return False
+
+    if _WIN_DRIVE_RE.match(clean_path) or clean_path.startswith("\\\\"):
+        return True
+    if clean_path.startswith(("/", "./", "../", "~/")):
+        return True
+    expanded = os.path.expanduser(clean_path)
+    if os.path.isfile(expanded):
+        return True
+    # Bare filename like "ubuntu.torrent" with no scheme and no slash
+    if not scheme and "/" not in clean_path and "\\" not in clean_path:
+        return True
+    return False
+
+
+def is_torrent_or_magnet_url(url: str) -> bool:
+    """Return True for magnet URIs, torrent URIs, bare info-hashes, and .torrent URLs/paths."""
+    u = _clean_raw_source(url)
+    if not u:
+        return False
+    if _extract_bare_magnet_uri(u) is not None:
+        return True
+    low = u.lower()
+    if low.startswith(("magnet:", "torrent:")):
+        return True
+    if _is_local_torrent_path(u):
+        return True
+    parsed = urlparse(u)
+    path_only = _strip_query_fragment(parsed.path or u).lower()
+    return path_only.endswith(".torrent")
+
+
 def normalize_url(url: str) -> str:
     """
     Normalize HTTP/HTTPS URL.
-    For magnet and torrent URLs, return as-is after validation.
-    Kept for backward compatibility.
+    For magnet URIs, torrent URIs, local .torrent paths, and bare info-hashes,
+    return a canonical usable source string without raising UnsupportedProtocolError.
     """
-    u = url.strip()
+    u = _clean_raw_source(url)
     if not u:
         raise ValueError("URL is empty")
+
+    # Convert bare info-hash or urn:btih:... to a magnet URI
+    magnet_from_hash = _extract_bare_magnet_uri(u)
+    if magnet_from_hash is not None:
+        return magnet_from_hash
+
     parsed = urlparse(u)
     scheme = (parsed.scheme or "").lower()
-    
-    # Allow magnet, torrent schemes, and local .torrent file paths to pass through
-    if scheme in ("magnet", "torrent"):
+
+    # Allow magnet and torrent schemes (canonicalizing scheme casing)
+    if scheme == "magnet":
+        if u.lower().startswith("magnet://?"):
+            return "magnet:?" + u[len("magnet://?"):]
+        return "magnet:" + u[len("magnet:"):]
+    if scheme == "torrent":
+        return "torrent:" + u[len("torrent:"):]
+
+    # Allow local, UNC, Windows drive, and file:// .torrent paths
+    if _is_local_torrent_path(u):
+        if u.startswith("~/"):
+            return os.path.expanduser(u)
         return u
-    import os
-    if u.lower().endswith(".torrent") and (
-        scheme == "file" or u.startswith("/") or os.path.isfile(u)
-    ):
-        return u
-    
+
     if not parsed.scheme:
         u = "https://" + u
         parsed = urlparse(u)
         scheme = (parsed.scheme or "").lower()
-    
+
     if scheme not in ("http", "https"):
         raise UnsupportedProtocolError(f"Only HTTP and HTTPS are supported (got {scheme!r})")
     netloc = parsed.netloc.lower()
@@ -138,20 +230,24 @@ class ProtocolRegistry:
         Returns:
             Protocol scheme (e.g., 'http', 'https', 'ftp', 'torrent', 'magnet')
         """
-        parsed = urlparse(url)
-        scheme = parsed.scheme.lower()
+        u = _clean_raw_source(url)
+        if not u:
+            return "http"
 
-        # Handle magnet links (special case)
-        if url.startswith("magnet:"):
+        if _extract_bare_magnet_uri(u) is not None or u.lower().startswith("magnet:"):
             return "magnet"
 
-        # Check URL scheme first - this takes precedence over file extension
+        if u.lower().startswith("torrent:") or _is_local_torrent_path(u):
+            return "torrent"
+
+        parsed = urlparse(u)
+        scheme = parsed.scheme.lower()
+
+        # Check URL scheme first so HTTP/HTTPS URLs to .torrent files return 'http'/'https'
         if scheme:
             return scheme
 
-        # Only check for .torrent extension if there's no URL scheme
-        # This allows HTTP/HTTPS URLs to .torrent files to work correctly
-        if url.endswith(".torrent"):
+        if _strip_query_fragment(u).lower().endswith(".torrent"):
             return "torrent"
 
         # Default to http if no scheme
@@ -339,8 +435,15 @@ class TorrentHandler(ProtocolHandler):
         return ["torrent"]
 
     def can_handle(self, url: str) -> bool:
-        """Check if URL is a torrent file."""
-        return url.lower().endswith(".torrent") or url.lower().startswith("torrent:")
+        """Check if URL or local path is a torrent file."""
+        u = _clean_raw_source(url)
+        if not u:
+            return False
+        low = u.lower()
+        if low.startswith("torrent:") or _is_local_torrent_path(u):
+            return True
+        parsed = urlparse(u)
+        return _strip_query_fragment(parsed.path or u).lower().endswith(".torrent")
 
     async def download(self, url: str, options: Dict[str, Any]) -> Dict[str, Any]:
         """
@@ -372,8 +475,11 @@ class MagnetHandler(ProtocolHandler):
         return ["magnet"]
 
     def can_handle(self, url: str) -> bool:
-        """Check if URL is a magnet link."""
-        return url.lower().startswith("magnet:")
+        """Check if URL is a magnet link or bare BitTorrent info-hash."""
+        u = _clean_raw_source(url)
+        if not u:
+            return False
+        return u.lower().startswith("magnet:") or _extract_bare_magnet_uri(u) is not None
 
     async def download(self, url: str, options: Dict[str, Any]) -> Dict[str, Any]:
         """

@@ -814,21 +814,23 @@ class SpiderMainWindow(QMainWindow):
             return
 
         try:
+            from core.protocol_handler import is_torrent_or_magnet_url, normalize_url
             from plugins.yt_dlp_plugin import YtDlpPlugin
             from plugins.torrent_plugin import TorrentPlugin, parse_magnet_uri_basic
             from plugins.browser_extension import ExtensionIPCHandler
             from plugins.plugin_base import PluginContext
 
-            url_lower = url.strip().lower()
-            path_only = url_lower.split("?", 1)[0]
+            try:
+                url = normalize_url(url)
+            except Exception:
+                url = url.strip()
+
+            url_lower = url.lower()
             is_magnet = url_lower.startswith("magnet:")
-            is_torrent = (
-                url_lower.startswith("torrent:")
-                or path_only.endswith(".torrent")
-            )
+            is_torrent = is_torrent_or_magnet_url(url)
             is_streaming = ExtensionIPCHandler.is_streaming_url(url) or YtDlpPlugin.is_streaming_url(url)
 
-            # Detect magnet/torrent URLs (including local .torrent files) and route to torrent handler
+            # Detect magnet/torrent URLs (including local .torrent files & bare info-hashes) and route to torrent handler
             if is_magnet or is_torrent:
                 torrent_info = {}
                 probed_name = "torrent_download"
@@ -939,7 +941,41 @@ class SpiderMainWindow(QMainWindow):
             meta = await self._engine.probe(url)
             filename = meta.get("filename", "download")
             size = int(meta.get("size", 0))
-            
+            ctype = (meta.get("content_type") or "").lower()
+            is_probed_torrent = (
+                bool(meta.get("is_torrent"))
+                or "bittorrent" in ctype
+                or filename.lower().endswith(".torrent")
+            )
+
+            if is_probed_torrent:
+                torrent_info = dict(meta.get("torrent_info") or {})
+                dlg = DownloadFileInfoDialog(
+                    dlg_parent,
+                    url,
+                    torrent_info.get("name") or filename,
+                    int(torrent_info.get("size") or size),
+                    category="Torrents",
+                    stream_type="torrent",
+                    torrent_info=torrent_info,
+                )
+                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+                    info = dlg.get_info()
+                    protocol_options = info.get("protocol_options") or getattr(dlg, 'protocol_options', None)
+                    await self._handle_torrent_download_with_queue(
+                        url,
+                        info["filename"],
+                        info["save_path"],
+                        "",
+                        {},
+                        protocol_options=protocol_options,
+                        selected_files=info.get("selected_files"),
+                        torrent_info=info.get("torrent_info") or torrent_info,
+                        total_size=info.get("size_bytes", size),
+                        detached=detached,
+                    )
+                return
+
             dlg = DownloadFileInfoDialog(dlg_parent, url, filename, size)
             if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                 info = dlg.get_info()
@@ -996,6 +1032,7 @@ class SpiderMainWindow(QMainWindow):
             "stream_manifest_url": download_info.get("stream_manifest_url", ""),
             "stream_type": download_info.get("stream_type", ""),
             "download_mode": download_info.get("download_mode", ""),
+            "source_user_agent": download_info.get("source_user_agent", ""),
             "is_torrent": bool(download_info.get("is_torrent", False)),
             "magnet_meta": download_info.get("magnet_meta") or {},
         }
@@ -1017,16 +1054,22 @@ class SpiderMainWindow(QMainWindow):
             from utils.logger import get_logger
             log = get_logger(__name__)
             
+            from core.protocol_handler import is_torrent_or_magnet_url, normalize_url
+            try:
+                url = normalize_url(url)
+            except Exception:
+                url = url.strip()
+
             # Check URL type
-            url_lower = url.strip().lower()
-            url_path_lower = url_lower.split("?", 1)[0]
+            url_lower = url.lower()
+            url_path_lower = url_lower.split("#", 1)[0].split("?", 1)[0]
             is_youtube = "youtube.com" in url_lower or "youtu.be" in url_lower
             is_ftp = url_lower.startswith("ftp://") or url_lower.startswith("ftps://")
             is_torrent_file_over_http = (
                 url_path_lower.endswith(".torrent")
                 and url_lower.startswith(("http://", "https://"))
             )
-            is_local_torrent = url_lower.startswith("file://") and url_path_lower.endswith(".torrent")
+            is_local_torrent = is_torrent_or_magnet_url(url) and not url_lower.startswith(("http://", "https://", "magnet:", "torrent:"))
             is_magnet = url_lower.startswith("magnet:")
             is_true_torrent = url_lower.startswith("torrent:")
             extra_meta = extra_meta or {}
@@ -1171,6 +1214,7 @@ class SpiderMainWindow(QMainWindow):
                         stream_manifest_url=probed_manifest_url,
                         stream_type=probed_stream_type,
                         download_mode=extra_meta.get("download_mode", ""),
+                        source_user_agent=extra_meta.get("source_user_agent", ""),
                         detached=True,
                     )
                 return
@@ -1249,7 +1293,36 @@ class SpiderMainWindow(QMainWindow):
         try:
             meta = await self._engine.probe(url, headers=headers)
             size = int(meta.get("size", 0))
-            
+            ctype = (meta.get("content_type") or "").lower()
+            probed_name = meta.get("filename") or filename or "download"
+            if bool(meta.get("is_torrent")) or "bittorrent" in ctype or probed_name.lower().endswith(".torrent"):
+                torrent_info = dict(meta.get("torrent_info") or {})
+                dlg = DownloadFileInfoDialog(
+                    dlg_parent,
+                    url,
+                    torrent_info.get("name") or probed_name,
+                    int(torrent_info.get("size") or size),
+                    category="Torrents",
+                    stream_type="torrent",
+                    torrent_info=torrent_info,
+                )
+                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+                    info = dlg.get_info()
+                    protocol_options = info.get("protocol_options") or getattr(dlg, 'protocol_options', None)
+                    await self._handle_torrent_download_with_queue(
+                        url,
+                        info["filename"],
+                        info["save_path"],
+                        referrer,
+                        headers,
+                        protocol_options=protocol_options,
+                        selected_files=info.get("selected_files"),
+                        torrent_info=info.get("torrent_info") or torrent_info,
+                        total_size=info.get("size_bytes", size),
+                        detached=detached,
+                    )
+                return
+
             dlg = DownloadFileInfoDialog(dlg_parent, url, filename, size)
             if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                 info = dlg.get_info()
@@ -1263,6 +1336,11 @@ class SpiderMainWindow(QMainWindow):
                 )
                 
                 task.total_size = size
+                task.source_user_agent = str(
+                    (headers or {}).get("User-Agent")
+                    or (headers or {}).get("user-agent")
+                    or ""
+                )
                 
                 def _pc(t): self._bridge.task_progress.emit(t.id)
                 def _sc(t): 
@@ -1296,12 +1374,14 @@ class SpiderMainWindow(QMainWindow):
         stream_manifest_url: str = "",
         stream_type: str = "",
         download_mode: str = "",
+        source_user_agent: str = "",
         detached: bool = False,
     ):
         """Handle streaming download through the download queue."""
         dlg_parent = None if detached else self
         try:
             from config.settings import get_download_directory
+            from plugins.yt_dlp_plugin import YtDlpPlugin
             target_dir = save_path or get_download_directory()
             Path(target_dir).mkdir(parents=True, exist_ok=True)
 
@@ -1318,6 +1398,10 @@ class SpiderMainWindow(QMainWindow):
             task.selected_format_id = selected_format_id or ""
             task.stream_manifest_url = stream_manifest_url or ""
             task.stream_type = stream_type or ""
+            task.source_url = url
+            task.source_user_agent = source_user_agent or str(
+                (headers or {}).get("User-Agent") or (headers or {}).get("user-agent") or ""
+            )
 
             url_lower = url.lower()
             if url_lower.startswith("blob:") and referrer:
@@ -1328,6 +1412,8 @@ class SpiderMainWindow(QMainWindow):
                 task.download_mode = "stream_hls"
             elif (".mpd" in url_lower or stream_type == "dash") and not selected_format_id:
                 task.download_mode = "stream_dash"
+            elif YtDlpPlugin.is_youtube_url(url):
+                task.download_mode = "ytdlp_split"
             else:
                 task.download_mode = "ytdlp"
             task.total_size = int(total_size or 0)
@@ -1444,6 +1530,8 @@ class SpiderMainWindow(QMainWindow):
                 ydl_opts['cookiefile'] = None
             
             def run_ytdlp():
+                from plugins.wreq_client import register_wreq_handler
+                register_wreq_handler()
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     ydl.download([url])
             
@@ -1795,18 +1883,19 @@ class SpiderMainWindow(QMainWindow):
         pass
 
     def _extract_dropped_source(self, mime_data) -> str:
+        from core.protocol_handler import is_torrent_or_magnet_url, _clean_raw_source
         if mime_data.hasUrls():
             for qurl in mime_data.urls():
                 local = qurl.toLocalFile()
-                if local and local.lower().endswith(".torrent"):
+                if local and is_torrent_or_magnet_url(local):
                     return local
-                url_str = qurl.toString().strip()
-                if url_str.lower().startswith(("magnet:", "torrent:", "http://", "https://", "ftp://", "ftps://")):
+                url_str = _clean_raw_source(qurl.toString())
+                if is_torrent_or_magnet_url(url_str) or url_str.lower().startswith(("http://", "https://", "ftp://", "ftps://")):
                     return url_str
         if mime_data.hasText():
-            txt = mime_data.text().strip().splitlines()[0].strip()
+            txt = _clean_raw_source(mime_data.text().strip().splitlines()[0])
             low = txt.lower()
-            if low.startswith(("magnet:", "torrent:", "http://", "https://", "ftp://", "ftps://")) or low.split("?", 1)[0].endswith(".torrent"):
+            if is_torrent_or_magnet_url(txt) or low.startswith(("http://", "https://", "ftp://", "ftps://")):
                 return txt
         return ""
 

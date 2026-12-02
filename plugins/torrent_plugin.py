@@ -13,8 +13,13 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
-from urllib.parse import urlparse, parse_qs, unquote_plus
+from urllib.parse import urlparse, parse_qs, unquote, unquote_plus
 
+from core.protocol_handler import (
+    _clean_raw_source,
+    _extract_bare_magnet_uri,
+    is_torrent_or_magnet_url,
+)
 from plugins.plugin_base import (
     SpiderPlugin,
     PluginCapability,
@@ -49,7 +54,11 @@ _LT_STATE_LABELS = {
 
 def parse_magnet_uri_basic(magnet_url: str) -> dict:
     """Parse a magnet: URI offline into name, info_hash, trackers, and web seeds."""
-    parsed = urlparse(magnet_url or "")
+    cleaned = _clean_raw_source(magnet_url or "")
+    from_hash = _extract_bare_magnet_uri(cleaned)
+    if from_hash is not None:
+        cleaned = from_hash
+    parsed = urlparse(cleaned)
     params = parse_qs(parsed.query)
     xt = params.get("xt", [""])[0]
     info_hash = ""
@@ -203,29 +212,32 @@ class TorrentPlugin(SpiderPlugin):
         return 55  # Higher than FTP, lower than yt-dlp
 
     def can_handle(self, url: str) -> bool:
-        """Check if URL or local path is a torrent or magnet link."""
+        """Check if URL or local path is a torrent, magnet link, or bare info-hash."""
         if not url or not isinstance(url, str):
             return False
         try:
-            u = url.strip()
-            parsed = urlparse(u)
-            scheme = (parsed.scheme or "").lower()
-            path_lower = (parsed.path or "").lower()
-            return (
-                scheme in ("magnet", "torrent")
-                or u.lower().endswith(".torrent")
-                or path_lower.endswith(".torrent")
-            )
+            return is_torrent_or_magnet_url(url)
         except Exception:
             return False
+
+    @staticmethod
+    def _normalize_source(url: str) -> str:
+        u = _clean_raw_source(url)
+        from_hash = _extract_bare_magnet_uri(u)
+        if from_hash is not None:
+            return from_hash
+        if u.lower().startswith("magnet://?"):
+            return "magnet:?" + u[len("magnet://?"):]
+        return u
 
     async def process(self, url: str, ctx: PluginContext) -> PluginResult:
         """Process torrent/magnet URL and return download descriptor."""
         try:
             self._check_libtorrent()
-            if url.lower().startswith("magnet:"):
-                return await self._process_magnet(url, ctx)
-            return await self._process_torrent_file(url, ctx)
+            norm = self._normalize_source(url)
+            if norm.lower().startswith("magnet:"):
+                return await self._process_magnet(norm, ctx)
+            return await self._process_torrent_file(norm, ctx)
         except PluginError:
             raise
         except Exception as exc:
@@ -259,12 +271,14 @@ class TorrentPlugin(SpiderPlugin):
         with self._session_lock:
             if TorrentPlugin._shared_session is None:
                 session = lt.session()
+                bootstrap_nodes = ",".join(f"{host}:{port}" for host, port in DEFAULT_DHT_ROUTERS)
                 settings = {
                     "listen_interfaces": "0.0.0.0:6881,0.0.0.0:0",
                     "enable_dht": True,
                     "enable_lsd": True,
                     "enable_upnp": True,
                     "enable_natpmp": True,
+                    "dht_bootstrap_nodes": bootstrap_nodes,
                 }
                 if options:
                     settings["connections_limit"] = max(1, int(options.max_connections))
@@ -276,6 +290,11 @@ class TorrentPlugin(SpiderPlugin):
                 for host, port in DEFAULT_DHT_ROUTERS:
                     try:
                         session.add_dht_router(host, port)
+                    except Exception:
+                        pass
+                if hasattr(session, "start_dht"):
+                    try:
+                        session.start_dht()
                     except Exception:
                         pass
                 TorrentPlugin._shared_session = session
@@ -294,15 +313,25 @@ class TorrentPlugin(SpiderPlugin):
 
     async def _fetch_torrent_bytes(self, url: str, ctx: PluginContext) -> bytes:
         """Read .torrent bytes from local disk or HTTP(S)/torrent:// URL."""
-        u = url.strip()
+        u = _clean_raw_source(url)
         if u.lower().startswith("file://"):
-            u = urlparse(u).path
-        if os.path.isfile(u):
-            return await asyncio.to_thread(Path(u).read_bytes)
+            parsed_file = urlparse(u)
+            local_p = unquote(parsed_file.path or "")
+            if len(local_p) >= 3 and local_p[0] == "/" and local_p[2] == ":" and local_p[1].isalpha():
+                local_p = local_p[1:]
+            u = local_p
+
+        expanded = os.path.expanduser(u)
+        if os.path.isfile(expanded):
+            return await asyncio.to_thread(Path(expanded).read_bytes)
 
         fetch_url = u
-        if fetch_url.lower().startswith("torrent://"):
+        was_torrent_scheme = False
+        if fetch_url.lower().startswith(("torrent:http://", "torrent:https://")):
+            fetch_url = fetch_url[len("torrent:"):]
+        elif fetch_url.lower().startswith("torrent://"):
             fetch_url = "https://" + fetch_url[len("torrent://"):]
+            was_torrent_scheme = True
 
         parsed = urlparse(fetch_url)
         if parsed.scheme.lower() not in ("http", "https"):
@@ -312,11 +341,63 @@ class TorrentPlugin(SpiderPlugin):
         headers = dict(ctx.extra.get("headers") or {})
         proxy = getattr(ctx, "proxy", None) or None
         timeout = aiohttp.ClientTimeout(total=30)
-        async with aiohttp.ClientSession(timeout=timeout) as http_session:
-            async with http_session.get(fetch_url, headers=headers, proxy=proxy, allow_redirects=True) as resp:
-                if resp.status >= 400:
-                    raise PluginError(f"Failed to fetch .torrent file: HTTP {resp.status}")
-                return await resp.read()
+
+        candidates = [fetch_url]
+        if was_torrent_scheme:
+            candidates.append("http://" + fetch_url[len("https://"):])
+
+        last_exc: Optional[Exception] = None
+        for candidate in candidates:
+            try:
+                async with aiohttp.ClientSession(timeout=timeout) as http_session:
+                    async with http_session.get(candidate, headers=headers, proxy=proxy, allow_redirects=True) as resp:
+                        if resp.status < 400:
+                            return await resp.read()
+                        if resp.status in (403, 429):
+                            try:
+                                from plugins.wreq_client import WREQ_AVAILABLE, wreq_fetch_bytes
+                                if WREQ_AVAILABLE:
+                                    return await wreq_fetch_bytes(candidate, headers=headers, proxy=proxy)
+                            except Exception:
+                                pass
+                        last_exc = PluginError(f"Failed to fetch .torrent file: HTTP {resp.status}")
+            except Exception as exc:
+                last_exc = exc
+                try:
+                    from plugins.wreq_client import WREQ_AVAILABLE, wreq_fetch_bytes
+                    if WREQ_AVAILABLE:
+                        return await wreq_fetch_bytes(candidate, headers=headers, proxy=proxy)
+                except Exception:
+                    pass
+
+        if isinstance(last_exc, PluginError):
+            raise last_exc
+        raise PluginError(f"Failed to fetch .torrent file: {last_exc}")
+
+    @staticmethod
+    def _ensure_handle_active(lt, handle):
+        """Ensure handle is unpaused (libtorrent 2.x parse_magnet_uri sets paused=True by default) and announces to DHT/trackers."""
+        if handle is None:
+            return
+        paused_flag = getattr(getattr(lt, "torrent_flags", None), "paused", None)
+        auto_flag = getattr(getattr(lt, "torrent_flags", None), "auto_managed", None)
+        if paused_flag is not None and hasattr(handle, "unset_flags"):
+            try:
+                handle.unset_flags(paused_flag)
+            except Exception:
+                pass
+        if auto_flag is not None and hasattr(handle, "set_flags"):
+            try:
+                handle.set_flags(auto_flag)
+            except Exception:
+                pass
+        for method_name in ("resume", "force_dht_announce", "force_reannounce"):
+            fn = getattr(handle, method_name, None)
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
 
     async def _add_torrent_source(
         self,
@@ -327,17 +408,39 @@ class TorrentPlugin(SpiderPlugin):
         ctx: PluginContext,
     ):
         """Add magnet URI, HTTP(S) .torrent, or local .torrent file to a libtorrent session."""
-        if url.lower().startswith("magnet:"):
-            try:
-                params = lt.parse_magnet_uri(url)
-                params.save_path = save_path
-                return session.add_torrent(params)
-            except Exception:
-                return lt.add_magnet_uri(session, url, {"save_path": save_path})
+        norm = self._normalize_source(url)
+        paused_flag = getattr(getattr(lt, "torrent_flags", None), "paused", None)
+        auto_flag = getattr(getattr(lt, "torrent_flags", None), "auto_managed", None)
 
-        torrent_data = await self._fetch_torrent_bytes(url, ctx)
+        if norm.lower().startswith("magnet:"):
+            try:
+                params = lt.parse_magnet_uri(norm)
+                params.save_path = save_path
+                if paused_flag is not None and hasattr(params, "flags"):
+                    params.flags &= ~paused_flag
+                if auto_flag is not None and hasattr(params, "flags"):
+                    params.flags |= auto_flag
+                handle = session.add_torrent(params)
+            except Exception:
+                handle = lt.add_magnet_uri(session, norm, {"save_path": save_path})
+            self._ensure_handle_active(lt, handle)
+            return handle
+
+        torrent_data = await self._fetch_torrent_bytes(norm, ctx)
         torrent_info = _torrent_info_from_bytes(lt, torrent_data)
-        return session.add_torrent({"save_path": save_path, "ti": torrent_info})
+        try:
+            atp = lt.add_torrent_params()
+            atp.ti = torrent_info
+            atp.save_path = save_path
+            if paused_flag is not None and hasattr(atp, "flags"):
+                atp.flags &= ~paused_flag
+            if auto_flag is not None and hasattr(atp, "flags"):
+                atp.flags |= auto_flag
+            handle = session.add_torrent(atp)
+        except Exception:
+            handle = session.add_torrent({"save_path": save_path, "ti": torrent_info})
+        self._ensure_handle_active(lt, handle)
+        return handle
 
     async def _process_magnet(self, url: str, ctx: PluginContext) -> PluginResult:
         """Process magnet link (resolves metadata if peers respond quickly, falls back cleanly)."""
@@ -514,9 +617,10 @@ class TorrentPlugin(SpiderPlugin):
             if lt is None:
                 return {"name": "", "size": 0, "files": [], "info_hash": "", "trackers": []}
 
-            if url.lower().startswith("magnet:"):
-                return await self._get_magnet_metadata(url, ctx)
-            return await self._get_torrent_file_metadata(url, ctx)
+            norm = self._normalize_source(url)
+            if norm.lower().startswith("magnet:"):
+                return await self._get_magnet_metadata(norm, ctx)
+            return await self._get_torrent_file_metadata(norm, ctx)
         except Exception as exc:
             log.error("[Torrent] Failed to get metadata for %s: %s", url, exc)
             return {"name": "", "size": 0, "files": [], "info_hash": "", "trackers": []}
@@ -651,7 +755,10 @@ class TorrentPlugin(SpiderPlugin):
                         metadata_announced = True
 
                 state_code = int(status.state)
-                state_label = _LT_STATE_LABELS.get(state_code, "Downloading")
+                if getattr(status, "paused", False):
+                    state_label = "Paused"
+                else:
+                    state_label = _LT_STATE_LABELS.get(state_code, "Downloading")
                 is_finished = bool(status.is_seeding or state_code in (3, 4))
 
                 all_dl = max(int(status.all_time_download), int(status.total_wanted_done))

@@ -53,11 +53,11 @@ class BrowserExtensionPlugin(SpiderPlugin):
         """
         if not url:
             return False
-        url_lower = url.lower()
-        return (
-            url_lower.startswith(('http://', 'https://', 'ftp://', 'ftps://', 'magnet:', 'torrent:')) or
-            url_lower.endswith('.torrent')
-        )
+        from core.protocol_handler import is_torrent_or_magnet_url
+        if is_torrent_or_magnet_url(url):
+            return True
+        url_lower = url.strip().lower()
+        return url_lower.startswith(('http://', 'https://', 'ftp://', 'ftps://'))
 
     async def process(self, url: str, ctx: PluginContext) -> PluginResult:
         raise PluginError("BrowserExtensionPlugin does not support direct processing.")
@@ -133,6 +133,7 @@ class ExtensionIPCHandler:
         self.server = None
         self.dialog_callback = dialog_callback
         self.detected_streams = {}
+        self.running = False
     
     @staticmethod
     def is_streaming_url(url: str) -> bool:
@@ -158,12 +159,24 @@ class ExtensionIPCHandler:
             self.server = await asyncio.start_server(
                 self.handle_client, '127.0.0.1', BrowserExtensionPlugin.IPC_PORT
             )
+            self.running = True
             log.info(f"Extension IPC Server started on port {BrowserExtensionPlugin.IPC_PORT}")
         except OSError as e:
+            self.running = False
             log.error(f"Failed to start IPC server on port {BrowserExtensionPlugin.IPC_PORT}: {e}")
             log.error("Browser extension download interception will not work.")
             log.error("Check if another application is using this port.")
             raise
+
+    async def stop(self):
+        self.running = False
+        if self.server is not None:
+            try:
+                self.server.close()
+                await self.server.wait_closed()
+            except Exception:
+                pass
+            self.server = None
 
     async def handle_client(self, reader, writer):
         try:
@@ -230,14 +243,25 @@ class ExtensionIPCHandler:
                     log.error(f"Invalid URL received from extension: {url}")
                     return
                 
-                # Decode HTML entities (e.g., &amp; -> &) that may be present in magnet links
+                # Decode HTML entities (e.g., &amp; -> &) and clean whitespace/quotes
+                from core.protocol_handler import (
+                    is_torrent_or_magnet_url,
+                    normalize_url,
+                    _clean_raw_source,
+                    _extract_bare_magnet_uri,
+                )
                 import html
-                url = html.unescape(url)
-                
-                # Accept HTTP, HTTPS, FTP, FTPS, magnet, and torrent URLs
+                url = _clean_raw_source(html.unescape(url))
+
+                from_hash = _extract_bare_magnet_uri(url)
+                if from_hash is not None:
+                    url = from_hash
+
+                # Accept HTTP, HTTPS, FTP, FTPS, magnet, torrent URLs, local/file:// .torrent files, and bare info-hashes
                 url_lower = url.lower()
+                is_torrent_source = is_torrent_or_magnet_url(url)
                 valid_schemes = ('http://', 'https://', 'ftp://', 'ftps://', 'magnet:', 'torrent:')
-                if not (url_lower.startswith(valid_schemes) or url_lower.endswith('.torrent')):
+                if not (url_lower.startswith(valid_schemes) or is_torrent_source):
                     log.error(f"Invalid URL scheme received from extension: {url}")
                     return
 
@@ -245,11 +269,19 @@ class ExtensionIPCHandler:
                 from config.settings import get_download_directory
                 from plugins.torrent_plugin import parse_magnet_uri_basic
 
-                # Skip URL validation for magnet links (they're not HTTP/HTTPS)
-                if not url_lower.startswith('magnet:'):
+                # Normalize HTTP/HTTPS/torrent/magnet URLs; allow FTP/FTPS through without HTTP-only rejection
+                if url_lower.startswith(('http://', 'https://')):
                     if not is_valid_url(url):
                         log.error(f"URL validation failed: {url}")
                         return
+                    url = normalize_url(url)
+                    url_lower = url.lower()
+                elif is_torrent_source:
+                    try:
+                        url = normalize_url(url)
+                        url_lower = url.lower()
+                    except Exception:
+                        pass
 
                 referrer = message.get("referrer", "")
                 cookie_string = message.get("cookieString")
@@ -260,10 +292,9 @@ class ExtensionIPCHandler:
                 fallback_ytdlp = message.get("fallbackYtdlp", False)
                 priority = "high" if msg_type == "DOWNLOAD_HIGH" else "normal"
 
-                url_path_lower = url_lower.split("?", 1)[0]
                 is_torrent = (
-                    url_lower.startswith(("magnet:", "torrent:"))
-                    or url_path_lower.endswith(".torrent")
+                    is_torrent_source
+                    or is_torrent_or_magnet_url(url)
                     or stream_type in ("magnet", "torrent")
                     or "bittorrent" in content_type.lower()
                 )
@@ -323,11 +354,19 @@ class ExtensionIPCHandler:
                     (stream_type in ("hls", "dash") and download_mode in ("stream_hls", "stream_dash", "ytdlp"))
                 )
 
+                source_user_agent = str(
+                    headers.get("User-Agent")
+                    or headers.get("user-agent")
+                    or message.get("userAgent")
+                    or ""
+                )
+
                 download_info = {
                     "url": url,
                     "filename": filename,
                     "referrer": referrer,
                     "cookie_string": cookie_string,
+                    "source_user_agent": source_user_agent,
                     "save_path": get_download_directory(),
                     "headers": headers,
                     "request_headers": request_headers,
@@ -388,6 +427,7 @@ class ExtensionIPCHandler:
                             referrer=referrer,
                             headers=headers
                         )
+                        task.source_user_agent = source_user_agent
                         await self.queue_manager.add(task)
                         log.info(f"Download added from browser (no dialog): {url} -> {filename} (priority: {priority})")
                         log.debug(f"Captured headers: {len(headers)} request headers, {len(response_headers)} response headers")
