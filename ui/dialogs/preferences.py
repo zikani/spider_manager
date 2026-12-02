@@ -145,10 +145,21 @@ class PreferencesDialog(FramelessDialog):
         btn_panels = QPushButton("Edit...")
         btn_panels.setIcon(icons.get_icon(Icons.VIEW_LIST))
         actions_form.addRow("Customize Download panels in browsers:", btn_panels)
+
+        btn_installer = QPushButton("Open Installer / Uninstaller...")
+        btn_installer.setIcon(icons.get_icon(Icons.SETTINGS))
+        btn_installer.clicked.connect(self._open_installer_wizard)
+        actions_form.addRow("Desktop shortcuts, protocol handlers & uninstall:", btn_installer)
         
         layout.addLayout(actions_form)
 
         self._tabs.addTab(w, "General")
+
+    def _open_installer_wizard(self):
+        from ui.dialogs.installer_dialog import InstallerWizardDialog
+
+        dlg = InstallerWizardDialog(self, mode="auto", standalone=False)
+        dlg.exec()
 
     def _build_file_types_tab(self):
         w = QWidget()

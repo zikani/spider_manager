@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-if getattr(sys, 'frozen', False):
+if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
     BASE_DIR = Path(sys._MEIPASS)
 else:
     BASE_DIR = Path(__file__).parent.resolve()
@@ -71,8 +71,28 @@ def _cleanup_temp_files():
 
 
 def main():
+    args = sys.argv[1:]
+    if "--native-host" in args:
+        from plugins.browser_extension import BrowserExtensionPlugin
+        BrowserExtensionPlugin.run_as_host()
+        return
+
     setup_logging()
-    
+
+    if any(flag in args for flag in ("--install", "--setup", "--uninstall")):
+        from ui.dialogs.installer_dialog import InstallerWizardDialog
+
+        app = QApplication(sys.argv)
+        app.setWindowIcon(icons.get_icon(Icons.SPIDER_LOGO))
+        mode = "uninstall" if "--uninstall" in args else "install"
+        wizard = InstallerWizardDialog(mode=mode, standalone=True)
+        wizard.exec()
+        if not wizard.launch_requested:
+            return
+    else:
+        app = QApplication(sys.argv)
+        app.setWindowIcon(icons.get_icon(Icons.SPIDER_LOGO))
+
     _cleanup_temp_files()
     
     # Load default plugins
@@ -80,9 +100,7 @@ def main():
     registry = PluginRegistry.instance()
     registry.load_defaults()
     
-    app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setWindowIcon(icons.get_icon(Icons.SPIDER_LOGO))
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
 

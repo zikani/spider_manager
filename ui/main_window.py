@@ -502,6 +502,10 @@ class SpiderMainWindow(QMainWindow):
         act_browser_integration = QAction(icons.get_icon(Icons.GLOBE), "Browser Integration...", self)
         act_browser_integration.triggered.connect(self._open_browser_integration)
         tools_menu.addAction(act_browser_integration)
+
+        act_system_installer = QAction(icons.get_icon(Icons.SETTINGS), "Install / Uninstall Integration...", self)
+        act_system_installer.triggered.connect(lambda: self._open_system_installer("auto"))
+        tools_menu.addAction(act_system_installer)
         
         tools_menu.addSeparator()
         
@@ -552,6 +556,10 @@ class SpiderMainWindow(QMainWindow):
         act_check_updates = QAction(icons.get_icon(Icons.REFRESH), "Check for Updates...", self)
         act_check_updates.triggered.connect(self._check_updates)
         help_menu.addAction(act_check_updates)
+
+        act_uninstall = QAction(icons.get_icon(Icons.DELETE), "Uninstall Spider Manager...", self)
+        act_uninstall.triggered.connect(lambda: self._open_system_installer("uninstall"))
+        help_menu.addAction(act_uninstall)
         
         help_menu.addSeparator()
         
@@ -1870,7 +1878,13 @@ class SpiderMainWindow(QMainWindow):
         self._bridge.tasks_changed.emit()
 
     def _open_browser_integration(self):
-        pass
+        self._open_system_installer("modify")
+
+    def _open_system_installer(self, mode: str = "auto"):
+        from ui.dialogs.installer_dialog import InstallerWizardDialog
+
+        dlg = InstallerWizardDialog(self, mode=mode, standalone=False)
+        dlg.exec()
 
     def _force_check_urls(self):
         asyncio.ensure_future(self._queue.force_check_all())

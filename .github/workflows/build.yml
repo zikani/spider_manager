@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   build-windows:
-    name: Build Windows executable
+    name: Build Windows (Nuitka + Inno Setup)
     runs-on: windows-latest
 
     steps:
@@ -34,88 +34,94 @@ jobs:
           cache: pip
           cache-dependency-path: requirements.txt
 
-      - name: Install dependencies
+      - name: Install dependencies & Nuitka
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install pyinstaller Pillow
+          python -m pip install nuitka ordered-set zstandard Pillow
 
-      - name: Generate application icon
+      - name: Compile with Nuitka & Package Inno Setup Installer
         shell: pwsh
         run: |
-          @'
-          import io
-          from pathlib import Path
+          python scripts/deploy.py --platform windows --arch x86_64 --package --clean
 
-          from PIL import Image
-          from PyQt6.QtCore import QBuffer, QIODevice, Qt
-          from PyQt6.QtGui import QGuiApplication, QImage, QPainter
-          from PyQt6.QtSvg import QSvgRenderer
-
-          svg_path = Path("resources/icons/brand/spider_logo.svg")
-          ico_path = Path("resources/icons/brand/spider_logo.ico")
-
-          if not svg_path.is_file():
-              raise FileNotFoundError(f"Icon source not found: {svg_path}")
-
-          ico_path.parent.mkdir(parents=True, exist_ok=True)
-
-          app = QGuiApplication([])
-          renderer = QSvgRenderer(str(svg_path))
-
-          if not renderer.isValid():
-              raise RuntimeError(f"Invalid SVG file: {svg_path}")
-
-          image = QImage(256, 256, QImage.Format.Format_ARGB32)
-          image.fill(Qt.GlobalColor.transparent)
-
-          painter = QPainter(image)
-          renderer.render(painter)
-          painter.end()
-
-          buffer = QBuffer()
-          if not buffer.open(QIODevice.OpenModeFlag.WriteOnly):
-              raise RuntimeError("Could not open image buffer")
-
-          if not image.save(buffer, b"PNG"):
-              raise RuntimeError("Failed to render SVG image")
-
-          png_data = bytes(buffer.data())
-          buffer.close()
-
-          icon = Image.open(io.BytesIO(png_data)).convert("RGBA")
-
-          icon.save(
-              ico_path,
-              format="ICO",
-              sizes=[
-                  (16, 16),
-                  (32, 32),
-                  (48, 48),
-                  (64, 64),
-                  (128, 128),
-                  (256, 256),
-              ],
-          )
-
-          print(f"Successfully generated icon: {ico_path}")
-          '@ | python -
-
-      - name: Build with PyInstaller
-        shell: pwsh
-        run: |
-          python -m PyInstaller spider_manager.spec --clean --noconfirm
-
-          $executable = "dist/SpiderManager.exe"
-          if (-not (Test-Path $executable)) {
-            throw "Expected executable was not created: $executable"
-          }
-
-      - name: Upload Windows executable
+      - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
         with:
           name: SpiderManager-Windows-${{ github.sha }}
-          path: dist/SpiderManager.exe
+          path: |
+            dist/*-Setup.exe
+            dist/*-Portable.zip
+          if-no-files-found: error
+          retention-days: 30
+
+  build-macos:
+    name: Build macOS (Nuitka + DMG)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies & Nuitka
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.txt
+          python3 -m pip install nuitka ordered-set Pillow
+
+      - name: Compile with Nuitka & Create DMG
+        run: |
+          python3 scripts/deploy.py --platform darwin --package --clean
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpiderManager-macOS-${{ github.sha }}
+          path: dist/*.dmg
+          if-no-files-found: error
+          retention-days: 30
+
+  build-linux:
+    name: Build Linux (Nuitka + deb/AppImage/tar.xz)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install system build tools & dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf ccache dpkg libfuse2
+          python3 -m pip install --upgrade pip
+          python3 -m pip install -r requirements.txt
+          python3 -m pip install nuitka ordered-set zstandard Pillow
+
+      - name: Compile with Nuitka & Package Linux installers
+        run: |
+          python3 scripts/deploy.py --platform linux --arch x86_64 --package --clean
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpiderManager-Linux-${{ github.sha }}
+          path: |
+            dist/*.tar.xz
+            dist/*.deb
           if-no-files-found: error
           retention-days: 30
