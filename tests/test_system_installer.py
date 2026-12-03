@@ -162,19 +162,63 @@ def test_windows_and_macos_layouts_and_clean_uninstall(tmp_path):
     assert not mac_app.exists()
 
 
-def test_deploy_nuitka_and_inno_setup_spec():
-    win_cmd = build_nuitka_command(target_platform="windows", onefile=False)
+def test_deploy_nuitka_and_inno_setup_spec(tmp_path, monkeypatch):
+    import zipfile
+    from PIL import Image
+    import scripts.deploy as deploy_mod
+    from scripts.deploy import ensure_icons, package_windows
+
+    ensure_icons(ROOT_DIR)
+    ico_path = ROOT_DIR / "resources" / "icons" / "brand" / "spider_logo.ico"
+    assert (256, 256) in Image.open(ico_path).info.get("sizes", set())
+
+    win_cmd = build_nuitka_command(target_platform="windows", onefile=False, version="1.2.3-beta.1")
     assert "nuitka" in win_cmd
     assert "--standalone" in win_cmd
+    assert "--lto=no" in win_cmd
+    assert "--noinclude-unittest-mode=nofollow" in win_cmd
+    assert "--nofollow-import-to=unittest" in win_cmd
+    assert "--nofollow-import-to=certifi.tests" in win_cmd
+    assert "--include-package=certifi" not in win_cmd
+    assert "--include-package-data=certifi" in win_cmd
     assert "--plugin-enable=pyqt6" in win_cmd
     assert "--windows-console-mode=disable" in win_cmd
+    assert "--windows-file-version=1.2.3.0" in win_cmd
+    assert "--windows-product-version=1.2.3.0" in win_cmd
     assert any(arg.startswith("--windows-icon-from-ico=") for arg in win_cmd)
+
+    # Portable ZIP packs files under SpiderManager/ rather than raw main.dist/
+    fake_dist = tmp_path / "main.dist"
+    fake_dist.mkdir()
+    (fake_dist / "SpiderManager.exe").write_bytes(b"MZ")
+    out_dir = tmp_path / "out"
+    monkeypatch.setattr(deploy_mod, "_find_iscc", lambda: "ISCC.exe")
+    inno_calls = []
+    monkeypatch.setattr(deploy_mod.subprocess, "run", lambda cmd, **kwargs: inno_calls.append(cmd))
+    outputs = package_windows(
+        root=ROOT_DIR,
+        version="1.1.0",
+        arch="x86_64",
+        dist_folder=fake_dist,
+        out_dir=out_dir,
+        dry_run=False,
+    )
+    zip_out = out_dir / "SpiderManager-v1.1.0-Windows-x86_64-Portable.zip"
+    assert outputs[0] == zip_out
+    assert zip_out.is_file()
+    with zipfile.ZipFile(zip_out, "r") as zf:
+        assert "SpiderManager/SpiderManager.exe" in zf.namelist()
+    assert len(inno_calls) == 1
+    assert any(f"/DMySourceDir={fake_dist}" == arg for arg in inno_calls[0])
 
     mac_cmd = build_nuitka_command(target_platform="darwin", onefile=False)
     assert "--macos-create-app-bundle" in mac_cmd
+    assert any(arg.startswith("--macos-app-icon=") and arg.endswith(".icns") for arg in mac_cmd)
 
     linux_cmd = build_nuitka_command(target_platform="linux", onefile=True)
     assert "--onefile" in linux_cmd
+    qt_arg = next(arg for arg in linux_cmd if arg.startswith("--include-qt-plugins="))
+    assert "styles" not in qt_arg
 
     assert deploy(["--platform", "windows", "--package", "--dry-run"]) == 0
 

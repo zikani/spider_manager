@@ -18,6 +18,7 @@ import importlib.util
 import io
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -45,11 +46,30 @@ INCLUDE_PACKAGES = [
     "aiosqlite",
     "aioftp",
     "qasync",
-    "certifi",
     "mutagen",
     "cryptography",
     "libtorrent",
 ]
+
+NOFOLLOW_MODULES = (
+    "tkinter",
+    "pytest",
+    "unittest",
+    "doctest",
+    "pdb",
+    "setuptools",
+    "pkg_resources",
+    "pip",
+    "wheel",
+    "black",
+    "mypy",
+    "IPython",
+    "matplotlib",
+    "certifi.tests",
+    "aiosqlite.tests",
+    "aiohttp.pytest_plugin",
+    "aiohttp.test_utils",
+)
 
 
 def detect_arch(override: str | None = None) -> str:
@@ -63,44 +83,76 @@ def detect_arch(override: str | None = None) -> str:
     return m or "x86_64"
 
 
+def _qt_plugins_arg(target_plat: str) -> str:
+    """Return Qt plugin families supported cleanly without Nuitka missing-family fatals."""
+    families = ["platforms", "iconengines", "imageformats", "tls"]
+    if target_plat in ("windows", "darwin") and target_plat == platform.system().lower():
+        try:
+            import PyQt6.QtCore as qc
+
+            styles_dir = Path(qc.__file__).resolve().parent / "Qt6" / "plugins" / "styles"
+            if styles_dir.is_dir():
+                families.append("styles")
+        except Exception:
+            pass
+    return ",".join(families)
+
+
+def _windows_numeric_version(version: str) -> str:
+    """Normalize semantic version strings (e.g. '1.1.0-beta.1') to 4-part Windows PE version."""
+    base = version.split("-", 1)[0].split("+", 1)[0]
+    parts = [str(min(65535, int(p))) for p in re.findall(r"\d+", base)[:4]]
+    if not parts:
+        parts = ["1", "0", "0", "0"]
+    while len(parts) < 4:
+        parts.append("0")
+    return ".".join(parts)
+
+
 def ensure_icons(root: Path = ROOT_DIR) -> tuple[Path, Path]:
-    """Ensure .ico and .png brand icons exist, rendering from spider_logo.svg if needed."""
+    """Ensure .ico, .png, and .icns brand icons exist, rendering from spider_logo.svg if needed."""
     brand_dir = root / "resources" / "icons" / "brand"
     svg_path = brand_dir / "spider_logo.svg"
     ico_path = brand_dir / "spider_logo.ico"
     png_path = brand_dir / "spider_logo.png"
+    icns_path = brand_dir / "spider_logo.icns"
 
-    if (not ico_path.is_file() or not png_path.is_file()) and svg_path.is_file():
+    need_render = not png_path.is_file() or not ico_path.is_file() or not icns_path.is_file()
+    if need_render and (svg_path.is_file() or png_path.is_file()):
         try:
-            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
             from PIL import Image
-            from PyQt6.QtCore import QBuffer, QIODevice, Qt
-            from PyQt6.QtGui import QGuiApplication, QImage, QPainter
-            from PyQt6.QtSvg import QSvgRenderer
 
             brand_dir.mkdir(parents=True, exist_ok=True)
-            _ = QGuiApplication.instance() or QGuiApplication([])
-            renderer = QSvgRenderer(str(svg_path))
-            if renderer.isValid():
-                image = QImage(256, 256, QImage.Format.Format_ARGB32)
-                image.fill(Qt.GlobalColor.transparent)
-                painter = QPainter(image)
-                renderer.render(painter)
-                painter.end()
+            if not png_path.is_file() and svg_path.is_file():
+                os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+                from PyQt6.QtCore import QBuffer, QIODevice, Qt
+                from PyQt6.QtGui import QGuiApplication, QImage, QPainter
+                from PyQt6.QtSvg import QSvgRenderer
 
-                buf = QBuffer()
-                if buf.open(QIODevice.OpenModeFlag.WriteOnly) and image.save(buf, b"PNG"):
-                    png_bytes = bytes(buf.data())
-                    buf.close()
-                    if not png_path.is_file():
-                        png_path.write_bytes(png_bytes)
-                    if not ico_path.is_file():
-                        icon = Image.open(io.BytesIO(png_bytes)).convert("RGBA")
-                        icon.save(
-                            ico_path,
-                            format="ICO",
-                            sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
-                        )
+                _ = QGuiApplication.instance() or QGuiApplication([])
+                renderer = QSvgRenderer(str(svg_path))
+                if renderer.isValid():
+                    image = QImage(256, 256, QImage.Format.Format_ARGB32)
+                    image.fill(Qt.GlobalColor.transparent)
+                    painter = QPainter(image)
+                    renderer.render(painter)
+                    painter.end()
+
+                    buf = QBuffer()
+                    if buf.open(QIODevice.OpenModeFlag.WriteOnly) and image.save(buf, b"PNG"):
+                        png_path.write_bytes(bytes(buf.data()))
+                        buf.close()
+
+            if png_path.is_file():
+                icon = Image.open(png_path).convert("RGBA")
+                if not ico_path.is_file():
+                    icon.save(
+                        ico_path,
+                        format="ICO",
+                        sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128), (256, 256)],
+                    )
+                if not icns_path.is_file():
+                    icon.save(icns_path, format="ICNS")
         except Exception as exc:
             print(f"[deploy] Icon generation skipped: {exc}")
 
@@ -121,6 +173,7 @@ def build_nuitka_command(
     py = python_exe or sys.executable
     out_dir = output_dir or (root / "dist")
     ico_path = root / "resources" / "icons" / "brand" / "spider_logo.ico"
+    icns_path = root / "resources" / "icons" / "brand" / "spider_logo.icns"
     png_path = root / "resources" / "icons" / "brand" / "spider_logo.png"
     svg_path = root / "resources" / "icons" / "brand" / "spider_logo.svg"
 
@@ -130,11 +183,16 @@ def build_nuitka_command(
         "nuitka",
         "--onefile" if onefile else "--standalone",
         "--assume-yes-for-downloads",
+        "--lto=no",
+        "--noinclude-unittest-mode=nofollow",
+        "--noinclude-pytest-mode=nofollow",
+        "--noinclude-setuptools-mode=nofollow",
         "--plugin-enable=pyqt6",
-        "--include-qt-plugins=platforms,styles,iconengines,imageformats,tls",
+        f"--include-qt-plugins={_qt_plugins_arg(plat)}",
         f"--output-dir={out_dir}",
         f"--include-data-dir={root / 'resources'}=resources",
         f"--include-data-dir={root / 'extension'}=extension",
+        "--include-package-data=certifi",
     ]
 
     bridge_json = root / "com.spidermanager.bridge.json"
@@ -148,18 +206,19 @@ def build_nuitka_command(
         else:
             cmd.append(f"--include-package={pkg}")
 
-    # Exclude heavy dev/unrelated toolkits
-    for mod in ("tkinter", "pytest", "black", "mypy", "IPython", "matplotlib"):
+    # Exclude dev/test/packaging toolkits to avoid anti-bloat overhead and linker bloat
+    for mod in NOFOLLOW_MODULES:
         cmd.append(f"--nofollow-import-to={mod}")
 
     if plat == "windows":
+        win_ver = _windows_numeric_version(version)
         cmd.extend(
             [
                 "--windows-console-mode=disable",
                 "--windows-company-name=Spider Manager Team",
                 f"--windows-product-name={APP_NAME}",
-                f"--windows-file-version={version}",
-                f"--windows-product-version={version}",
+                f"--windows-file-version={win_ver}",
+                f"--windows-product-version={win_ver}",
                 f"--windows-file-description={APP_DESCRIPTION}",
                 "--output-filename=SpiderManager.exe",
             ]
@@ -175,12 +234,17 @@ def build_nuitka_command(
                 f"--macos-app-version={version}",
             ]
         )
-        if png_path.is_file():
+        if icns_path.is_file():
+            cmd.append(f"--macos-app-icon={icns_path}")
+        elif png_path.is_file():
             cmd.append(f"--macos-app-icon={png_path}")
     else:
         cmd.append("--output-filename=SpiderManager")
-        if svg_path.is_file():
-            cmd.append(f"--linux-icon={svg_path}")
+        if onefile:
+            if png_path.is_file():
+                cmd.append(f"--linux-icon={png_path}")
+            elif svg_path.is_file():
+                cmd.append(f"--linux-icon={svg_path}")
 
     cmd.append(str(root / "main.py"))
     return cmd
@@ -217,7 +281,9 @@ def package_windows(
         with zipfile.ZipFile(portable_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             for item in dist_folder.rglob("*"):
                 if item.is_file():
-                    zf.write(item, item.relative_to(dist_folder.parent))
+                    zf.write(
+                        item, (Path("SpiderManager") / item.relative_to(dist_folder)).as_posix()
+                    )
     outputs.append(portable_zip)
 
     # 2) Inno Setup GUI Installer (.exe)
