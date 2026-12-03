@@ -46,7 +46,9 @@ def test_linux_install_and_uninstall_preserve_and_wipe_user_data(tmp_path):
     assert (home / ".local" / "bin" / "spider-manager").is_symlink()
 
     desktop_entry = home / ".local" / "share" / "applications" / "spider-manager.desktop"
-    uninstall_entry = home / ".local" / "share" / "applications" / "spider-manager-uninstall.desktop"
+    uninstall_entry = (
+        home / ".local" / "share" / "applications" / "spider-manager-uninstall.desktop"
+    )
     desk_shortcut = home / "Desktop" / "spider-manager.desktop"
     autostart_entry = home / ".config" / "autostart" / "spider-manager.desktop"
     assert desktop_entry.is_file()
@@ -55,11 +57,19 @@ def test_linux_install_and_uninstall_preserve_and_wipe_user_data(tmp_path):
     assert autostart_entry.is_file()
     assert "x-scheme-handler/magnet" in desktop_entry.read_text(encoding="utf-8")
 
-    chrome_host = home / ".config" / "google-chrome" / "NativeMessagingHosts" / "com.spidermanager.bridge.json"
+    chrome_host = (
+        home
+        / ".config"
+        / "google-chrome"
+        / "NativeMessagingHosts"
+        / "com.spidermanager.bridge.json"
+    )
     firefox_host = home / ".mozilla" / "native-messaging-hosts" / "com.spidermanager.bridge.json"
     assert chrome_host.is_file()
     assert firefox_host.is_file()
-    assert json.loads(chrome_host.read_text(encoding="utf-8"))["path"] == str(install_dir / "spider-manager-host")
+    assert json.loads(chrome_host.read_text(encoding="utf-8"))["path"] == str(
+        install_dir / "spider-manager-host"
+    )
     assert "allowed_extensions" in json.loads(firefox_host.read_text(encoding="utf-8"))
 
     status = installer.detect_status()
@@ -174,6 +184,10 @@ def test_deploy_nuitka_and_inno_setup_spec():
     assert "{uninstallexe}" in iss_text
     assert "NativeMessagingHosts" in iss_text
     assert "CurUninstallStepChanged" in iss_text
+
+    assert not (ROOT_DIR / "installer.nsi").exists()
+    assert not (ROOT_DIR / "spider_manager.spec").exists()
+    assert not (ROOT_DIR / "setup.py").exists()
 
 
 def test_gui_installer_and_uninstaller_wizard(tmp_path, monkeypatch):

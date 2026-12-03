@@ -1,6 +1,7 @@
 """
 download_file_info.py - Detailed add download dialog (IDM style).
 """
+
 import asyncio
 import os
 from pathlib import Path
@@ -54,12 +55,16 @@ class DownloadFileInfoDialog(FramelessDialog):
         self.torrent_info = dict(torrent_info or {})
         self.selected_directory = ""
         self.protocol = self._detect_protocol(url)
-        self.is_torrent = self._is_torrent_source(url) or self.stream_type.lower() in ("torrent", "magnet")
+        self.is_torrent = self._is_torrent_source(url) or self.stream_type.lower() in (
+            "torrent",
+            "magnet",
+        )
         self.protocol_options = {}
 
         resolved_name = (filename or "").strip()
         if self.is_torrent and url.lower().startswith("magnet:"):
             from plugins.torrent_plugin import parse_magnet_uri_basic
+
             basic = parse_magnet_uri_basic(url)
             if basic.get("info_hash") and not self.torrent_info.get("info_hash"):
                 self.torrent_info["info_hash"] = basic["info_hash"]
@@ -67,10 +72,14 @@ class DownloadFileInfoDialog(FramelessDialog):
                 self.torrent_info["trackers"] = list(basic["tr"])
             if basic.get("dn") and not self.torrent_info.get("name"):
                 self.torrent_info["name"] = basic["dn"]
-            if (not resolved_name or resolved_name in ("torrent_download", "download")) and basic.get("dn"):
+            if (
+                not resolved_name or resolved_name in ("torrent_download", "download")
+            ) and basic.get("dn"):
                 resolved_name = basic["dn"]
 
-        if self.torrent_info.get("name") and (not resolved_name or resolved_name in ("torrent_download", "download")):
+        if self.torrent_info.get("name") and (
+            not resolved_name or resolved_name in ("torrent_download", "download")
+        ):
             resolved_name = str(self.torrent_info["name"])
         if self.torrent_info.get("size") and self.size_bytes <= 0:
             self.size_bytes = int(self.torrent_info["size"])
@@ -114,9 +123,18 @@ class DownloadFileInfoDialog(FramelessDialog):
         cat_layout = QHBoxLayout()
         cat_layout.addWidget(QLabel("Category:"))
         self.cat_combo = QComboBox()
-        self.cat_combo.addItems([
-            "General", "Compressed", "Documents", "Music", "Pictures", "Programs", "Video", "Torrents"
-        ])
+        self.cat_combo.addItems(
+            [
+                "General",
+                "Compressed",
+                "Documents",
+                "Music",
+                "Pictures",
+                "Programs",
+                "Video",
+                "Torrents",
+            ]
+        )
         self.cat_combo.setCurrentText(self.category)
         self.cat_combo.currentTextChanged.connect(self._on_category_changed)
         cat_layout.addWidget(self.cat_combo, stretch=1)
@@ -131,7 +149,9 @@ class DownloadFileInfoDialog(FramelessDialog):
             options_btn = QPushButton()
             options_btn.setIcon(icons.get_icon(Icons.SETTINGS))
             options_btn.setFixedSize(24, 24)
-            options_btn.setToolTip("Torrent Options" if self.is_torrent else f"{self.protocol.upper()} Options")
+            options_btn.setToolTip(
+                "Torrent Options" if self.is_torrent else f"{self.protocol.upper()} Options"
+            )
             options_btn.clicked.connect(self._show_protocol_options)
             cat_layout.addWidget(options_btn)
 
@@ -142,7 +162,10 @@ class DownloadFileInfoDialog(FramelessDialog):
         info_side_layout.addWidget(self.type_icon, alignment=Qt.AlignmentFlag.AlignCenter)
 
         import humanize
-        size_text = humanize.naturalsize(self.size_bytes, binary=True) if self.size_bytes > 0 else "Unknown"
+
+        size_text = (
+            humanize.naturalsize(self.size_bytes, binary=True) if self.size_bytes > 0 else "Unknown"
+        )
         self.size_label = QLabel(size_text)
         self.size_label.setStyleSheet("font-weight: bold; color: #58a6ff;")
         info_side_layout.addWidget(self.size_label, alignment=Qt.AlignmentFlag.AlignCenter)
@@ -157,7 +180,9 @@ class DownloadFileInfoDialog(FramelessDialog):
             stream_layout = QHBoxLayout()
             stream_layout.addWidget(QLabel("Stream Quality:"))
             self.quality_combo = QComboBox()
-            self.quality_combo.addItem("Best Available (Auto)", {"quality": "best", "format_id": ""})
+            self.quality_combo.addItem(
+                "Best Available (Auto)", {"quality": "best", "format_id": ""}
+            )
             for q_label, q_val in [
                 ("2160p (4K)", "2160p"),
                 ("1080p (Full HD)", "1080p"),
@@ -221,7 +246,9 @@ class DownloadFileInfoDialog(FramelessDialog):
             top_row.addWidget(self.torrent_meta_label, stretch=1)
 
             self.fetch_torrent_btn = QPushButton("Fetch Metadata")
-            self.fetch_torrent_btn.setToolTip("Query trackers/DHT or .torrent file for file list & exact size")
+            self.fetch_torrent_btn.setToolTip(
+                "Query trackers/DHT or .torrent file for file list & exact size"
+            )
             self.fetch_torrent_btn.clicked.connect(self._on_fetch_torrent_metadata)
             top_row.addWidget(self.fetch_torrent_btn)
             tg_layout.addLayout(top_row)
@@ -318,7 +345,9 @@ class DownloadFileInfoDialog(FramelessDialog):
                 item = QListWidgetItem(f"{fpath}  ({fsize_txt})")
                 item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
                 item.setCheckState(Qt.CheckState.Checked)
-                item.setData(Qt.ItemDataRole.UserRole, {"index": int(f.get("index", idx)), "size": fsize})
+                item.setData(
+                    Qt.ItemDataRole.UserRole, {"index": int(f.get("index", idx)), "size": fsize}
+                )
                 self.torrent_files_list.addItem(item)
             self.torrent_files_list.setVisible(True)
             self.select_all_files_btn.setVisible(True)
@@ -343,6 +372,7 @@ class DownloadFileInfoDialog(FramelessDialog):
         if not self.torrent_files_list or self.torrent_files_list.count() == 0:
             return
         import humanize
+
         selected_bytes = 0
         for i in range(self.torrent_files_list.count()):
             item = self.torrent_files_list.item(i)
@@ -350,7 +380,9 @@ class DownloadFileInfoDialog(FramelessDialog):
                 meta = item.data(Qt.ItemDataRole.UserRole) or {}
                 selected_bytes += int(meta.get("size") or 0)
         self.size_bytes = selected_bytes
-        self.size_label.setText(humanize.naturalsize(selected_bytes, binary=True) if selected_bytes > 0 else "0 B")
+        self.size_label.setText(
+            humanize.naturalsize(selected_bytes, binary=True) if selected_bytes > 0 else "0 B"
+        )
 
     def _on_fetch_torrent_metadata(self):
         try:
@@ -375,7 +407,11 @@ class DownloadFileInfoDialog(FramelessDialog):
             meta = await asyncio.wait_for(plugin.get_metadata(self.url, ctx), timeout=25.0)
             if meta and (meta.get("name") or meta.get("files")):
                 self.torrent_info.update({k: v for k, v in meta.items() if v})
-                if meta.get("name") and self.name_edit.text().strip() in ("", "torrent_download", "download"):
+                if meta.get("name") and self.name_edit.text().strip() in (
+                    "",
+                    "torrent_download",
+                    "download",
+                ):
                     self.name_edit.setText(meta["name"])
                 if meta.get("size"):
                     self.size_bytes = int(meta["size"])
@@ -386,7 +422,9 @@ class DownloadFileInfoDialog(FramelessDialog):
                     "Metadata unavailable right now — torrent will resolve metadata automatically when started."
                 )
         except Exception as exc:
-            self.torrent_meta_label.setText(f"Metadata lookup timed out ({exc}) — will resolve during download.")
+            self.torrent_meta_label.setText(
+                f"Metadata lookup timed out ({exc}) — will resolve during download."
+            )
         finally:
             if self.fetch_torrent_btn:
                 self.fetch_torrent_btn.setEnabled(True)
@@ -516,13 +554,19 @@ class DownloadFileInfoDialog(FramelessDialog):
     @staticmethod
     def _is_torrent_source(url: str) -> bool:
         from core.protocol_handler import is_torrent_or_magnet_url
+
         return is_torrent_or_magnet_url(url)
 
     def _detect_protocol(self, url: str) -> str:
         """Detect the protocol from the URL."""
         if not url:
             return "http"
-        from core.protocol_handler import is_torrent_or_magnet_url, _extract_bare_magnet_uri, _clean_raw_source
+        from core.protocol_handler import (
+            is_torrent_or_magnet_url,
+            _extract_bare_magnet_uri,
+            _clean_raw_source,
+        )
+
         cleaned = _clean_raw_source(url)
         url_lower = cleaned.lower()
         if url_lower.startswith(("ftp://", "ftps://")):
@@ -541,6 +585,7 @@ class DownloadFileInfoDialog(FramelessDialog):
         """Show protocol-specific options dialog."""
         try:
             from ui.dialogs.protocol_options_dialog import ProtocolOptionsDialog
+
             proto = "torrent" if self.is_torrent else self.protocol
             dlg = ProtocolOptionsDialog(proto, self)
             if self.protocol_options:

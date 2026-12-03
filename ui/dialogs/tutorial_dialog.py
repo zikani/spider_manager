@@ -48,7 +48,7 @@ class TutorialDialog(FramelessDialog):
                 
                 <p><b>Navigation:</b> Use the Next/Previous buttons to navigate through the tutorial.</p>
                 """,
-                "action": "Start Tutorial"
+                "action": "Start Tutorial",
             },
             {
                 "title": "Adding Your First Download",
@@ -78,7 +78,7 @@ class TutorialDialog(FramelessDialog):
                 
                 <p><b>Try it now:</b> Add a download using any of these methods!</p>
                 """,
-                "action": "Try Adding a Download"
+                "action": "Try Adding a Download",
             },
             {
                 "title": "Understanding the Interface",
@@ -106,7 +106,7 @@ class TutorialDialog(FramelessDialog):
                 
                 <p><b>Tip:</b> Right-click on any download for more options!</p>
                 """,
-                "action": "Explore the Interface"
+                "action": "Explore the Interface",
             },
             {
                 "title": "Managing Downloads",
@@ -137,7 +137,7 @@ class TutorialDialog(FramelessDialog):
                 
                 <p><b>Practice:</b> Try pausing and resuming a download!</p>
                 """,
-                "action": "Practice Managing Downloads"
+                "action": "Practice Managing Downloads",
             },
             {
                 "title": "Advanced Features",
@@ -169,7 +169,7 @@ class TutorialDialog(FramelessDialog):
                 
                 <p><b>Explore:</b> Check out these features in the preferences!</p>
                 """,
-                "action": "Explore Advanced Features"
+                "action": "Explore Advanced Features",
             },
             {
                 "title": "Customization and Settings",
@@ -202,7 +202,7 @@ class TutorialDialog(FramelessDialog):
                 
                 <p><b>Try it:</b> Open preferences and explore the settings!</p>
                 """,
-                "action": "Customize Your Settings"
+                "action": "Customize Your Settings",
             },
             {
                 "title": "Tutorial Complete!",
@@ -237,52 +237,52 @@ class TutorialDialog(FramelessDialog):
                 
                 <p><b>Happy downloading with Spider Manager!</b></p>
                 """,
-                "action": "Finish Tutorial"
-            }
+                "action": "Finish Tutorial",
+            },
         ]
 
     def _setup_ui(self):
         layout = self.body_layout
-        
+
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, len(self.tutorial_steps))
         self.progress_bar.setValue(1)
         self.progress_bar.setFormat("Step %v of %m")
         layout.addWidget(self.progress_bar)
-        
+
         self.title_label = QLabel()
         self.title_label.setObjectName("dialogHeader")
         self.title_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.title_label)
-        
+
         self.content_area = QScrollArea()
         self.content_area.setWidgetResizable(True)
-        
+
         self.content_widget = QTextEdit()
         self.content_widget.setReadOnly(True)
         self.content_area.setWidget(self.content_widget)
         layout.addWidget(self.content_area)
-        
+
         nav_layout = QHBoxLayout()
-        
+
         self.prev_btn = QPushButton("Previous")
         self.prev_btn.clicked.connect(self._previous_step)
         self.prev_btn.setEnabled(False)
-        
+
         self.next_btn = QPushButton("Next")
         self.next_btn.clicked.connect(self._next_step)
         self.next_btn.setObjectName("primary")
-        
+
         self.action_btn = QPushButton()
         self.action_btn.clicked.connect(self._perform_action)
-        
+
         nav_layout.addWidget(self.prev_btn)
         nav_layout.addWidget(self.action_btn)
         nav_layout.addStretch()
         nav_layout.addWidget(self.next_btn)
-        
+
         layout.addLayout(nav_layout)
-        
+
         self._load_step(0)
 
     def _load_step(self, step_index):
@@ -290,16 +290,18 @@ class TutorialDialog(FramelessDialog):
         if 0 <= step_index < len(self.tutorial_steps):
             step = self.tutorial_steps[step_index]
             self.current_step = step_index
-            
+
             self.title_label.setText(step["title"])
             self.content_widget.setHtml(step["content"])
             self.action_btn.setText(step["action"])
-            
+
             self.progress_bar.setValue(step_index + 1)
-            
+
             self.prev_btn.setEnabled(step_index > 0)
             self.next_btn.setEnabled(step_index < len(self.tutorial_steps) - 1)
-            self.next_btn.setText("Finish" if step_index == len(self.tutorial_steps) - 1 else "Next")
+            self.next_btn.setText(
+                "Finish" if step_index == len(self.tutorial_steps) - 1 else "Next"
+            )
 
     def _previous_step(self):
         """Go to previous tutorial step."""
@@ -324,7 +326,7 @@ class TutorialDialog(FramelessDialog):
             5: self._open_preferences,
             6: lambda: self.accept(),
         }
-        
+
         if self.current_step in actions:
             actions[self.current_step]()
 

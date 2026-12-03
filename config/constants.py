@@ -29,13 +29,13 @@ TOOLBAR_HEIGHT = 48
 STATUSBAR_HEIGHT = 28
 
 CATEGORIES = {
-    "Video":    [".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".mpeg"],
-    "Audio":    [".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a", ".opus", ".wma"],
-    "Image":    [".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp", ".tiff"],
+    "Video": [".mp4", ".mkv", ".avi", ".mov", ".wmv", ".flv", ".webm", ".m4v", ".mpeg"],
+    "Audio": [".mp3", ".flac", ".wav", ".aac", ".ogg", ".m4a", ".opus", ".wma"],
+    "Image": [".jpg", ".jpeg", ".png", ".gif", ".webp", ".svg", ".bmp", ".tiff"],
     "Document": [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".txt", ".epub"],
-    "Archive":  [".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"],
-    "Program":  [".exe", ".msi", ".deb", ".rpm", ".dmg", ".apk", ".appimage"],
-    "Other":    [],
+    "Archive": [".zip", ".rar", ".7z", ".tar", ".gz", ".bz2", ".xz"],
+    "Program": [".exe", ".msi", ".deb", ".rpm", ".dmg", ".apk", ".appimage"],
+    "Other": [],
 }
 
 
@@ -51,24 +51,26 @@ def category_for_filename(filename: str) -> str:
             return cat
     return "Other"
 
-class DownloadState:
-    QUEUED      = "queued"
-    DOWNLOADING = "downloading"
-    PAUSED      = "paused"
-    COMPLETED   = "completed"
-    ERROR       = "error"
-    CANCELLED   = "cancelled"
-    MERGING     = "merging"
-    VERIFYING   = "verifying"
 
-COLOR_BG_PRIMARY    = "#0d1117"
-COLOR_BG_SECONDARY  = "#161b22"
-COLOR_BG_TERTIARY   = "#21262d"
-COLOR_ACCENT_BLUE   = "#58a6ff"
-COLOR_ACCENT_GREEN  = "#3fb950"
+class DownloadState:
+    QUEUED = "queued"
+    DOWNLOADING = "downloading"
+    PAUSED = "paused"
+    COMPLETED = "completed"
+    ERROR = "error"
+    CANCELLED = "cancelled"
+    MERGING = "merging"
+    VERIFYING = "verifying"
+
+
+COLOR_BG_PRIMARY = "#0d1117"
+COLOR_BG_SECONDARY = "#161b22"
+COLOR_BG_TERTIARY = "#21262d"
+COLOR_ACCENT_BLUE = "#58a6ff"
+COLOR_ACCENT_GREEN = "#3fb950"
 COLOR_ACCENT_ORANGE = "#f78166"
 COLOR_ACCENT_YELLOW = "#d29922"
-COLOR_TEXT_PRIMARY  = "#e6edf3"
-COLOR_TEXT_SECONDARY= "#8b949e"
-COLOR_BORDER        = "#30363d"
-COLOR_HOVER         = "#1f2937"
+COLOR_TEXT_PRIMARY = "#e6edf3"
+COLOR_TEXT_SECONDARY = "#8b949e"
+COLOR_BORDER = "#30363d"
+COLOR_HOVER = "#1f2937"

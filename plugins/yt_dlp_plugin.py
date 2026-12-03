@@ -17,6 +17,7 @@ New in v0.0.2 over v0.0.1:
   • Per-URL metadata cache with TTL
   • Thread-pool executor for blocking yt-dlp calls
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -72,19 +73,40 @@ _YOUTUBE_FALLBACK_CLIENT_SETS: tuple[list[str], ...] = (
 _DIRECT_PROTOCOLS: frozenset[str] = frozenset({"https", "http"})
 
 _ERROR_HINTS: tuple[tuple[str, str], ...] = (
-    ("sign in to confirm", "YouTube flagged this IP/session for bot verification. Paste your browser Cookies or configure a Netscape cookies.txt / residential proxy in Preferences."),
-    ("not a bot", "YouTube flagged this IP/session for bot verification. Paste your browser Cookies or configure a Netscape cookies.txt / residential proxy in Preferences."),
-    ("cookies are no longer valid", "Provided cookies are expired or invalid. Refresh your cookies in Preferences."),
+    (
+        "sign in to confirm",
+        "YouTube flagged this IP/session for bot verification. Paste your browser Cookies or configure a Netscape cookies.txt / residential proxy in Preferences.",
+    ),
+    (
+        "not a bot",
+        "YouTube flagged this IP/session for bot verification. Paste your browser Cookies or configure a Netscape cookies.txt / residential proxy in Preferences.",
+    ),
+    (
+        "cookies are no longer valid",
+        "Provided cookies are expired or invalid. Refresh your cookies in Preferences.",
+    ),
     ("members-only", "This video requires channel membership cookies."),
     ("join this channel", "This video requires channel membership cookies."),
     ("private video", "This video is private and requires authorized cookies."),
     ("sign in to confirm your age", "This video is age-restricted and requires signed-in cookies."),
-    ("not available in your country", "This video is geo-blocked in your region. Try configuring a proxy in Preferences."),
+    (
+        "not available in your country",
+        "This video is geo-blocked in your region. Try configuring a proxy in Preferences.",
+    ),
     ("geo-restricted", "This content is geo-restricted. Try configuring a proxy in Preferences."),
     ("video unavailable", "This video is unavailable or has been removed."),
-    ("n challenge", "YouTube challenge solver failed. Ensure Node/Deno/QuickJS is available or update yt-dlp."),
-    ("signature extraction failed", "YouTube signature extraction failed. Ensure Node/Deno/QuickJS is available or update yt-dlp."),
-    ("http error 403", "CDN rejected request with HTTP 403 Forbidden. Try refreshing cookies or changing TLS Client Profile in Preferences."),
+    (
+        "n challenge",
+        "YouTube challenge solver failed. Ensure Node/Deno/QuickJS is available or update yt-dlp.",
+    ),
+    (
+        "signature extraction failed",
+        "YouTube signature extraction failed. Ensure Node/Deno/QuickJS is available or update yt-dlp.",
+    ),
+    (
+        "http error 403",
+        "CDN rejected request with HTTP 403 Forbidden. Try refreshing cookies or changing TLS Client Profile in Preferences.",
+    ),
 )
 
 _FORMAT_WARNING_HINTS: tuple[str, ...] = (
@@ -284,15 +306,18 @@ def build_format_pair(
     lang_low = (prefer_audio_lang or "").lower().strip()
 
     video_only = [
-        f for f in direct_formats
+        f
+        for f in direct_formats
         if (f.get("vcodec") or "none") != "none" and (f.get("acodec") or "none") == "none"
     ]
     audio_only = [
-        f for f in direct_formats
+        f
+        for f in direct_formats
         if (f.get("acodec") or "none") != "none" and (f.get("vcodec") or "none") == "none"
     ]
     muxed = [
-        f for f in direct_formats
+        f
+        for f in direct_formats
         if (f.get("vcodec") or "none") != "none" and (f.get("acodec") or "none") != "none"
     ]
 
@@ -306,7 +331,11 @@ def build_format_pair(
 
         def _a_key(f: dict[str, Any]):
             flang = (f.get("language") or "").lower().strip()
-            lang_match = 1 if (lang_low and flang and (flang == lang_low or flang.startswith(lang_low + "-"))) else 0
+            lang_match = (
+                1
+                if (lang_low and flang and (flang == lang_low or flang.startswith(lang_low + "-")))
+                else 0
+            )
             return (
                 lang_match,
                 _audio_codec_rank(f.get("acodec") or "", pref_ext),
@@ -331,10 +360,19 @@ def build_format_pair(
     if sel and sel not in ("auto", "best"):
         if "+" in sel:
             vid_id, aud_id = sel.split("+", 1)
-            vfmt = next((f for f in direct_formats if str(f.get("format_id", "")) == vid_id.strip()), None)
+            vfmt = next(
+                (f for f in direct_formats if str(f.get("format_id", "")) == vid_id.strip()), None
+            )
             afmt = _pick_audio(aud_id.strip())
             if vfmt and afmt:
-                exp = min((e for e in (extract_url_expire(vfmt["url"]), extract_url_expire(afmt["url"])) if e > 0), default=0.0)
+                exp = min(
+                    (
+                        e
+                        for e in (extract_url_expire(vfmt["url"]), extract_url_expire(afmt["url"]))
+                        if e > 0
+                    ),
+                    default=0.0,
+                )
                 return {
                     "mode": "split_av",
                     "video_url": vfmt["url"],
@@ -343,19 +381,35 @@ def build_format_pair(
                     "audio_headers": dict(afmt.get("http_headers") or {}),
                     "video_format": vfmt,
                     "audio_format": afmt,
-                    "ext": pref_ext if pref_ext in ("mp4", "mkv", "webm") else (vfmt.get("ext") or "mp4"),
+                    "ext": (
+                        pref_ext
+                        if pref_ext in ("mp4", "mkv", "webm")
+                        else (vfmt.get("ext") or "mp4")
+                    ),
                     "filesize": int(vfmt.get("filesize") or vfmt.get("filesize_approx") or 0)
-                                + int(afmt.get("filesize") or afmt.get("filesize_approx") or 0),
+                    + int(afmt.get("filesize") or afmt.get("filesize_approx") or 0),
                     "expire": exp,
                 }
         else:
             exact = next((f for f in direct_formats if str(f.get("format_id", "")) == sel), None)
             if exact:
-                is_vo = (exact.get("vcodec") or "none") != "none" and (exact.get("acodec") or "none") == "none"
+                is_vo = (exact.get("vcodec") or "none") != "none" and (
+                    exact.get("acodec") or "none"
+                ) == "none"
                 if is_vo:
                     afmt = _pick_audio()
                     if afmt:
-                        exp = min((e for e in (extract_url_expire(exact["url"]), extract_url_expire(afmt["url"])) if e > 0), default=0.0)
+                        exp = min(
+                            (
+                                e
+                                for e in (
+                                    extract_url_expire(exact["url"]),
+                                    extract_url_expire(afmt["url"]),
+                                )
+                                if e > 0
+                            ),
+                            default=0.0,
+                        )
                         return {
                             "mode": "split_av",
                             "video_url": exact["url"],
@@ -364,9 +418,15 @@ def build_format_pair(
                             "audio_headers": dict(afmt.get("http_headers") or {}),
                             "video_format": exact,
                             "audio_format": afmt,
-                            "ext": pref_ext if pref_ext in ("mp4", "mkv", "webm") else (exact.get("ext") or "mp4"),
-                            "filesize": int(exact.get("filesize") or exact.get("filesize_approx") or 0)
-                                        + int(afmt.get("filesize") or afmt.get("filesize_approx") or 0),
+                            "ext": (
+                                pref_ext
+                                if pref_ext in ("mp4", "mkv", "webm")
+                                else (exact.get("ext") or "mp4")
+                            ),
+                            "filesize": int(
+                                exact.get("filesize") or exact.get("filesize_approx") or 0
+                            )
+                            + int(afmt.get("filesize") or afmt.get("filesize_approx") or 0),
                             "expire": exp,
                         }
                 return {
@@ -421,12 +481,23 @@ def build_format_pair(
             if fps_ok:
                 candidates = fps_ok
 
-        vfmt = min(candidates, key=_video_sort_key) if q == "worst" else max(candidates, key=_video_sort_key)
+        vfmt = (
+            min(candidates, key=_video_sort_key)
+            if q == "worst"
+            else max(candidates, key=_video_sort_key)
+        )
         afmt = _pick_audio()
         if vfmt and afmt:
             # Determine cleanest container extension compatible with chosen streams or preference
             out_ext = pref_ext if pref_ext in ("mp4", "mkv", "webm") else "mp4"
-            exp = min((e for e in (extract_url_expire(vfmt["url"]), extract_url_expire(afmt["url"])) if e > 0), default=0.0)
+            exp = min(
+                (
+                    e
+                    for e in (extract_url_expire(vfmt["url"]), extract_url_expire(afmt["url"]))
+                    if e > 0
+                ),
+                default=0.0,
+            )
             return {
                 "mode": "split_av",
                 "video_url": vfmt["url"],
@@ -437,7 +508,7 @@ def build_format_pair(
                 "audio_format": afmt,
                 "ext": out_ext,
                 "filesize": int(vfmt.get("filesize") or vfmt.get("filesize_approx") or 0)
-                            + int(afmt.get("filesize") or afmt.get("filesize_approx") or 0),
+                + int(afmt.get("filesize") or afmt.get("filesize_approx") or 0),
                 "expire": exp,
             }
 
@@ -447,7 +518,11 @@ def build_format_pair(
             under = [f for f in muxed if 0 < int(f.get("height") or 0) <= target_h]
             if under:
                 candidates = under
-        chosen_m = min(candidates, key=_video_sort_key) if q == "worst" else max(candidates, key=_video_sort_key)
+        chosen_m = (
+            min(candidates, key=_video_sort_key)
+            if q == "worst"
+            else max(candidates, key=_video_sort_key)
+        )
         return {
             "mode": "direct",
             "video_url": chosen_m["url"],
@@ -464,59 +539,107 @@ def build_format_pair(
     return None
 
 
+_YT_DLP_DOMAINS: frozenset[str] = frozenset(
+    {
+        "youtube.com",
+        "youtu.be",
+        "music.youtube.com",
+        "youtube-nocookie.com",
+        "yt.be",
+        "vimeo.com",
+        "player.vimeo.com",
+        "dailymotion.com",
+        "dai.ly",
+        "twitch.tv",
+        "clips.twitch.tv",
+        "m.twitch.tv",
+        "facebook.com",
+        "fb.watch",
+        "m.facebook.com",
+        "twitter.com",
+        "x.com",
+        "t.co",
+        "mobile.twitter.com",
+        "instagram.com",
+        "www.instagram.com",
+        "tiktok.com",
+        "vm.tiktok.com",
+        "www.tiktok.com",
+        "reddit.com",
+        "v.redd.it",
+        "old.reddit.com",
+        "bilibili.com",
+        "b23.tv",
+        "nicovideo.jp",
+        "niconico.jp",
+        "nico.ms",
+        "soundcloud.com",
+        "m.soundcloud.com",
+        "bandcamp.com",
+        "mixcloud.com",
+        "audiomack.com",
+        "odysee.com",
+        "rumble.com",
+        "bitchute.com",
+        "peertube.tv",
+        "brighteon.com",
+        "gab.com",
+        "ok.ru",
+        "vk.com",
+        "vkvideo.ru",
+        "streamable.com",
+        "streamtape.com",
+        "streamff.com",
+        "clippituser.tv",
+        "ted.com",
+        "bbc.co.uk",
+        "bbc.com",
+        "arte.tv",
+        "cnn.com",
+        "nbcnews.com",
+        "abcnews.go.com",
+        "coursera.org",
+        "udemy.com",
+        "skillshare.com",
+        "masterclass.com",
+        "pornhub.com",
+        "xvideos.com",
+        "xhamster.com",
+    }
+)
 
-_YT_DLP_DOMAINS: frozenset[str] = frozenset({
-    "youtube.com", "youtu.be", "music.youtube.com",
-    "youtube-nocookie.com", "yt.be",
-    "vimeo.com", "player.vimeo.com",
-    "dailymotion.com", "dai.ly",
-    "twitch.tv", "clips.twitch.tv", "m.twitch.tv",
-    "facebook.com", "fb.watch", "m.facebook.com",
-    "twitter.com", "x.com", "t.co", "mobile.twitter.com",
-    "instagram.com", "www.instagram.com",
-    "tiktok.com", "vm.tiktok.com", "www.tiktok.com",
-    "reddit.com", "v.redd.it", "old.reddit.com",
-    "bilibili.com", "b23.tv", "nicovideo.jp",
-    "niconico.jp", "nico.ms",
-    "soundcloud.com", "m.soundcloud.com",
-    "bandcamp.com",
-    "mixcloud.com",
-    "audiomack.com",
-    "odysee.com", "rumble.com",
-    "bitchute.com",
-    "peertube.tv",
-    "brighteon.com",
-    "gab.com",
-    "ok.ru", "vk.com", "vkvideo.ru",
-    "streamable.com", "streamtape.com",
-    "streamff.com", "clippituser.tv",
-    "ted.com",
-    "bbc.co.uk", "bbc.com",
-    "arte.tv",
-    "cnn.com",
-    "nbcnews.com",
-    "abcnews.go.com",
-    "coursera.org",
-    "udemy.com",
-    "skillshare.com",
-    "masterclass.com",
-    "pornhub.com", "xvideos.com", "xhamster.com",
-})
 
+_HLS_INDICATORS = frozenset(
+    {
+        ".m3u8",
+        ".m3u",
+        "master.m3u8",
+        "playlist.m3u8",
+        "index.m3u8",
+        "/hls/",
+        "hls/stream",
+        "hls/live",
+        "hls/vod",
+    }
+)
 
-_HLS_INDICATORS = frozenset({
-    ".m3u8", ".m3u", "master.m3u8", "playlist.m3u8", "index.m3u8",
-    "/hls/", "hls/stream", "hls/live", "hls/vod",
-})
+_DASH_INDICATORS = frozenset(
+    {
+        ".mpd",
+        "/dash/",
+        "dash/manifest",
+        "manifest.mpd",
+    }
+)
 
-_DASH_INDICATORS = frozenset({
-    ".mpd", "/dash/", "dash/manifest", "manifest.mpd",
-})
-
-_GENERIC_STREAM_INDICATORS = frozenset({
-    "manifest", "videoplayback", "googlevideo.com",
-    ".f4m",
-})
+_GENERIC_STREAM_INDICATORS = frozenset(
+    {
+        "manifest",
+        "videoplayback",
+        "googlevideo.com",
+        ".f4m",
+    }
+)
 
 
 def _detect_stream_type(url: str) -> str:
@@ -536,18 +659,18 @@ def _detect_stream_type(url: str) -> str:
 def _audio_postprocessors(ext: str) -> list[dict]:
     """FFmpeg postprocessors for audio extraction."""
     codec_map = {
-        "mp3":  "libmp3lame",
-        "aac":  "aac",
+        "mp3": "libmp3lame",
+        "aac": "aac",
         "opus": "libopus",
         "flac": "flac",
-        "m4a":  "aac",
-        "wav":  "pcm_s16le",
+        "m4a": "aac",
+        "wav": "pcm_s16le",
         "vorbis": "libvorbis",
     }
     codec = codec_map.get(ext, "libmp3lame")
     return [
         {
-            "key":            "FFmpegExtractAudio",
+            "key": "FFmpegExtractAudio",
             "preferredcodec": ext,
             "preferredquality": "0",
         }
@@ -561,11 +684,13 @@ def _video_postprocessors(embed_subs: bool, embed_thumbnail: bool) -> list[dict]
         pps.append({"key": "FFmpegEmbedSubtitle"})
     if embed_thumbnail:
         pps.append({"key": "EmbedThumbnail"})
-    pps.append({
-        "key":          "FFmpegMetadata",
-        "add_metadata": True,
-        "add_chapters": True,
-    })
+    pps.append(
+        {
+            "key": "FFmpegMetadata",
+            "add_metadata": True,
+            "add_chapters": True,
+        }
+    )
     return pps
 
 
@@ -580,7 +705,6 @@ def _hls_postprocessors(ctx: PluginContext) -> list[dict]:
     return pps
 
 
-
 class YtDlpPlugin(SpiderPlugin):
     """
     Full-featured yt-dlp integration for Spider Manager.
@@ -588,12 +712,12 @@ class YtDlpPlugin(SpiderPlugin):
     subtitles, thumbnails, chapters, SponsorBlock, and more.
     """
 
-    _executor: concurrent.futures.ThreadPoolExecutor = \
-        concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="yt-dlp")
+    _executor: concurrent.futures.ThreadPoolExecutor = concurrent.futures.ThreadPoolExecutor(
+        max_workers=4, thread_name_prefix="yt-dlp"
+    )
 
     _cache: dict[str, tuple[float, dict]] = {}
     _CACHE_TTL = 300.0
-
 
     @property
     def name(self) -> str:
@@ -610,6 +734,7 @@ class YtDlpPlugin(SpiderPlugin):
     def version(self) -> str:
         try:
             import yt_dlp
+
             return yt_dlp.version.__version__
         except Exception:
             return "not-installed"
@@ -639,7 +764,6 @@ class YtDlpPlugin(SpiderPlugin):
     def priority(self) -> int:
         return 90
 
-
     @classmethod
     def set_workers(cls, n: int) -> None:
         """Hot-swap the thread-pool size (call before any downloads start)."""
@@ -653,7 +777,6 @@ class YtDlpPlugin(SpiderPlugin):
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(self._executor, fn, *args)
 
-
     def _cache_get(self, url: str) -> Optional[dict]:
         entry = self._cache.get(url)
         if entry and (time.monotonic() - entry[0]) < self._CACHE_TTL:
@@ -664,11 +787,7 @@ class YtDlpPlugin(SpiderPlugin):
     def _cache_put(self, url: str, info: dict) -> None:
         self._cache[url] = (time.monotonic(), info)
         now = time.monotonic()
-        self._cache = {
-            k: v for k, v in self._cache.items()
-            if now - v[0] < self._CACHE_TTL
-        }
-
+        self._cache = {k: v for k, v in self._cache.items() if now - v[0] < self._CACHE_TTL}
 
     @staticmethod
     def is_youtube_url(url: str) -> bool:
@@ -748,10 +867,26 @@ class YtDlpPlugin(SpiderPlugin):
 
         # Skip slow extractor scan for obvious binary/archive/document extensions
         path_lower = (urlparse(url).path or "").lower()
-        if path_lower.endswith((
-            ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar", ".iso",
-            ".exe", ".msi", ".dmg", ".deb", ".rpm", ".apk", ".pdf", ".torrent",
-        )):
+        if path_lower.endswith(
+            (
+                ".zip",
+                ".tar",
+                ".gz",
+                ".bz2",
+                ".xz",
+                ".7z",
+                ".rar",
+                ".iso",
+                ".exe",
+                ".msi",
+                ".dmg",
+                ".deb",
+                ".rpm",
+                ".apk",
+                ".pdf",
+                ".torrent",
+            )
+        ):
             return False
 
         cached = self._cache_get(url)
@@ -759,13 +894,13 @@ class YtDlpPlugin(SpiderPlugin):
             return True
         try:
             import yt_dlp
+
             for ie_cls in yt_dlp.extractor.gen_extractor_classes():
                 if getattr(ie_cls, "IE_NAME", "generic") != "generic" and ie_cls.suitable(url):
                     return True
         except Exception:
             pass
         return False
-
 
     def _build_ydl_opts(
         self,
@@ -792,16 +927,16 @@ class YtDlpPlugin(SpiderPlugin):
             register_wreq_handler()
 
         opts: dict = {
-            "quiet":             True,
-            "no_warnings":       True,
-            "noplaylist":        False,
-            "extract_flat":      extract_flat,
-            "format":            format_str,
-            "simulate":          simulate,
-            "retries":           5,
-            "fragment_retries":  10,
-            "socket_timeout":    30,
-            "sleep_interval":    0,
+            "quiet": True,
+            "no_warnings": True,
+            "noplaylist": False,
+            "extract_flat": extract_flat,
+            "format": format_str,
+            "simulate": simulate,
+            "retries": 5,
+            "fragment_retries": 10,
+            "socket_timeout": 30,
+            "sleep_interval": 0,
             "max_sleep_interval": 0,
             "hls_prefer_native": ctx.prefer_native_hls,
             "concurrent_fragment_downloads": ctx.max_concurrent_fragments,
@@ -861,12 +996,14 @@ class YtDlpPlugin(SpiderPlugin):
                         opts["cookiefile"] = cookie_io
 
         if ctx.embed_subs:
-            opts.update({
-                "writesubtitles":    True,
-                "writeautomaticsub": True,
-                "subtitleslangs":    ["en", "en-US", "en-GB", "en-orig"],
-                "subtitlesformat":   "srt/vtt/best",
-            })
+            opts.update(
+                {
+                    "writesubtitles": True,
+                    "writeautomaticsub": True,
+                    "subtitleslangs": ["en", "en-US", "en-GB", "en-orig"],
+                    "subtitlesformat": "srt/vtt/best",
+                }
+            )
 
         if ctx.write_thumbnail:
             opts["writethumbnail"] = True
@@ -894,7 +1031,12 @@ class YtDlpPlugin(SpiderPlugin):
             if WREQ_AVAILABLE and profile_name != "raw":
                 try:
                     from yt_dlp.networking.impersonate import ImpersonateTarget
-                    target_str = profile_name if profile_name in ("chrome", "firefox", "edge", "safari") else "chrome"
+
+                    target_str = (
+                        profile_name
+                        if profile_name in ("chrome", "firefox", "edge", "safari")
+                        else "chrome"
+                    )
                     opts.setdefault("impersonate", ImpersonateTarget.from_str(target_str))
                 except Exception:
                     pass
@@ -910,7 +1052,6 @@ class YtDlpPlugin(SpiderPlugin):
 
         return opts
 
-
     def _format_str_for_ctx(self, ctx: PluginContext, is_streaming: bool = False) -> str:
         """
         Map (preferred_quality, preferred_ext) → yt-dlp format selector string.
@@ -924,7 +1065,7 @@ class YtDlpPlugin(SpiderPlugin):
           "<N>p<fps>fps" → height + frame-rate (e.g. "1080p60fps")
           "<format_id>"  → raw yt-dlp format ID (advanced)
         """
-        q   = ctx.preferred_quality.lower().strip()
+        q = ctx.preferred_quality.lower().strip()
         ext = ctx.preferred_ext.lower().strip()
 
         if q == "audio":
@@ -936,15 +1077,12 @@ class YtDlpPlugin(SpiderPlugin):
 
         if is_streaming:
             if q == "best":
-                return (
-                    "bestvideo[ext=mp4]+bestaudio[ext=m4a]"
-                    "/bestvideo+bestaudio"
-                    "/best"
-                )
+                return "bestvideo[ext=mp4]+bestaudio[ext=m4a]" "/bestvideo+bestaudio" "/best"
             import re as _re
+
             m = _re.match(r"^(\d+)p(?:(\d+)fps)?$", q)
             if m:
-                h   = m.group(1)
+                h = m.group(1)
                 fps = m.group(2)
                 fps_filter = f"[fps<={fps}]" if fps else ""
                 return (
@@ -963,9 +1101,10 @@ class YtDlpPlugin(SpiderPlugin):
             return "bestvideo+bestaudio/best"
 
         import re as _re
+
         m = _re.match(r"^(\d+)p(?:(\d+)fps)?$", q)
         if m:
-            h   = m.group(1)
+            h = m.group(1)
             fps = m.group(2)
             fps_filter = f"[fps<={fps}]" if fps else ""
             ext_filter = f"[ext={ext}]" if ext in ("mp4", "webm") else ""
@@ -977,10 +1116,7 @@ class YtDlpPlugin(SpiderPlugin):
 
         return q
 
-
-    async def preferred_formats(
-        self, url: str, ctx: PluginContext
-    ) -> list[MediaFormat]:
+    async def preferred_formats(self, url: str, ctx: PluginContext) -> list[MediaFormat]:
         """
         Return all formats available for `url` without downloading.
         Results are deduplicated by format_id and sorted:
@@ -992,10 +1128,13 @@ class YtDlpPlugin(SpiderPlugin):
             raw = cached.get("formats") or []
             return self._process_format_list(raw)
 
-        opts = self._build_ydl_opts(ctx, format_str="all", simulate=True, target_url=url, use_cookies=True)
+        opts = self._build_ydl_opts(
+            ctx, format_str="all", simulate=True, target_url=url, use_cookies=True
+        )
 
         def _extract() -> list[dict]:
             import yt_dlp
+
             if WREQ_AVAILABLE:
                 register_wreq_handler()
             try:
@@ -1065,11 +1204,11 @@ class YtDlpPlugin(SpiderPlugin):
     def _raw_to_media_format(f: dict) -> MediaFormat:
         """Convert a single raw yt-dlp format dict to a MediaFormat."""
         height = int(f.get("height") or 0)
-        width  = int(f.get("width")  or 0)
-        ext    = (f.get("ext") or "mp4").strip()
-        fps    = float(f.get("fps") or 0)
-        abr    = float(f.get("abr") or 0)
-        vbr    = float(f.get("vbr") or 0)
+        width = int(f.get("width") or 0)
+        ext = (f.get("ext") or "mp4").strip()
+        fps = float(f.get("fps") or 0)
+        abr = float(f.get("abr") or 0)
+        vbr = float(f.get("vbr") or 0)
         vcodec = (f.get("vcodec") or "").split(".")[0]
         acodec = (f.get("acodec") or "").split(".")[0]
 
@@ -1078,7 +1217,7 @@ class YtDlpPlugin(SpiderPlugin):
 
         protocol = (f.get("protocol") or "").lower()
         manifest_url = f.get("manifest_url") or f.get("url") or ""
-        is_hls  = "m3u8" in protocol or ".m3u8" in manifest_url.lower() or ext in ("m3u8", "ts")
+        is_hls = "m3u8" in protocol or ".m3u8" in manifest_url.lower() or ext in ("m3u8", "ts")
         is_dash = "dash" in protocol or ".mpd" in manifest_url.lower()
         is_frag = bool(f.get("fragments")) or is_hls or is_dash
 
@@ -1112,27 +1251,26 @@ class YtDlpPlugin(SpiderPlugin):
         label = " ".join(parts)
 
         return MediaFormat(
-            format_id     = str(f.get("format_id", "")),
-            label         = label,
-            ext           = ext,
-            width         = width,
-            height        = height,
-            fps           = fps,
-            audio_bitrate = int(abr),
-            video_bitrate = int(vbr),
-            filesize      = int(f.get("filesize") or f.get("filesize_approx") or 0),
-            is_audio_only = no_video and not no_audio,
-            is_video_only = no_audio and not no_video,
-            vcodec        = vcodec,
-            acodec        = acodec,
-            note          = f.get("format_note") or "",
-            is_hls        = is_hls,
-            is_dash       = is_dash,
-            is_fragmented = is_frag,
-            manifest_url  = manifest_url,
-            bandwidth_bps = int(f.get("tbr", 0) * 1000) if f.get("tbr") else 0,
+            format_id=str(f.get("format_id", "")),
+            label=label,
+            ext=ext,
+            width=width,
+            height=height,
+            fps=fps,
+            audio_bitrate=int(abr),
+            video_bitrate=int(vbr),
+            filesize=int(f.get("filesize") or f.get("filesize_approx") or 0),
+            is_audio_only=no_video and not no_audio,
+            is_video_only=no_audio and not no_video,
+            vcodec=vcodec,
+            acodec=acodec,
+            note=f.get("format_note") or "",
+            is_hls=is_hls,
+            is_dash=is_dash,
+            is_fragmented=is_frag,
+            manifest_url=manifest_url,
+            bandwidth_bps=int(f.get("tbr", 0) * 1000) if f.get("tbr") else 0,
         )
-
 
     async def process(self, url: str, ctx: PluginContext) -> PluginResult:
         """
@@ -1155,11 +1293,11 @@ class YtDlpPlugin(SpiderPlugin):
 
         if url.startswith("blob:"):
             return PluginResult(
-                url           = url,
-                filename      = "blob_stream.mp4",
-                download_mode = DownloadMode.BLOB,
-                stream_type   = "blob",
-                title         = "Blob stream (requires browser capture)",
+                url=url,
+                filename="blob_stream.mp4",
+                download_mode=DownloadMode.BLOB,
+                stream_type="blob",
+                title="Blob stream (requires browser capture)",
             )
 
         stream_type = _detect_stream_type(url)
@@ -1170,16 +1308,16 @@ class YtDlpPlugin(SpiderPlugin):
             info = cached
         else:
             format_str = self._format_str_for_ctx(ctx, is_streaming=is_streaming_url)
-            flat       = bool(ctx.extra.get("flat_playlist", False))
+            flat = bool(ctx.extra.get("flat_playlist", False))
 
             opts = self._build_ydl_opts(
                 ctx,
-                format_str   = format_str,
-                extract_flat = flat,
-                simulate     = True,
-                is_streaming = is_streaming_url,
-                target_url   = url,
-                use_cookies  = True,
+                format_str=format_str,
+                extract_flat=flat,
+                simulate=True,
+                is_streaming=is_streaming_url,
+                target_url=url,
+                use_cookies=True,
             )
 
             def _extract(extract_opts: dict) -> dict:
@@ -1192,15 +1330,17 @@ class YtDlpPlugin(SpiderPlugin):
                 err_low = str(exc).lower()
                 # Ghost-Downloader-3 ADR-0007: retry without cookies when account cookies break format availability
                 if "cookiefile" in opts and "requested format is not available" in err_low:
-                    log.info("[yt-dlp] Requested format unavailable with cookies — retrying without cookies")
+                    log.info(
+                        "[yt-dlp] Requested format unavailable with cookies — retrying without cookies"
+                    )
                     no_cookie_opts = self._build_ydl_opts(
                         ctx,
-                        format_str   = format_str,
-                        extract_flat = flat,
-                        simulate     = True,
-                        is_streaming = is_streaming_url,
-                        target_url   = url,
-                        use_cookies  = False,
+                        format_str=format_str,
+                        extract_flat=flat,
+                        simulate=True,
+                        is_streaming=is_streaming_url,
+                        target_url=url,
+                        use_cookies=False,
                     )
                     try:
                         info = await self._run(_extract, no_cookie_opts)
@@ -1218,7 +1358,10 @@ class YtDlpPlugin(SpiderPlugin):
                             retry_ea = dict(retry_opts.get("extractor_args") or {})
                             retry_ea["youtube"] = {"player_client": clients}
                             retry_opts["extractor_args"] = retry_ea
-                            log.info("[yt-dlp] Retrying YouTube extraction via wreq + player_client=%s", ",".join(clients))
+                            log.info(
+                                "[yt-dlp] Retrying YouTube extraction via wreq + player_client=%s",
+                                ",".join(clients),
+                            )
                             try:
                                 info = await self._run(_extract, retry_opts)
                                 if info:
@@ -1226,7 +1369,9 @@ class YtDlpPlugin(SpiderPlugin):
                             except yt_dlp.utils.DownloadError as retry_exc:
                                 last_exc = retry_exc
                         if not info:
-                            raise PluginError(f"[yt-dlp] {format_ytdlp_error(last_exc)}") from last_exc
+                            raise PluginError(
+                                f"[yt-dlp] {format_ytdlp_error(last_exc)}"
+                            ) from last_exc
                     elif is_streaming_url:
                         log.warning("[yt-dlp] Stream extraction failed, trying generic: %s", exc)
                         return await self._handle_raw_stream(url, stream_type, ctx)
@@ -1248,7 +1393,6 @@ class YtDlpPlugin(SpiderPlugin):
 
         return self._build_single_result(info, ctx, original_url=url)
 
-
     async def _handle_raw_stream(
         self, url: str, stream_type: str, ctx: PluginContext
     ) -> PluginResult:
@@ -1259,58 +1403,58 @@ class YtDlpPlugin(SpiderPlugin):
         from pathlib import PurePosixPath
         from urllib.parse import urlparse
 
-        parsed   = urlparse(url)
+        parsed = urlparse(url)
         basename = PurePosixPath(parsed.path).name or "stream"
-        stem     = basename.split("?")[0].rsplit(".", 1)[0] or "stream"
-        ext_out  = "mp4"
+        stem = basename.split("?")[0].rsplit(".", 1)[0] or "stream"
+        ext_out = "mp4"
 
         filename = sanitize_filename(f"{stem}.{ext_out}")
         log.info("[yt-dlp] Handling raw %s stream: %s → %s", stream_type.upper(), url, filename)
 
         if stream_type == "hls":
             formats = await self._parse_hls_formats(url, ctx)
-            best    = self.select_format(formats, ctx) if formats else None
+            best = self.select_format(formats, ctx) if formats else None
             chosen_url = best.manifest_url if (best and best.manifest_url) else url
             return PluginResult(
-                url               = chosen_url,
-                filename          = filename,
-                download_mode     = DownloadMode.STREAM_HLS,
-                stream_manifest_url = url,
-                stream_type       = "hls",
-                all_formats       = formats,
-                chosen_format     = best,
-                headers           = {"User-Agent": ctx.user_agent} if ctx.user_agent else {},
+                url=chosen_url,
+                filename=filename,
+                download_mode=DownloadMode.STREAM_HLS,
+                stream_manifest_url=url,
+                stream_type="hls",
+                all_formats=formats,
+                chosen_format=best,
+                headers={"User-Agent": ctx.user_agent} if ctx.user_agent else {},
             )
 
         if stream_type == "dash":
             formats = await self._parse_dash_formats(url, ctx)
-            best    = self.select_format(formats, ctx) if formats else None
+            best = self.select_format(formats, ctx) if formats else None
             return PluginResult(
-                url               = url,
-                filename          = filename,
-                download_mode     = DownloadMode.STREAM_DASH,
-                stream_manifest_url = url,
-                stream_type       = "dash",
-                all_formats       = formats,
-                chosen_format     = best,
-                headers           = {"User-Agent": ctx.user_agent} if ctx.user_agent else {},
+                url=url,
+                filename=filename,
+                download_mode=DownloadMode.STREAM_DASH,
+                stream_manifest_url=url,
+                stream_type="dash",
+                all_formats=formats,
+                chosen_format=best,
+                headers={"User-Agent": ctx.user_agent} if ctx.user_agent else {},
             )
 
         return PluginResult(
-            url           = url,
-            filename      = filename,
-            download_mode = DownloadMode.DIRECT,
-            headers       = {"User-Agent": ctx.user_agent} if ctx.user_agent else {},
+            url=url,
+            filename=filename,
+            download_mode=DownloadMode.DIRECT,
+            headers={"User-Agent": ctx.user_agent} if ctx.user_agent else {},
         )
 
-    async def _parse_hls_formats(
-        self, manifest_url: str, ctx: PluginContext
-    ) -> list[MediaFormat]:
+    async def _parse_hls_formats(self, manifest_url: str, ctx: PluginContext) -> list[MediaFormat]:
         """Parse an HLS master playlist and return available variants as MediaFormat list."""
         import re
 
         def _fetch() -> str:
-            req_headers = dict(ctx.extra.get("headers") or {}) if isinstance(ctx.extra, dict) else {}
+            req_headers = (
+                dict(ctx.extra.get("headers") or {}) if isinstance(ctx.extra, dict) else {}
+            )
             if WREQ_AVAILABLE:
                 return wreq_fetch_text_sync(
                     manifest_url,
@@ -1320,9 +1464,10 @@ class YtDlpPlugin(SpiderPlugin):
                     user_agent=ctx.user_agent or "",
                 )
             import urllib.request
+
             req = urllib.request.Request(
                 manifest_url,
-                headers={"User-Agent": ctx.user_agent or "Spider-Manager/1.0", **req_headers}
+                headers={"User-Agent": ctx.user_agent or "Spider-Manager/1.0", **req_headers},
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
                 return resp.read().decode("utf-8", errors="replace")
@@ -1333,7 +1478,7 @@ class YtDlpPlugin(SpiderPlugin):
             log.warning("[yt-dlp] HLS manifest fetch failed: %s", exc)
             return []
 
-        lines   = [l.strip() for l in text.splitlines() if l.strip()]
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
         formats = []
         current = {}
 
@@ -1347,7 +1492,7 @@ class YtDlpPlugin(SpiderPlugin):
                     current["bandwidth"] = int(bw.group(1))
                 res = re.search(r"RESOLUTION=(\d+)x(\d+)", line)
                 if res:
-                    current["width"]  = int(res.group(1))
+                    current["width"] = int(res.group(1))
                     current["height"] = int(res.group(2))
                 fps_m = re.search(r"FRAME-RATE=([\d.]+)", line)
                 if fps_m:
@@ -1361,9 +1506,9 @@ class YtDlpPlugin(SpiderPlugin):
 
             elif current and not line.startswith("#"):
                 variant_url = line if line.startswith("http") else urljoin(manifest_url, line)
-                h   = current.get("height", 0)
-                w   = current.get("width",  0)
-                bw  = current.get("bandwidth", 0)
+                h = current.get("height", 0)
+                w = current.get("width", 0)
+                bw = current.get("bandwidth", 0)
                 fps = current.get("fps", 0.0)
                 label_parts = []
                 if h:
@@ -1374,32 +1519,34 @@ class YtDlpPlugin(SpiderPlugin):
                     label_parts.append(f"{bw // 1000} kbps")
                 label_parts.append("HLS")
 
-                formats.append(MediaFormat(
-                    format_id     = f"hls_{h or bw}",
-                    label         = " ".join(label_parts),
-                    ext           = "mp4",
-                    width         = w,
-                    height        = h,
-                    fps           = fps,
-                    is_hls        = True,
-                    is_fragmented = True,
-                    manifest_url  = variant_url,
-                    bandwidth_bps = bw,
-                    vcodec        = current.get("vcodec", ""),
-                    acodec        = current.get("acodec", ""),
-                ))
+                formats.append(
+                    MediaFormat(
+                        format_id=f"hls_{h or bw}",
+                        label=" ".join(label_parts),
+                        ext="mp4",
+                        width=w,
+                        height=h,
+                        fps=fps,
+                        is_hls=True,
+                        is_fragmented=True,
+                        manifest_url=variant_url,
+                        bandwidth_bps=bw,
+                        vcodec=current.get("vcodec", ""),
+                        acodec=current.get("acodec", ""),
+                    )
+                )
                 current = {}
 
         formats.sort(key=lambda f: (f.height, f.bandwidth_bps), reverse=True)
         return formats
 
-    async def _parse_dash_formats(
-        self, manifest_url: str, ctx: PluginContext
-    ) -> list[MediaFormat]:
+    async def _parse_dash_formats(self, manifest_url: str, ctx: PluginContext) -> list[MediaFormat]:
         """Parse a DASH manifest and return available representations."""
 
         def _fetch() -> str:
-            req_headers = dict(ctx.extra.get("headers") or {}) if isinstance(ctx.extra, dict) else {}
+            req_headers = (
+                dict(ctx.extra.get("headers") or {}) if isinstance(ctx.extra, dict) else {}
+            )
             if WREQ_AVAILABLE:
                 return wreq_fetch_text_sync(
                     manifest_url,
@@ -1409,9 +1556,10 @@ class YtDlpPlugin(SpiderPlugin):
                     user_agent=ctx.user_agent or "",
                 )
             import urllib.request
+
             req = urllib.request.Request(
                 manifest_url,
-                headers={"User-Agent": ctx.user_agent or "Spider-Manager/1.0", **req_headers}
+                headers={"User-Agent": ctx.user_agent or "Spider-Manager/1.0", **req_headers},
             )
             with urllib.request.urlopen(req, timeout=15) as resp:
                 return resp.read().decode("utf-8", errors="replace")
@@ -1425,7 +1573,8 @@ class YtDlpPlugin(SpiderPlugin):
         formats = []
         try:
             import xml.etree.ElementTree as ET
-            ns   = {"mpd": "urn:mpeg:dash:schema:mpd:2011"}
+
+            ns = {"mpd": "urn:mpeg:dash:schema:mpd:2011"}
             root = ET.fromstring(text)
 
             for adap_set in root.findall(".//mpd:AdaptationSet", ns):
@@ -1434,11 +1583,11 @@ class YtDlpPlugin(SpiderPlugin):
                 is_audio = "audio" in mime
 
                 for rep in adap_set.findall("mpd:Representation", ns):
-                    width     = int(rep.get("width",     0))
-                    height    = int(rep.get("height",    0))
+                    width = int(rep.get("width", 0))
+                    height = int(rep.get("height", 0))
                     bandwidth = int(rep.get("bandwidth", 0))
-                    codecs    = rep.get("codecs", "")
-                    rep_id    = rep.get("id", "")
+                    codecs = rep.get("codecs", "")
+                    rep_id = rep.get("id", "")
 
                     label_parts = []
                     if is_video and height:
@@ -1447,27 +1596,28 @@ class YtDlpPlugin(SpiderPlugin):
                         label_parts.append(f"Audio {bandwidth // 1000} kbps")
                     label_parts.append("DASH")
 
-                    formats.append(MediaFormat(
-                        format_id     = f"dash_{rep_id}",
-                        label         = " ".join(label_parts),
-                        ext           = "mp4",
-                        width         = width,
-                        height        = height,
-                        bandwidth_bps = bandwidth,
-                        vcodec        = codecs.split(",")[0].split(".")[0] if is_video else "",
-                        acodec        = codecs.split(",")[-1].split(".")[0] if is_audio else "",
-                        is_dash       = True,
-                        is_fragmented = True,
-                        is_audio_only = is_audio and not is_video,
-                        manifest_url  = manifest_url,
-                    ))
+                    formats.append(
+                        MediaFormat(
+                            format_id=f"dash_{rep_id}",
+                            label=" ".join(label_parts),
+                            ext="mp4",
+                            width=width,
+                            height=height,
+                            bandwidth_bps=bandwidth,
+                            vcodec=codecs.split(",")[0].split(".")[0] if is_video else "",
+                            acodec=codecs.split(",")[-1].split(".")[0] if is_audio else "",
+                            is_dash=True,
+                            is_fragmented=True,
+                            is_audio_only=is_audio and not is_video,
+                            manifest_url=manifest_url,
+                        )
+                    )
 
         except Exception as exc:
             log.warning("[yt-dlp] DASH manifest parse failed: %s", exc)
 
         formats.sort(key=lambda f: (f.height, f.bandwidth_bps), reverse=True)
         return formats
-
 
     def _build_single_result(
         self,
@@ -1477,14 +1627,14 @@ class YtDlpPlugin(SpiderPlugin):
     ) -> PluginResult:
         """Convert a yt-dlp info dict for a single media item to PluginResult."""
 
-        raw_title   = (info.get("title") or info.get("id") or "video").strip()
-        ext         = (info.get("ext") or ctx.preferred_ext or "mp4").strip()
-        is_live     = bool(info.get("is_live") or info.get("was_live"))
+        raw_title = (info.get("title") or info.get("id") or "video").strip()
+        ext = (info.get("ext") or ctx.preferred_ext or "mp4").strip()
+        is_live = bool(info.get("is_live") or info.get("was_live"))
         webpage_url = info.get("webpage_url") or original_url or ""
 
         filename = sanitize_filename(f"{raw_title}.{ext}")
 
-        direct_url      = info.get("url") or ""
+        direct_url = info.get("url") or ""
         manifest_url_raw = info.get("manifest_url") or ""
 
         if not direct_url:
@@ -1498,9 +1648,7 @@ class YtDlpPlugin(SpiderPlugin):
                     break
 
         if not direct_url and not is_live:
-            raise PluginError(
-                f"[yt-dlp] Could not resolve a direct URL for {webpage_url!r}"
-            )
+            raise PluginError(f"[yt-dlp] Could not resolve a direct URL for {webpage_url!r}")
 
         resolved_stream_type = _detect_stream_type(direct_url or manifest_url_raw)
         if not resolved_stream_type:
@@ -1517,18 +1665,11 @@ class YtDlpPlugin(SpiderPlugin):
         else:
             dl_mode = DownloadMode.DIRECT
 
-        size = int(
-            info.get("filesize")
-            or info.get("filesize_approx")
-            or 0
-        )
+        size = int(info.get("filesize") or info.get("filesize_approx") or 0)
 
         http_headers = dict(info.get("http_headers") or {})
 
-        all_formats = [
-            self._raw_to_media_format(f)
-            for f in (info.get("formats") or [])
-        ]
+        all_formats = [self._raw_to_media_format(f) for f in (info.get("formats") or [])]
         chosen: Optional[MediaFormat] = None
         if all_formats:
             chosen = self.select_format(all_formats, ctx)
@@ -1537,9 +1678,7 @@ class YtDlpPlugin(SpiderPlugin):
         for lang, sub_list in (info.get("subtitles") or {}).items():
             if isinstance(sub_list, list) and sub_list:
                 for pref_ext in ("srt", "vtt", "srv3", "ttml"):
-                    match = next(
-                        (s for s in sub_list if s.get("ext") == pref_ext), None
-                    )
+                    match = next((s for s in sub_list if s.get("ext") == pref_ext), None)
                     if match and match.get("url"):
                         subtitles[lang] = match["url"]
                         break
@@ -1552,15 +1691,15 @@ class YtDlpPlugin(SpiderPlugin):
 
         chapters: list[dict] = [
             {
-                "title":      ch.get("title", ""),
+                "title": ch.get("title", ""),
                 "start_time": ch.get("start_time", 0),
-                "end_time":   ch.get("end_time", 0),
+                "end_time": ch.get("end_time", 0),
             }
             for ch in (info.get("chapters") or [])
         ]
 
         thumbnail_url = info.get("thumbnail") or ""
-        thumbnails    = info.get("thumbnails") or []
+        thumbnails = info.get("thumbnails") or []
         if thumbnails:
             best_thumb = max(
                 thumbnails,
@@ -1600,53 +1739,46 @@ class YtDlpPlugin(SpiderPlugin):
             dl_mode = DownloadMode.YTDLP
 
         result = PluginResult(
-            url                 = direct_url or manifest_url_raw,
-            filename            = filename,
-            download_mode       = dl_mode,
-            size                = size,
-            headers             = http_headers,
-            referrer            = webpage_url,
-            stream_manifest_url = manifest_url_raw or (direct_url if dl_mode != DownloadMode.DIRECT else ""),
-            stream_type         = resolved_stream_type,
-            stream_duration_sec = float(info.get("duration") or 0),
-            is_live             = is_live,
-            title               = raw_title,
-            description         = (info.get("description") or "")[:1000],
-            thumbnail_url       = thumbnail_url,
-            duration_sec        = float(info.get("duration") or 0),
-            uploader            = (
-                info.get("uploader")
-                or info.get("channel")
-                or info.get("creator")
-                or ""
-            ),
-            upload_date   = info.get("upload_date") or "",
-            view_count    = int(info.get("view_count") or 0),
-            like_count    = int(info.get("like_count") or 0),
-            chosen_format = chosen,
-            all_formats   = all_formats,
-            subtitles     = subtitles,
-            secondary_url = secondary_url,
-            secondary_headers = secondary_headers,
-            stream_expires_at = stream_expires_at,
-            source_user_agent = getattr(ctx, "source_user_agent", "") or "",
-            source_url    = webpage_url or original_url or "",
+            url=direct_url or manifest_url_raw,
+            filename=filename,
+            download_mode=dl_mode,
+            size=size,
+            headers=http_headers,
+            referrer=webpage_url,
+            stream_manifest_url=manifest_url_raw
+            or (direct_url if dl_mode != DownloadMode.DIRECT else ""),
+            stream_type=resolved_stream_type,
+            stream_duration_sec=float(info.get("duration") or 0),
+            is_live=is_live,
+            title=raw_title,
+            description=(info.get("description") or "")[:1000],
+            thumbnail_url=thumbnail_url,
+            duration_sec=float(info.get("duration") or 0),
+            uploader=(info.get("uploader") or info.get("channel") or info.get("creator") or ""),
+            upload_date=info.get("upload_date") or "",
+            view_count=int(info.get("view_count") or 0),
+            like_count=int(info.get("like_count") or 0),
+            chosen_format=chosen,
+            all_formats=all_formats,
+            subtitles=subtitles,
+            secondary_url=secondary_url,
+            secondary_headers=secondary_headers,
+            stream_expires_at=stream_expires_at,
+            source_user_agent=getattr(ctx, "source_user_agent", "") or "",
+            source_url=webpage_url or original_url or "",
         )
 
-        result.__dict__["chapters"]  = chapters
-        result.__dict__["is_live"]   = is_live
+        result.__dict__["chapters"] = chapters
+        result.__dict__["is_live"] = is_live
         result.__dict__["extractor"] = info.get("extractor_key") or info.get("ie_key") or ""
         result.__dict__["age_limit"] = int(info.get("age_limit") or 0)
-        result.__dict__["tags"]      = list(info.get("tags") or [])
+        result.__dict__["tags"] = list(info.get("tags") or [])
         if split_pair:
             result.__dict__["split_pair"] = split_pair
 
         return result
 
-
-    async def _build_playlist_result(
-        self, info: dict, ctx: PluginContext
-    ) -> PluginResult:
+    async def _build_playlist_result(self, info: dict, ctx: PluginContext) -> PluginResult:
         """
         Build a PluginResult for a playlist.
 
@@ -1656,10 +1788,7 @@ class YtDlpPlugin(SpiderPlugin):
         """
         entries = list(info.get("entries") or [])
         playlist_title = (
-            info.get("title")
-            or info.get("playlist_title")
-            or info.get("playlist")
-            or "playlist"
+            info.get("title") or info.get("playlist_title") or info.get("playlist") or "playlist"
         ).strip()
 
         max_items = int(ctx.extra.get("playlist_max_items", 0))
@@ -1667,7 +1796,7 @@ class YtDlpPlugin(SpiderPlugin):
             entries = entries[:max_items]
 
         start = int(ctx.extra.get("playlist_start", 1)) - 1
-        end   = int(ctx.extra.get("playlist_end", 0))
+        end = int(ctx.extra.get("playlist_end", 0))
         if end > 0:
             entries = entries[start:end]
         elif start > 0:
@@ -1681,9 +1810,7 @@ class YtDlpPlugin(SpiderPlugin):
                 continue
             try:
                 entry_url = (
-                    entry.get("url")
-                    or entry.get("webpage_url")
-                    or entry.get("original_url")
+                    entry.get("url") or entry.get("webpage_url") or entry.get("original_url")
                 )
                 if not entry_url:
                     log.warning("[yt-dlp] Playlist item %d has no URL — skipping", i)
@@ -1692,16 +1819,16 @@ class YtDlpPlugin(SpiderPlugin):
                 if entry.get("formats") or entry.get("ext"):
                     item = self._build_single_result(entry, ctx, original_url=entry_url)
                 else:
-                    title    = (entry.get("title") or entry.get("id") or f"item_{i}").strip()
-                    ext      = ctx.preferred_ext or "mp4"
+                    title = (entry.get("title") or entry.get("id") or f"item_{i}").strip()
+                    ext = ctx.preferred_ext or "mp4"
                     filename = sanitize_filename(f"{title}.{ext}")
                     item = PluginResult(
-                        url          = entry_url,
-                        filename     = filename,
-                        title        = title,
-                        duration_sec = float(entry.get("duration") or 0),
-                        thumbnail_url= entry.get("thumbnail") or "",
-                        uploader     = entry.get("uploader") or "",
+                        url=entry_url,
+                        filename=filename,
+                        title=title,
+                        duration_sec=float(entry.get("duration") or 0),
+                        thumbnail_url=entry.get("thumbnail") or "",
+                        uploader=entry.get("uploader") or "",
                     )
 
                 item.plugin_name = self.name
@@ -1709,19 +1836,20 @@ class YtDlpPlugin(SpiderPlugin):
 
             except Exception as exc:
                 errors += 1
-                log.warning(
-                    "[yt-dlp] Playlist item %d failed: %s (skipping)", i, exc
-                )
+                log.warning("[yt-dlp] Playlist item %d failed: %s (skipping)", i, exc)
 
         if errors:
             log.warning(
                 "[yt-dlp] Playlist '%s': %d/%d items failed",
-                playlist_title, errors, len(entries),
+                playlist_title,
+                errors,
+                len(entries),
             )
 
         log.info(
             "[yt-dlp] Playlist '%s': %d item(s) resolved",
-            playlist_title, len(items),
+            playlist_title,
+            len(items),
         )
 
         root_url = (
@@ -1733,18 +1861,17 @@ class YtDlpPlugin(SpiderPlugin):
         root_filename = sanitize_filename(f"{playlist_title}.m3u")
 
         result = PluginResult(
-            url            = root_url,
-            filename       = root_filename,
-            title          = playlist_title,
-            is_playlist    = True,
-            playlist_title = playlist_title,
-            playlist_items = items,
-            uploader       = info.get("uploader") or info.get("channel") or "",
+            url=root_url,
+            filename=root_filename,
+            title=playlist_title,
+            is_playlist=True,
+            playlist_title=playlist_title,
+            playlist_items=items,
+            uploader=info.get("uploader") or info.get("channel") or "",
         )
         result.__dict__["playlist_count"] = len(items)
         result.__dict__["playlist_errors"] = errors
         return result
-
 
     def on_start(self, url: str, ctx: PluginContext) -> None:
         log.info("[yt-dlp v%s] Processing: %s", self.version, url)
@@ -1753,7 +1880,8 @@ class YtDlpPlugin(SpiderPlugin):
         if result.is_playlist:
             log.info(
                 "[yt-dlp] Playlist '%s': %d item(s)",
-                result.playlist_title, len(result.playlist_items),
+                result.playlist_title,
+                len(result.playlist_items),
             )
         else:
             live_tag = " [LIVE]" if result.__dict__.get("is_live") else ""
@@ -1770,7 +1898,6 @@ class YtDlpPlugin(SpiderPlugin):
 
     def on_failure(self, url: str, error: Exception) -> None:
         log.error("[yt-dlp] Failed for %s: %s", url, error)
-
 
     @classmethod
     def clear_cache(cls) -> None:

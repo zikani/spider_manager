@@ -39,6 +39,7 @@ log = get_logger(__name__)
 try:
     import wreq
     import wreq.blocking as wreq_blocking
+
     WREQ_AVAILABLE = True
 except ImportError:
     wreq = None  # type: ignore[assignment]
@@ -225,7 +226,11 @@ def match_emulation_from_ua(user_agent: str = "", *, fallback_to_firefox: bool =
                 resolved_fam = "safari-ipad"
             elif "safari-ios" in _PROFILES_BY_FAMILY:
                 resolved_fam = "safari-ios"
-        elif fam == "firefox" and platform == wreq.Platform.Android and "firefox-android" in _PROFILES_BY_FAMILY:
+        elif (
+            fam == "firefox"
+            and platform == wreq.Platform.Android
+            and "firefox-android" in _PROFILES_BY_FAMILY
+        ):
             resolved_fam = "firefox-android"
 
         entries = _PROFILES_BY_FAMILY.get(resolved_fam)
@@ -289,6 +294,7 @@ def match_identity_preset(
     if items is None:
         try:
             from config.settings import get_identity_presets
+
             items = get_identity_presets()
         except Exception:
             items = DEFAULT_IDENTITY_PRESETS
@@ -365,6 +371,7 @@ def resolve_client_options(
     """Resolve effective profile, emulation, SSL/DNS flags, and coherent headers."""
     try:
         from config import settings as app_settings
+
         cfg_profile = app_settings.get_client_profile()
         cfg_verify = app_settings.get_verify_ssl()
         cfg_sys_dns = app_settings.get_use_system_dns()
@@ -442,8 +449,16 @@ def _decode_header_items(header_map) -> list[tuple[str, str]]:
     if header_map is None:
         return items
     for raw_k, raw_v in header_map:
-        k = bytes(raw_k).decode("latin-1", errors="replace") if not isinstance(raw_k, str) else raw_k
-        v = bytes(raw_v).decode("latin-1", errors="replace") if not isinstance(raw_v, str) else raw_v
+        k = (
+            bytes(raw_k).decode("latin-1", errors="replace")
+            if not isinstance(raw_k, str)
+            else raw_k
+        )
+        v = (
+            bytes(raw_v).decode("latin-1", errors="replace")
+            if not isinstance(raw_v, str)
+            else raw_v
+        )
         items.append((k, v))
     return items
 
@@ -819,7 +834,13 @@ async def wreq_probe(
                     resp0 = await client.get(url, headers=_header_map_from_dict(probe0))
                     try:
                         st0 = resp0.status.as_int()
-                        if st0 == 206 or (st0 < 400 and "bytes" in {k.lower(): v for k, v in _decode_header_items(resp0.headers)}.get("accept-ranges", "").lower()):
+                        if st0 == 206 or (
+                            st0 < 400
+                            and "bytes"
+                            in {k.lower(): v for k, v in _decode_header_items(resp0.headers)}
+                            .get("accept-ranges", "")
+                            .lower()
+                        ):
                             return _parse_wreq_probe(resp0, resp0.url)
                     finally:
                         resp0.close()
@@ -835,7 +856,9 @@ async def wreq_probe(
                     try:
                         if head_resp.status.as_int() < 400:
                             parsed_head = _parse_wreq_probe(head_resp, head_resp.url)
-                            if parsed_head["resumable"] or (parsed_head["size"] > 0 and parsed_get["size"] == 0):
+                            if parsed_head["resumable"] or (
+                                parsed_head["size"] > 0 and parsed_get["size"] == 0
+                            ):
                                 return parsed_head
                     finally:
                         head_resp.close()
@@ -936,7 +959,13 @@ _WREQ_RH_REGISTERED = False
 
 
 def _build_ytdlp_wreq_handler_class():
-    from yt_dlp.networking.common import Features, Request, Response, register_preference, register_rh
+    from yt_dlp.networking.common import (
+        Features,
+        Request,
+        Response,
+        register_preference,
+        register_rh,
+    )
     from yt_dlp.networking.exceptions import (
         CertificateVerifyError,
         HTTPError,
@@ -973,11 +1002,22 @@ def _build_ytdlp_wreq_handler_class():
 
     def _build_target_map() -> dict[ImpersonateTarget, wreq.Emulation]:
         mapping: dict[ImpersonateTarget, wreq.Emulation] = {}
-        priority_order = ("chrome", "edge", "firefox", "safari", "opera", "safari-ios", "safari-ipad", "okhttp")
+        priority_order = (
+            "chrome",
+            "edge",
+            "firefox",
+            "safari",
+            "opera",
+            "safari-ios",
+            "safari-ipad",
+            "okhttp",
+        )
         for fam in priority_order:
             entries = _PROFILES_BY_FAMILY.get(fam, [])
-            client_name = "safari" if fam in ("safari-ios", "safari-ipad") else (
-                "firefox" if fam == "firefox-android" else fam
+            client_name = (
+                "safari"
+                if fam in ("safari-ios", "safari-ipad")
+                else ("firefox" if fam == "firefox-android" else fam)
             )
             default_os, default_os_ver = _DEFAULT_OS_FOR_CLIENT.get(fam, ("windows", "10"))
             for _name, ver, prof in entries:
@@ -1088,7 +1128,11 @@ def _build_ytdlp_wreq_handler_class():
                 if self.fp.closed:
                     self.close()
                 return res
-            except (wreq.exceptions.BodyError, wreq.exceptions.DecodingError, wreq.exceptions.ConnectionResetError) as e:
+            except (
+                wreq.exceptions.BodyError,
+                wreq.exceptions.DecodingError,
+                wreq.exceptions.ConnectionResetError,
+            ) as e:
                 content_length = None
                 try:
                     cl_val = self.headers.get("Content-Length")
@@ -1098,7 +1142,11 @@ def _build_ytdlp_wreq_handler_class():
                     content_length = None
                 raise IncompleteRead(
                     partial=self.fp.bytes_read,
-                    expected=(content_length - self.fp.bytes_read) if content_length is not None else None,
+                    expected=(
+                        (content_length - self.fp.bytes_read)
+                        if content_length is not None
+                        else None
+                    ),
                     cause=e,
                 ) from e
             except Exception as e:
@@ -1123,7 +1171,9 @@ def _build_ytdlp_wreq_handler_class():
         _SUPPORTED_PROXY_SCHEMES = ("http", "https", "socks4", "socks4a", "socks5", "socks5h")
         _SUPPORTED_IMPERSONATE_TARGET_MAP = _TARGET_MAP
 
-        def _create_instance(self, verify: bool = True, source_address: str | None = None, system_dns: bool = True):
+        def _create_instance(
+            self, verify: bool = True, source_address: str | None = None, system_dns: bool = True
+        ):
             cfg: dict[str, Any] = {
                 "emulation": default_emulation(),
                 "tls_verify": Path(certifi.where()) if verify else False,
@@ -1136,6 +1186,7 @@ def _build_ytdlp_wreq_handler_class():
             if source_address:
                 try:
                     import ipaddress
+
                     cfg["local_address"] = ipaddress.ip_address(source_address)
                 except ValueError:
                     pass
@@ -1175,6 +1226,7 @@ def _build_ytdlp_wreq_handler_class():
         def _send(self, request: Request) -> Response:
             try:
                 from config.settings import get_use_system_dns
+
                 use_sys_dns = get_use_system_dns()
             except Exception:
                 use_sys_dns = True
@@ -1189,6 +1241,7 @@ def _build_ytdlp_wreq_handler_class():
             target = self._get_request_target(request)
             if target is None:
                 from yt_dlp.utils.networking import std_headers
+
                 if headers.get("User-Agent") == std_headers.get("User-Agent"):
                     for k, v in std_headers.items():
                         if headers.get(k) == v:

@@ -27,15 +27,15 @@ class DocumentationDialog(FramelessDialog):
 
     def _setup_ui(self):
         layout = self.body_layout
-        
+
         header = QLabel(f"{APP_NAME} Documentation")
         header.setObjectName("dialogHeader")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(header)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        
+
         content = QTextEdit()
         content.setReadOnly(True)
         content.setHtml("""
@@ -91,27 +91,27 @@ class DocumentationDialog(FramelessDialog):
             <li><b>Markdown:</b> Developer-friendly source</li>
         </ul>
         """)
-        
+
         scroll.setWidget(content)
         layout.addWidget(scroll)
-        
+
         button_layout = QHBoxLayout()
-        
+
         online_btn = QPushButton("Open Online Docs")
         online_btn.clicked.connect(self._open_online_docs)
-        
+
         pdf_btn = QPushButton("Download PDF")
         pdf_btn.clicked.connect(self._download_pdf)
-        
+
         close_btn = QPushButton("Close")
         close_btn.setObjectName("primary")
         close_btn.clicked.connect(self.accept)
-        
+
         button_layout.addWidget(online_btn)
         button_layout.addWidget(pdf_btn)
         button_layout.addStretch()
         button_layout.addWidget(close_btn)
-        
+
         layout.addLayout(button_layout)
 
     def _open_online_docs(self):

@@ -107,7 +107,9 @@ class FramelessDialog(QDialog):
             grip_row.addStretch()
             self._size_grip = QSizeGrip(self._container)
             self._size_grip.setFixedSize(14, 14)
-            grip_row.addWidget(self._size_grip, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight)
+            grip_row.addWidget(
+                self._size_grip, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight
+            )
             container_layout.addLayout(grip_row)
         else:
             self._size_grip = None
@@ -140,7 +142,11 @@ class FramelessDialog(QDialog):
 
     def setWindowIcon(self, icon) -> None:
         super().setWindowIcon(icon)
-        if hasattr(self, "_title_icon_label") and self._title_icon_label is not None and icon is not None:
+        if (
+            hasattr(self, "_title_icon_label")
+            and self._title_icon_label is not None
+            and icon is not None
+        ):
             self._title_icon_label.setPixmap(icon.pixmap(18, 18))
 
     def _title_mouse_press(self, event) -> None:
@@ -181,7 +187,11 @@ class FramelessMessageBox(FramelessDialog):
         self.setWindowTitle(title)
         self.setMinimumWidth(360)
         self.setMaximumWidth(520)
-        self._clicked_button = default_button if default_button != QMessageBox.StandardButton.NoButton else QMessageBox.StandardButton.Cancel
+        self._clicked_button = (
+            default_button
+            if default_button != QMessageBox.StandardButton.NoButton
+            else QMessageBox.StandardButton.Cancel
+        )
 
         row = QHBoxLayout()
         row.setSpacing(12)
@@ -220,7 +230,10 @@ class FramelessMessageBox(FramelessDialog):
         for std_btn, label, primary in specs:
             if buttons & std_btn:
                 btn = QPushButton(label)
-                if primary and std_btn in (QMessageBox.StandardButton.Ok, QMessageBox.StandardButton.Yes):
+                if primary and std_btn in (
+                    QMessageBox.StandardButton.Ok,
+                    QMessageBox.StandardButton.Yes,
+                ):
                     btn.setObjectName("primary")
                 if default_button == std_btn:
                     btn.setDefault(True)
@@ -246,7 +259,14 @@ class FramelessMessageBox(FramelessDialog):
         default_button: QMessageBox.StandardButton = QMessageBox.StandardButton.NoButton,
         kind: str = "info",
     ) -> QMessageBox.StandardButton:
-        dlg = cls(parent, title=title, text=text, buttons=buttons, default_button=default_button, kind=kind)
+        dlg = cls(
+            parent,
+            title=title,
+            text=text,
+            buttons=buttons,
+            default_button=default_button,
+            kind=kind,
+        )
         dlg.exec()
         return dlg._clicked_button
 
@@ -268,10 +288,13 @@ class FramelessMessageBox(FramelessDialog):
         parent,
         title: str,
         text: str,
-        buttons: QMessageBox.StandardButton = QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        buttons: QMessageBox.StandardButton = QMessageBox.StandardButton.Yes
+        | QMessageBox.StandardButton.No,
         default_button: QMessageBox.StandardButton = QMessageBox.StandardButton.No,
     ) -> QMessageBox.StandardButton:
-        return cls.show_message(parent, title, text, buttons=buttons, default_button=default_button, kind="question")
+        return cls.show_message(
+            parent, title, text, buttons=buttons, default_button=default_button, kind="question"
+        )
 
 
 class FramelessInputDialog(FramelessDialog):
@@ -280,6 +303,7 @@ class FramelessInputDialog(FramelessDialog):
     def __init__(self, parent=None, title: str = "Input", label: str = "", text: str = ""):
         super().__init__(parent, stays_on_top=(parent is None), resizable=False)
         from PyQt6.QtWidgets import QLineEdit
+
         self.setWindowTitle(title)
         self.setMinimumWidth(380)
 
@@ -310,4 +334,3 @@ class FramelessInputDialog(FramelessDialog):
         dlg = cls(parent, title=title, label=label, text=text)
         ok = dlg.exec() == FramelessDialog.DialogCode.Accepted
         return dlg._edit.text(), ok
-

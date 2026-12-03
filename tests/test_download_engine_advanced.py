@@ -27,7 +27,6 @@ from core.speed_limiter import SpeedLimiter
 from config.constants import DownloadState
 
 
-
 class TestChecksumVerification:
     """Test SHA-256 and MD5 checksum verification."""
 
@@ -35,18 +34,18 @@ class TestChecksumVerification:
         """Test successful SHA-256 checksum verification."""
         test_file = tmp_path / "test.bin"
         test_file.write_bytes(b"hello world")
-        
+
         h = hashlib.sha256()
         h.update(b"hello world")
         expected = f"sha256:{h.hexdigest()}"
-        
+
         _verify_checksum(str(test_file), expected)
 
     def test_sha256_verification_failure(self, tmp_path):
         """Test SHA-256 checksum verification failure."""
         test_file = tmp_path / "test.bin"
         test_file.write_bytes(b"hello world")
-        
+
         with pytest.raises(ValueError, match="Checksum mismatch"):
             _verify_checksum(str(test_file), "sha256:wronghash123")
 
@@ -54,18 +53,18 @@ class TestChecksumVerification:
         """Test successful MD5 checksum verification."""
         test_file = tmp_path / "test.bin"
         test_file.write_bytes(b"hello world")
-        
+
         h = hashlib.md5()
         h.update(b"hello world")
         expected = f"md5:{h.hexdigest()}"
-        
+
         _verify_checksum(str(test_file), expected)
 
     def test_md5_verification_failure(self, tmp_path):
         """Test MD5 checksum verification failure."""
         test_file = tmp_path / "test.bin"
         test_file.write_bytes(b"hello world")
-        
+
         with pytest.raises(ValueError, match="Checksum mismatch"):
             _verify_checksum(str(test_file), "md5:wronghash")
 
@@ -73,23 +72,22 @@ class TestChecksumVerification:
         """Test handling of invalid checksum format."""
         test_file = tmp_path / "test.bin"
         test_file.write_bytes(b"hello world")
-        
+
         _verify_checksum(str(test_file), "invalid_format")
 
     def test_unsupported_algorithm(self, tmp_path):
         """Test handling of unsupported checksum algorithm."""
         test_file = tmp_path / "test.bin"
         test_file.write_bytes(b"hello world")
-        
+
         _verify_checksum(str(test_file), "sha1:somehash")
 
     def test_empty_checksum(self, tmp_path):
         """Test that empty checksum is skipped."""
         test_file = tmp_path / "test.bin"
         test_file.write_bytes(b"hello world")
-        
-        _verify_checksum(str(test_file), "")
 
+        _verify_checksum(str(test_file), "")
 
 
 class TestHLSParser:
@@ -97,10 +95,12 @@ class TestHLSParser:
 
     def test_parse_hls_master_basic(self):
         """Test basic HLS master playlist parsing."""
-        text = """
-        stream_360p.m3u8
-        stream_720p.m3u8
-        """
+        text = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360
+stream_360p.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720
+stream_720p.m3u8
+"""
         variants = _parse_hls_master(text, "http://example.com/")
         assert len(variants) == 2
         assert variants[0]["bandwidth"] == 2000000
@@ -110,11 +110,14 @@ class TestHLSParser:
 
     def test_parse_hls_master_sorting(self):
         """Test that variants are sorted by bandwidth (descending)."""
-        text = """
-        low.m3u8
-        high.m3u8
-        medium.m3u8
-        """
+        text = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=426x240
+low.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080
+high.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=854x480
+medium.m3u8
+"""
         variants = _parse_hls_master(text, "http://example.com/")
         assert variants[0]["bandwidth"] == 3000000
         assert variants[1]["bandwidth"] == 1000000
@@ -122,18 +125,23 @@ class TestHLSParser:
 
     def test_parse_hls_master_url_resolution(self):
         """Test that relative URLs are resolved against base URL."""
-        text = """
-        relative/stream.m3u8
-        """
+        text = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=640x360
+relative/stream.m3u8
+"""
         variants = _parse_hls_master(text, "http://example.com/base/")
         assert variants[0]["url"] == "http://example.com/base/relative/stream.m3u8"
 
     def test_parse_hls_media_basic(self):
         """Test basic HLS media playlist parsing."""
-        text = """
-        segment0.ts
-        segment1.ts
-        """
+        text = """#EXTM3U
+#EXT-X-TARGETDURATION:10
+#EXTINF:10.0,
+segment0.ts
+#EXTINF:10.0,
+segment1.ts
+#EXT-X-ENDLIST
+"""
         segments = _parse_hls_media(text, "http://example.com/")
         assert len(segments) == 2
         assert segments[0]["duration"] == 10.0
@@ -141,9 +149,11 @@ class TestHLSParser:
 
     def test_parse_hls_media_with_encryption(self):
         """Test HLS media playlist with AES-128 encryption."""
-        text = """
-        segment0.ts
-        """
+        text = """#EXTM3U
+#EXT-X-KEY:METHOD=AES-128,URI="https://example.com/key.bin",IV=0x12345678901234567890123456789012
+#EXTINF:10.0,
+segment0.ts
+"""
         segments = _parse_hls_media(text, "http://example.com/")
         assert len(segments) == 1
         assert segments[0]["key_url"] == "https://example.com/key.bin"
@@ -151,14 +161,15 @@ class TestHLSParser:
 
     def test_parse_hls_media_byterange(self):
         """Test HLS media playlist with byte-range segments."""
-        text = """
-        segment0.ts
-        """
+        text = """#EXTM3U
+#EXTINF:10.0,
+#EXT-X-BYTERANGE:1024@0
+segment0.ts
+"""
         segments = _parse_hls_media(text, "http://example.com/")
         assert len(segments) == 1
         assert segments[0]["byterange_start"] == 0
         assert segments[0]["byterange_length"] == 1024
-
 
 
 class TestDownloadTaskProperties:
@@ -229,6 +240,7 @@ class TestDownloadTaskProperties:
     def test_elapsed_in_progress(self):
         """Test elapsed time during download."""
         import time
+
         task = DownloadTask(
             id="1",
             url="http://example.com/file.bin",
@@ -258,7 +270,6 @@ class TestDownloadTaskProperties:
         assert stats["total_size"] == 1000
 
 
-
 class TestDownloadSegmentProperties:
     """Test DownloadSegment property calculations."""
 
@@ -283,35 +294,27 @@ class TestDownloadSegmentProperties:
         assert seg.remaining_bytes == 0
 
 
-
 class TestSpeedLimiterIntegration:
     """Test speed limiter integration with download engine."""
 
     @pytest.mark.asyncio
     async def test_speed_limiter_applied(self):
-        """Test that speed limiter is applied during download."""
+        """Test that speed limiter is wired into download engine."""
         limiter = SpeedLimiter(100_000)
         engine = DownloadEngine(segments=1, speed_limiter=limiter)
-        
-        task = DownloadTask(
-            id="1",
-            url="http://example.com/file.bin",
-            filename="file.bin",
-            save_path="/tmp",
-            total_size=1000,
-        )
-        
-        original_consume = limiter.consume
+        assert engine.speed_limiter is limiter
+
         consume_calls = []
-        
-        async def track_consume(bytes_count):
+        original_consume = SpeedLimiter.consume
+
+        async def track_consume(self_lim, bytes_count):
             consume_calls.append(bytes_count)
-            return await original_consume(bytes_count)
-        
-        limiter.consume = track_consume
-        
-        assert len(consume_calls) == 0
-        
+            return await original_consume(self_lim, bytes_count)
+
+        with patch.object(SpeedLimiter, "consume", new=track_consume):
+            await engine.speed_limiter.consume(256)
+
+        assert consume_calls == [256]
         await engine.close()
 
     @pytest.mark.asyncio
@@ -319,12 +322,11 @@ class TestSpeedLimiterIntegration:
         """Test that speed limit can be updated during active download."""
         limiter = SpeedLimiter(100_000)
         engine = DownloadEngine(segments=1, speed_limiter=limiter)
-        
-        limiter.set_limit_bps(200_000)
-        assert limiter._limit_bps == 200_000
-        
-        await engine.close()
 
+        engine.set_speed_limit(200)
+        assert limiter.max_bps == 200 * 1024
+
+        await engine.close()
 
 
 class TestErrorHandling:
@@ -334,42 +336,42 @@ class TestErrorHandling:
     async def test_connection_timeout(self):
         """Test handling of connection timeout."""
         engine = DownloadEngine(segments=1)
-        
+
         mock_session = MagicMock()
         mock_session.head = AsyncMock(side_effect=asyncio.TimeoutError)
-        
+
         with patch.object(engine, "_get_session", return_value=mock_session):
             with pytest.raises((asyncio.TimeoutError, Exception)):
                 await engine.probe("http://example.com/file.bin")
-        
+
         await engine.close()
 
     @pytest.mark.asyncio
     async def test_server_error_500(self):
         """Test handling of HTTP 500 errors."""
         engine = DownloadEngine(segments=1)
-        
+
         mock_resp = MagicMock()
         mock_resp.status = 500
         mock_resp.raise_for_status = MagicMock(side_effect=Exception("500 Error"))
         mock_cm = MagicMock()
         mock_cm.__aenter__ = AsyncMock(return_value=mock_resp)
         mock_cm.__aexit__ = AsyncMock(return_value=None)
-        
+
         mock_session = MagicMock()
         mock_session.head = MagicMock(return_value=mock_cm)
-        
+
         with patch.object(engine, "_get_session", return_value=mock_session):
             with pytest.raises(Exception):
                 await engine.probe("http://example.com/file.bin")
-        
+
         await engine.close()
 
     @pytest.mark.asyncio
     async def test_file_size_mismatch(self):
         """Test handling of file size mismatch after download."""
         engine = DownloadEngine(segments=1)
-        
+
         task = DownloadTask(
             id="1",
             url="http://example.com/file.bin",
@@ -377,59 +379,64 @@ class TestErrorHandling:
             save_path="/tmp",
             total_size=1000,
         )
-        
-        task.downloaded = 900
-        
-        assert task.downloaded != task.total_size
-        
-        await engine.close()
 
+        task.downloaded = 900
+
+        assert task.downloaded != task.total_size
+
+        await engine.close()
 
 
 class TestResumeHandlerEdgeCases:
     """Test resume handler with edge cases."""
 
     def test_resume_with_corrupted_segment(self, tmp_path):
-        """Test resume when a segment file is corrupted."""
+        """Test resume when a segment file is partially present."""
         from core.resume_handler import hydrate_partial_segments
-        
+
         task = DownloadTask(
-            id="1",
+            id="adv-resume-corrupted",
             url="http://example.com/file.bin",
             filename="file.bin",
             save_path=str(tmp_path),
             total_size=100,
         )
-        
+
         engine = DownloadEngine(segments=2)
         task.segments = engine._plan_segments(task)
-        
-        with open(task.segments[0].temp_path, "wb") as f:
-            f.write(b"corrupted")
-        
-        hydrate_partial_segments(task)
-        
-        assert task.downloaded == len(b"corrupted")
+        part_path = task.segments[0].temp_path
+        os.makedirs(os.path.dirname(part_path), exist_ok=True)
+        try:
+            with open(part_path, "wb") as f:
+                f.write(b"corrupted")
+
+            hydrate_partial_segments(task)
+            assert task.downloaded == len(b"corrupted")
+        finally:
+            if os.path.exists(part_path):
+                os.unlink(part_path)
 
     def test_resume_with_missing_segment_file(self, tmp_path):
         """Test resume when a segment file is missing."""
         from core.resume_handler import hydrate_partial_segments
-        
+
         task = DownloadTask(
-            id="1",
+            id="adv-resume-missing",
             url="http://example.com/file.bin",
             filename="file.bin",
             save_path=str(tmp_path),
             total_size=100,
         )
-        
+
         engine = DownloadEngine(segments=2)
         task.segments = engine._plan_segments(task)
-        
-        hydrate_partial_segments(task)
-        
-        assert task.downloaded == 0
+        for seg in task.segments:
+            if os.path.exists(seg.temp_path):
+                os.unlink(seg.temp_path)
 
+        hydrate_partial_segments(task)
+
+        assert task.downloaded == 0
 
 
 class TestConcurrency:
@@ -439,11 +446,11 @@ class TestConcurrency:
     async def test_concurrent_segment_downloads(self):
         """Test that segments are downloaded concurrently."""
         engine = DownloadEngine(segments=4)
-        
+
         max_concurrent = 0
         current_concurrent = 0
         lock = asyncio.Lock()
-        
+
         async def fake_download(segment):
             nonlocal max_concurrent, current_concurrent
             async with lock:
@@ -452,36 +459,39 @@ class TestConcurrency:
             await asyncio.sleep(0.1)
             async with lock:
                 current_concurrent -= 1
-        
+
         tasks = [fake_download(i) for i in range(4)]
         await asyncio.gather(*tasks)
-        
+
         assert max_concurrent > 1
-        
+
         await engine.close()
 
     @pytest.mark.asyncio
-    async def test_segment_ordering_enforcement(self):
-        """Test that segments are merged in correct order."""
+    async def test_segment_ordering_enforcement(self, tmp_path):
+        """Test that segments are planned in strict contiguous byte-range order."""
+        from core.download_engine import MIN_SEGMENT_BYTES
+
         engine = DownloadEngine(segments=3)
-        
+        seg_size = MIN_SEGMENT_BYTES
+
         task = DownloadTask(
-            id="1",
+            id="adv-order-1",
             url="http://example.com/file.bin",
             filename="file.bin",
-            save_path="/tmp",
-            total_size=30,
+            save_path=str(tmp_path),
+            total_size=3 * seg_size,
         )
-        
+
         task.segments = engine._plan_segments(task)
-        
+        assert len(task.segments) == 3
+
         for i, seg in enumerate(task.segments):
             assert seg.index == i
-            assert seg.start == i * 10
-            assert seg.end == (i + 1) * 10 - 1
-        
-        await engine.close()
+            assert seg.start == i * seg_size
+            assert seg.end == (i + 1) * seg_size - 1
 
+        await engine.close()
 
 
 class TestFFmpegDiscovery:
@@ -505,7 +515,6 @@ class TestFFmpegDiscovery:
         """Test ffmpeg fallback to default."""
         result = _find_ffmpeg()
         assert result == "ffmpeg"
-
 
 
 class TestDownloadMode:

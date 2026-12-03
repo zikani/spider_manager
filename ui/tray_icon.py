@@ -1,6 +1,7 @@
 """
 tray_icon.py - System tray with speed badge.
 """
+
 from PyQt6.QtGui import QIcon, QPainter, QPixmap, QFont, QColor
 from PyQt6.QtWidgets import QSystemTrayIcon, QMenu
 from PyQt6.QtCore import QTimer, Qt

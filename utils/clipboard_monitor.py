@@ -42,7 +42,9 @@ class ClipboardMonitor(QObject):
             return
         first_line = text.splitlines()[0].strip()
         low = first_line.lower()
-        if low.startswith(("magnet:", "torrent:", "urn:btih:", "urn:btmh:", "btih:")) or low.split("#", 1)[0].split("?", 1)[0].strip("\"'").endswith(".torrent"):
+        if low.startswith(("magnet:", "torrent:", "urn:btih:", "urn:btmh:", "btih:")) or low.split(
+            "#", 1
+        )[0].split("?", 1)[0].strip("\"'").endswith(".torrent"):
             candidate = first_line[:4096]
         else:
             candidate = text.split()[0][:2048].strip()

@@ -7,7 +7,7 @@ import os
 import sys
 from pathlib import Path
 
-if getattr(sys, 'frozen', False) and hasattr(sys, '_MEIPASS'):
+if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
     BASE_DIR = Path(sys._MEIPASS)
 else:
     BASE_DIR = Path(__file__).parent.resolve()
@@ -57,7 +57,7 @@ def _cleanup_temp_files():
             from utils.file_categorizer import DownloadPathManager
             from config.settings import get_download_directory
             from utils.logger import get_logger
-            
+
             log = get_logger(__name__)
             path_manager = DownloadPathManager(get_download_directory())
             hours = app_settings.get_temp_cleanup_hours()
@@ -66,6 +66,7 @@ def _cleanup_temp_files():
                 log.info(f"Cleaned up {cleaned} temporary files older than {hours} hours")
         except Exception as e:
             from utils.logger import get_logger
+
             log = get_logger(__name__)
             log.error(f"Error cleaning up temp files: {e}")
 
@@ -74,6 +75,7 @@ def main():
     args = sys.argv[1:]
     if "--native-host" in args:
         from plugins.browser_extension import BrowserExtensionPlugin
+
         BrowserExtensionPlugin.run_as_host()
         return
 
@@ -94,12 +96,13 @@ def main():
         app.setWindowIcon(icons.get_icon(Icons.SPIDER_LOGO))
 
     _cleanup_temp_files()
-    
+
     # Load default plugins
     from plugins.plugin_base import PluginRegistry
+
     registry = PluginRegistry.instance()
     registry.load_defaults()
-    
+
     app.setQuitOnLastWindowClosed(False)
     loop = QEventLoop(app)
     asyncio.set_event_loop(loop)
@@ -122,7 +125,7 @@ def main():
     sound_manager = get_sound_manager()
     if app_settings.get_sound_notifications_enabled():
         sound_manager.set_volume(app_settings.get_master_volume())
-        
+
         events = ["download_complete", "download_failed", "queue_finished"]
         for event in events:
             sound_manager.set_event_enabled(event, app_settings.get_sound_enabled(event))
@@ -131,17 +134,24 @@ def main():
                 sound_manager.set_sound_path(event, sound_path)
 
     window = SpiderMainWindow(engine=engine, queue=queue, bridge=bridge)
-    
-    queue.download_completed.connect(lambda task_id: sound_manager.play(sound_manager.EVENT_DOWNLOAD_COMPLETE))
-    queue.download_failed.connect(lambda task_id: sound_manager.play(sound_manager.EVENT_DOWNLOAD_FAILED))
+
+    queue.download_completed.connect(
+        lambda task_id: sound_manager.play(sound_manager.EVENT_DOWNLOAD_COMPLETE)
+    )
+    queue.download_failed.connect(
+        lambda task_id: sound_manager.play(sound_manager.EVENT_DOWNLOAD_FAILED)
+    )
     queue.queue_finished.connect(lambda: sound_manager.play(sound_manager.EVENT_QUEUE_FINISHED))
     window.show()
 
     from core.protocol_handler import is_torrent_or_magnet_url
+
     for arg in sys.argv[1:]:
         if not arg or arg.startswith("-"):
             continue
-        if is_torrent_or_magnet_url(arg) or arg.lower().startswith(("http://", "https://", "ftp://", "ftps://")):
+        if is_torrent_or_magnet_url(arg) or arg.lower().startswith(
+            ("http://", "https://", "ftp://", "ftps://")
+        ):
             loop.call_soon(lambda src=arg: window._open_add_download(initial_url=src))
             break
 

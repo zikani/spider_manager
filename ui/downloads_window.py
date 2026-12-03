@@ -1,10 +1,14 @@
 """
 downloads_window.py - Frameless window to show active downloads when minimized to tray.
 """
+
 from PyQt6.QtCore import Qt, pyqtSlot, QTimer
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QPushButton,
-    QTableWidget, QTableWidgetItem, QHeaderView,
+    QHBoxLayout,
+    QPushButton,
+    QTableWidget,
+    QTableWidgetItem,
+    QHeaderView,
 )
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
@@ -73,11 +77,11 @@ class DownloadsWindow(FramelessDialog):
         layout.addLayout(controls_layout)
 
     def _pause_all(self):
-        if hasattr(self.parent(), '_pause_all'):
+        if hasattr(self.parent(), "_pause_all"):
             self.parent()._pause_all()
 
     def _resume_all(self):
-        if hasattr(self.parent(), '_resume_all'):
+        if hasattr(self.parent(), "_resume_all"):
             self.parent()._resume_all()
 
     def _connect_signals(self):
@@ -86,23 +90,35 @@ class DownloadsWindow(FramelessDialog):
 
     @pyqtSlot()
     def _update_downloads(self):
-        if hasattr(self.parent(), '_queue'):
+        if hasattr(self.parent(), "_queue"):
             tasks = self.parent()._queue.tasks_snapshot()
             from core.download_engine import DownloadState
-            active_tasks = [t for t in tasks if t.state in [DownloadState.QUEUED, DownloadState.DOWNLOADING, DownloadState.PAUSED]]
+
+            active_tasks = [
+                t
+                for t in tasks
+                if t.state
+                in [DownloadState.QUEUED, DownloadState.DOWNLOADING, DownloadState.PAUSED]
+            ]
 
             self.downloads_table.setRowCount(len(active_tasks))
 
             for row, task in enumerate(active_tasks):
                 self.downloads_table.setItem(row, 0, QTableWidgetItem(task.filename))
 
-                size_text = humanize.naturalsize(task.total_size, binary=True) if task.total_size > 0 else "—"
+                size_text = (
+                    humanize.naturalsize(task.total_size, binary=True)
+                    if task.total_size > 0
+                    else "—"
+                )
                 self.downloads_table.setItem(row, 1, QTableWidgetItem(size_text))
 
                 progress_text = f"{task.progress:.1f}%"
                 self.downloads_table.setItem(row, 2, QTableWidgetItem(progress_text))
 
-                speed_text = humanize.naturalsize(task.speed, binary=True) + "/s" if task.speed > 0 else "—"
+                speed_text = (
+                    humanize.naturalsize(task.speed, binary=True) + "/s" if task.speed > 0 else "—"
+                )
                 self.downloads_table.setItem(row, 3, QTableWidgetItem(speed_text))
 
                 eta_text = self._format_eta(task.eta) if task.eta > 0 else "—"

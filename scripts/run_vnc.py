@@ -4,7 +4,9 @@ Run Spider Manager inside an Xvfb + Openbox + x11vnc + noVNC desktop session.
 
 from __future__ import annotations
 
+import importlib.util
 import os
+import shutil
 import signal
 import socket
 import subprocess
@@ -75,7 +77,67 @@ def _app_python() -> str:
     return sys.executable
 
 
+def _ensure_runtime_environment() -> None:
+    """Install X11/noVNC tools or Python packages if the container was reset."""
+    missing_bins = [b for b in ("websockify", "Xvfb", "openbox", "x11vnc") if not shutil.which(b)]
+    need_novnc = not NOVNC_DIR.is_dir()
+    if missing_bins or need_novnc:
+        if shutil.which("apt-get"):
+            env = os.environ.copy()
+            env["DEBIAN_FRONTEND"] = "noninteractive"
+            subprocess.run(["apt-get", "update"], check=False, env=env)
+            subprocess.run(
+                [
+                    "apt-get",
+                    "install",
+                    "-y",
+                    "--no-install-recommends",
+                    "xvfb",
+                    "openbox",
+                    "x11vnc",
+                    "novnc",
+                    "websockify",
+                    "ffmpeg",
+                    "python3-pip",
+                    "libgl1",
+                    "libegl1",
+                    "libxkbcommon-x11-0",
+                    "libdbus-1-3",
+                    "libxcb-cursor0",
+                    "libxcb-icccm4",
+                    "libxcb-image0",
+                    "libxcb-keysyms1",
+                    "libxcb-randr0",
+                    "libxcb-render-util0",
+                    "libxcb-xinerama0",
+                    "libxcb-xfixes0",
+                    "libfontconfig1",
+                ],
+                check=False,
+                env=env,
+            )
+
+    py = _app_python()
+    req_file = BASE_DIR / "requirements.txt"
+    if req_file.is_file() and importlib.util.find_spec("PyQt6") is None:
+        subprocess.run(
+            [
+                py,
+                "-m",
+                "pip",
+                "install",
+                "--break-system-packages",
+                "--no-cache-dir",
+                "-r",
+                str(req_file),
+            ],
+            check=False,
+            cwd=str(BASE_DIR),
+        )
+
+
 def main() -> int:
+    _ensure_runtime_environment()
     procs: list[subprocess.Popen[bytes]] = []
     stopping = False
 

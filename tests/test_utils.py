@@ -10,8 +10,6 @@ import pytest
 from utils import file_utils, mime_detector, network_utils, url_parser
 
 
-
-
 class TestSanitizeFilename:
     def test_empty_returns_default(self):
         assert file_utils.sanitize_filename("") == "download"
@@ -81,8 +79,6 @@ class TestDiskHelpers:
         assert "KiB" in file_utils.format_size(2048) or "B" in file_utils.format_size(2048)
 
 
-
-
 class TestMimeDetector:
     @pytest.mark.parametrize(
         "ct,expected",
@@ -106,7 +102,9 @@ class TestMimeDetector:
         assert mime_detector.category_for_mime("text/plain; charset=utf-8") == "Document"
 
     def test_metadata_filename_wins_over_unknown_mime(self):
-        assert mime_detector.category_from_metadata("song.mp3", "application/octet-stream") == "Audio"
+        assert (
+            mime_detector.category_from_metadata("song.mp3", "application/octet-stream") == "Audio"
+        )
 
     def test_metadata_falls_back_to_mime_when_extension_unknown(self):
         assert mime_detector.category_from_metadata("noext", "video/webm") == "Video"
@@ -120,8 +118,6 @@ class TestMimeDetector:
         assert mime_detector.extension_from_mime("application/pdf") == ".pdf"
         assert mime_detector.extension_from_mime("garbage/garbage") == ""
         assert mime_detector.extension_from_mime("") == ""
-
-
 
 
 class TestUrlParser:
@@ -167,8 +163,6 @@ class TestUrlParser:
         assert result.endswith(".zip")
 
 
-
-
 class TestNetworkUtils:
     def test_build_proxy_url_basic(self):
         assert network_utils.build_proxy_url("p.example.com", 8080) == "http://p.example.com:8080"
@@ -206,10 +200,11 @@ class TestNetworkUtils:
         assert network_utils.resolve_ip("") is None
 
     def test_is_reachable_invalid_host(self):
-        assert network_utils.is_reachable("definitely-not-a-real-host.invalid", 443, timeout=0.5) is False
+        assert (
+            network_utils.is_reachable("definitely-not-a-real-host.invalid", 443, timeout=0.5)
+            is False
+        )
         assert network_utils.is_reachable("", 443) is False
-
-
 
 
 class TestLogger:

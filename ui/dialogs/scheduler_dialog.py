@@ -4,8 +4,15 @@ scheduler_dialog.py - Time-window based download scheduler UI.
 
 from PyQt6.QtCore import Qt, QTime
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, 
-    QTimeEdit, QPushButton, QGroupBox, QFormLayout
+    QDialog,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QCheckBox,
+    QTimeEdit,
+    QPushButton,
+    QGroupBox,
+    QFormLayout,
 )
 from config import settings as app_settings
 from ui.widgets.frameless_dialog import FramelessDialog
@@ -31,13 +38,17 @@ class SchedulerDialog(FramelessDialog):
         self.start_time = QTimeEdit()
         self.start_time.setDisplayFormat("HH:mm")
         start_time_str = app_settings.get_scheduler_start()
-        self.start_time.setTime(QTime.fromString(start_time_str, "HH:mm") if start_time_str else QTime(9, 0))
+        self.start_time.setTime(
+            QTime.fromString(start_time_str, "HH:mm") if start_time_str else QTime(9, 0)
+        )
         sched_layout.addRow("Start downloads at:", self.start_time)
 
         self.end_time = QTimeEdit()
         self.end_time.setDisplayFormat("HH:mm")
         end_time_str = app_settings.get_scheduler_end()
-        self.end_time.setTime(QTime.fromString(end_time_str, "HH:mm") if end_time_str else QTime(21, 0))
+        self.end_time.setTime(
+            QTime.fromString(end_time_str, "HH:mm") if end_time_str else QTime(21, 0)
+        )
         sched_layout.addRow("Stop downloads at:", self.end_time)
 
         layout.addWidget(sched_group)

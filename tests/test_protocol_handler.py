@@ -186,7 +186,7 @@ class TestProtocolFallback:
         registry = ProtocolRegistry()
         registry.register(HTTPHandler())
         # HTTPS handler not registered, should fallback to HTTP
-        
+
         # This test verifies the fallback logic exists
         # Actual download integration will be tested in download engine tests
         assert registry.is_protocol_supported("http")
@@ -200,7 +200,10 @@ class TestMagnetAndTorrentSupport:
         m = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu"
         assert normalize_url(m) == m
         assert normalize_url(f'  "{m}"  ') == m
-        assert normalize_url("MAGNET:?xt=urn:btih:abc&amp;dn=Test") == "magnet:?xt=urn:btih:abc&dn=Test"
+        assert (
+            normalize_url("MAGNET:?xt=urn:btih:abc&amp;dn=Test")
+            == "magnet:?xt=urn:btih:abc&dn=Test"
+        )
         assert normalize_url("magnet://?xt=urn:btih:abc") == "magnet:?xt=urn:btih:abc"
 
     def test_normalize_bare_infohash_to_magnet(self):
@@ -220,7 +223,10 @@ class TestMagnetAndTorrentSupport:
         assert normalize_url(r"C:\Downloads\ubuntu.torrent") == r"C:\Downloads\ubuntu.torrent"
         assert normalize_url(r'"D:\ISOs\linux.torrent"') == r"D:\ISOs\linux.torrent"
         assert normalize_url("ubuntu.torrent") == "ubuntu.torrent"
-        assert normalize_url("torrent://tracker.example.com/ubuntu.torrent") == "torrent://tracker.example.com/ubuntu.torrent"
+        assert (
+            normalize_url("torrent://tracker.example.com/ubuntu.torrent")
+            == "torrent://tracker.example.com/ubuntu.torrent"
+        )
 
     def test_detect_protocol_torrent_and_magnet_variants(self):
         from core.protocol_handler import is_torrent_or_magnet_url, TorrentHandler, MagnetHandler
@@ -254,10 +260,11 @@ class TestMagnetAndTorrentSupport:
 
         engine = DownloadEngine()
         try:
-            meta = await engine.probe("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu+ISO")
+            meta = await engine.probe(
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Ubuntu+ISO"
+            )
             assert meta["is_torrent"] is True
             assert meta["filename"] == "Ubuntu ISO"
             assert meta["torrent_info"]["info_hash"] == "0123456789abcdef0123456789abcdef01234567"
         finally:
             await engine.close()
-

@@ -29,7 +29,7 @@ from PyQt6.QtWidgets import (
     QSplitter,
     QScrollArea,
     QWidget,
-    QFrame
+    QFrame,
 )
 
 from utils.icon_manager import icons
@@ -52,11 +52,11 @@ class TagsDialog(FramelessDialog):
         self.tag_manager = TagManager()
         self.current_tags: List[Tag] = []
         self.selected_tag: Optional[Tag] = None
-        
+
         self.setWindowTitle("Manage Tags")
         self.setMinimumSize(900, 600)
         self.resize(1000, 700)
-        
+
         self._setup_ui()
         self._load_tags()
 
@@ -134,31 +134,31 @@ class TagsDialog(FramelessDialog):
         self.tag_table = QTableWidget()
         self.tag_table.setColumnCount(4)
         self.tag_table.setHorizontalHeaderLabels(["Name", "Color", "Usage", "Actions"])
-        
+
         # Configure table
         self.tag_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.tag_table.setAlternatingRowColors(True)
         self.tag_table.setSortingEnabled(True)
         self.tag_table.itemSelectionChanged.connect(self._on_tag_selection_changed)
-        
+
         # Set column widths
         header = self.tag_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Name
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # Color
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)  # Usage
         header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)  # Actions
-        
+
         layout.addWidget(self.tag_table)
 
         # Quick actions
         quick_actions_layout = QHBoxLayout()
-        
+
         new_tag_btn = QPushButton("New Tag")
         new_tag_btn.clicked.connect(self._create_new_tag)
         quick_actions_layout.addWidget(new_tag_btn)
-        
+
         quick_actions_layout.addStretch()
-        
+
         layout.addLayout(quick_actions_layout)
 
         return panel
@@ -185,11 +185,11 @@ class TagsDialog(FramelessDialog):
         self.color_preview.setFixedSize(40, 30)
         self.color_preview.setStyleSheet("background-color: #3498db; border: 1px solid #ccc;")
         color_layout.addWidget(self.color_preview)
-        
+
         self.color_btn = QPushButton("Choose Color")
         self.color_btn.clicked.connect(self._choose_color)
         color_layout.addWidget(self.color_btn)
-        
+
         color_layout.addStretch()
         editor_layout.addRow("Color:", color_layout)
 
@@ -205,30 +205,30 @@ class TagsDialog(FramelessDialog):
 
         # Editor buttons
         editor_buttons_layout = QHBoxLayout()
-        
+
         self.save_btn = QPushButton("Save Tag")
         self.save_btn.setObjectName("primary")
         self.save_btn.setEnabled(False)
         self.save_btn.clicked.connect(self._save_tag)
         editor_buttons_layout.addWidget(self.save_btn)
-        
+
         self.delete_btn = QPushButton("Delete Tag")
         self.delete_btn.setObjectName("danger")
         self.delete_btn.setEnabled(False)
         self.delete_btn.clicked.connect(self._delete_tag)
         editor_buttons_layout.addWidget(self.delete_btn)
-        
+
         editor_buttons_layout.addStretch()
-        
+
         layout.addLayout(editor_buttons_layout)
 
         # Popular tags section
         popular_group = QGroupBox("Popular Tags")
         popular_layout = QVBoxLayout()
-        
+
         self.popular_tags_label = QLabel("Loading popular tags...")
         popular_layout.addWidget(self.popular_tags_label)
-        
+
         popular_group.setLayout(popular_layout)
         layout.addWidget(popular_group)
 
@@ -250,24 +250,24 @@ class TagsDialog(FramelessDialog):
     def _populate_tag_table(self):
         """Populate tag table with current tags."""
         self.tag_table.setRowCount(len(self.current_tags))
-        
+
         for row, tag in enumerate(self.current_tags):
             # Name
             name_item = QTableWidgetItem(tag.name)
             name_item.setData(Qt.ItemDataRole.UserRole, tag.name)
             self.tag_table.setItem(row, 0, name_item)
-            
+
             # Color preview
             color_item = QTableWidgetItem()
             color_item.setBackground(QColor(tag.color))
             color_item.setData(Qt.ItemDataRole.ToolTipRole, tag.color)
             self.tag_table.setItem(row, 1, color_item)
-            
+
             # Usage count
             usage_item = QTableWidgetItem(str(tag.usage_count))
             usage_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.tag_table.setItem(row, 2, usage_item)
-            
+
             # Actions button
             edit_btn = QPushButton("Edit")
             edit_btn.setFixedWidth(50)
@@ -382,11 +382,11 @@ class TagsDialog(FramelessDialog):
         if not name:
             FramelessMessageBox.warning(self, "Warning", "Tag name cannot be empty")
             return
-        
+
         try:
             if self.selected_tag:
                 # Update existing tag
-                self.selected_tag.color = getattr(self, 'current_color', '#3498db')
+                self.selected_tag.color = getattr(self, "current_color", "#3498db")
                 self.selected_tag.description = self.tag_description_input.toPlainText().strip()
                 self.tag_manager.update_tag(self.selected_tag)
                 FramelessMessageBox.information(self, "Success", "Tag updated successfully")
@@ -394,17 +394,17 @@ class TagsDialog(FramelessDialog):
                 # Create new tag
                 tag = Tag(
                     name=name,
-                    color=getattr(self, 'current_color', '#3498db'),
-                    description=self.tag_description_input.toPlainText().strip()
+                    color=getattr(self, "current_color", "#3498db"),
+                    description=self.tag_description_input.toPlainText().strip(),
                 )
                 if self.tag_manager.create_tag(tag):
                     FramelessMessageBox.information(self, "Success", "Tag created successfully")
                 else:
                     FramelessMessageBox.warning(self, "Warning", "Tag already exists")
-            
+
             self._load_tags()
             self.tags_modified.emit()
-            
+
         except Exception as e:
             log.error("Failed to save tag: %s", e)
             FramelessMessageBox.critical(self, "Error", f"Failed to save tag: {e}")
@@ -413,15 +413,15 @@ class TagsDialog(FramelessDialog):
         """Delete selected tag."""
         if not self.selected_tag:
             return
-        
+
         reply = FramelessMessageBox.question(
             self,
             "Confirm Delete",
             f"Are you sure you want to delete the tag '{self.selected_tag.name}'?\n\n"
             f"This will not remove the tag from download history entries.",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
-        
+
         if reply == QMessageBox.StandardButton.Yes:
             try:
                 if self.tag_manager.delete_tag(self.selected_tag.name):
@@ -438,22 +438,19 @@ class TagsDialog(FramelessDialog):
     def _import_tags(self):
         """Import tags from JSON file."""
         file_path, _ = QFileDialog.getOpenFileName(
-            self,
-            "Import Tags",
-            str(Path.home() / "Downloads"),
-            "JSON Files (*.json)"
+            self, "Import Tags", str(Path.home() / "Downloads"), "JSON Files (*.json)"
         )
-        
+
         if file_path:
             try:
                 reply = FramelessMessageBox.question(
                     self,
                     "Overwrite Existing Tags?",
                     "Do you want to overwrite existing tags with the same name?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 )
-                
-                overwrite = (reply == QMessageBox.StandardButton.Yes)
+
+                overwrite = reply == QMessageBox.StandardButton.Yes
                 count = self.tag_manager.import_tags(file_path, overwrite=overwrite)
                 self._load_tags()
                 self.tags_modified.emit()
@@ -465,12 +462,9 @@ class TagsDialog(FramelessDialog):
     def _export_tags(self):
         """Export tags to JSON file."""
         file_path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Export Tags",
-            str(Path.home() / "Downloads" / "tags.json"),
-            "JSON Files (*.json)"
+            self, "Export Tags", str(Path.home() / "Downloads" / "tags.json"), "JSON Files (*.json)"
         )
-        
+
         if file_path:
             try:
                 self.tag_manager.export_tags(file_path)

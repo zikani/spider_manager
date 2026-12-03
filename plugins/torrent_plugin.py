@@ -114,13 +114,15 @@ def _extract_torrent_info_dict(torrent_info, trackers: list | None = None) -> di
             is_pad = True
         if is_pad:
             continue
-        file_list.append({
-            "index": i,
-            "path": fpath,
-            "size": int(files_storage.file_size(i)),
-            "downloaded": 0,
-            "priority": 4,
-        })
+        file_list.append(
+            {
+                "index": i,
+                "path": fpath,
+                "size": int(files_storage.file_size(i)),
+                "downloaded": 0,
+                "priority": 4,
+            }
+        )
 
     info_hash = ""
     try:
@@ -150,7 +152,9 @@ def _extract_torrent_info_dict(torrent_info, trackers: list | None = None) -> di
         except Exception:
             pass
 
-    payload_size = sum(f["size"] for f in file_list) if file_list else int(torrent_info.total_size())
+    payload_size = (
+        sum(f["size"] for f in file_list) if file_list else int(torrent_info.total_size())
+    )
     return {
         "name": torrent_info.name(),
         "size": payload_size,
@@ -165,12 +169,13 @@ def _extract_torrent_info_dict(torrent_info, trackers: list | None = None) -> di
 @dataclass
 class TorrentOptions:
     """BitTorrent-specific download options"""
+
     max_connections: int = 50
     max_upload_slots: int = 8
     download_rate_limit: int = 0  # KB/s, 0 = unlimited
-    upload_rate_limit: int = 0    # KB/s, 0 = unlimited
-    seed_ratio: float = 0.0       # 0 = don't seed after completion
-    seed_time_limit: int = 0      # seconds, 0 = unlimited / don't seed if seed_ratio == 0
+    upload_rate_limit: int = 0  # KB/s, 0 = unlimited
+    seed_ratio: float = 0.0  # 0 = don't seed after completion
+    seed_time_limit: int = 0  # seconds, 0 = unlimited / don't seed if seed_ratio == 0
     sequential_download: bool = False
     prioritize_first_last: bool = True
 
@@ -227,7 +232,7 @@ class TorrentPlugin(SpiderPlugin):
         if from_hash is not None:
             return from_hash
         if u.lower().startswith("magnet://?"):
-            return "magnet:?" + u[len("magnet://?"):]
+            return "magnet:?" + u[len("magnet://?") :]
         return u
 
     async def process(self, url: str, ctx: PluginContext) -> PluginResult:
@@ -248,11 +253,13 @@ class TorrentPlugin(SpiderPlugin):
         """Import libtorrent trying different possible package names."""
         try:
             import libtorrent as lt
+
             return lt
         except ImportError:
             pass
         try:
             import libtorrent_rasterbar as lt
+
             return lt
         except ImportError:
             return None
@@ -302,10 +309,12 @@ class TorrentPlugin(SpiderPlugin):
                 session = TorrentPlugin._shared_session
                 if options:
                     try:
-                        session.apply_settings({
-                            "connections_limit": max(1, int(options.max_connections)),
-                            "upload_slots_limit": max(1, int(options.max_upload_slots)),
-                        })
+                        session.apply_settings(
+                            {
+                                "connections_limit": max(1, int(options.max_connections)),
+                                "upload_slots_limit": max(1, int(options.max_upload_slots)),
+                            }
+                        )
                     except Exception:
                         pass
             self._session = session
@@ -317,7 +326,12 @@ class TorrentPlugin(SpiderPlugin):
         if u.lower().startswith("file://"):
             parsed_file = urlparse(u)
             local_p = unquote(parsed_file.path or "")
-            if len(local_p) >= 3 and local_p[0] == "/" and local_p[2] == ":" and local_p[1].isalpha():
+            if (
+                len(local_p) >= 3
+                and local_p[0] == "/"
+                and local_p[2] == ":"
+                and local_p[1].isalpha()
+            ):
                 local_p = local_p[1:]
             u = local_p
 
@@ -328,9 +342,9 @@ class TorrentPlugin(SpiderPlugin):
         fetch_url = u
         was_torrent_scheme = False
         if fetch_url.lower().startswith(("torrent:http://", "torrent:https://")):
-            fetch_url = fetch_url[len("torrent:"):]
+            fetch_url = fetch_url[len("torrent:") :]
         elif fetch_url.lower().startswith("torrent://"):
-            fetch_url = "https://" + fetch_url[len("torrent://"):]
+            fetch_url = "https://" + fetch_url[len("torrent://") :]
             was_torrent_scheme = True
 
         parsed = urlparse(fetch_url)
@@ -338,26 +352,32 @@ class TorrentPlugin(SpiderPlugin):
             raise PluginError(f"Unsupported torrent source: {url}")
 
         import aiohttp
+
         headers = dict(ctx.extra.get("headers") or {})
         proxy = getattr(ctx, "proxy", None) or None
         timeout = aiohttp.ClientTimeout(total=30)
 
         candidates = [fetch_url]
         if was_torrent_scheme:
-            candidates.append("http://" + fetch_url[len("https://"):])
+            candidates.append("http://" + fetch_url[len("https://") :])
 
         last_exc: Optional[Exception] = None
         for candidate in candidates:
             try:
                 async with aiohttp.ClientSession(timeout=timeout) as http_session:
-                    async with http_session.get(candidate, headers=headers, proxy=proxy, allow_redirects=True) as resp:
+                    async with http_session.get(
+                        candidate, headers=headers, proxy=proxy, allow_redirects=True
+                    ) as resp:
                         if resp.status < 400:
                             return await resp.read()
                         if resp.status in (403, 429):
                             try:
                                 from plugins.wreq_client import WREQ_AVAILABLE, wreq_fetch_bytes
+
                                 if WREQ_AVAILABLE:
-                                    return await wreq_fetch_bytes(candidate, headers=headers, proxy=proxy)
+                                    return await wreq_fetch_bytes(
+                                        candidate, headers=headers, proxy=proxy
+                                    )
                             except Exception:
                                 pass
                         last_exc = PluginError(f"Failed to fetch .torrent file: HTTP {resp.status}")
@@ -365,6 +385,7 @@ class TorrentPlugin(SpiderPlugin):
                 last_exc = exc
                 try:
                     from plugins.wreq_client import WREQ_AVAILABLE, wreq_fetch_bytes
+
                     if WREQ_AVAILABLE:
                         return await wreq_fetch_bytes(candidate, headers=headers, proxy=proxy)
                 except Exception:
@@ -457,7 +478,9 @@ class TorrentPlugin(SpiderPlugin):
             ctx.extra["torrent_options"] = torrent_options
 
             quick_name = magnet_info.get("dn") or (
-                f"magnet_{magnet_info['info_hash'][:12]}" if magnet_info.get("info_hash") else "torrent_download"
+                f"magnet_{magnet_info['info_hash'][:12]}"
+                if magnet_info.get("info_hash")
+                else "torrent_download"
             )
             metadata = None
             timeout = float(ctx.extra.get("metadata_timeout", 20.0))
@@ -607,7 +630,9 @@ class TorrentPlugin(SpiderPlugin):
             seed_ratio=float(_get("torrent_seed_ratio", "seed_ratio", 0.0)),
             seed_time_limit=int(_get("torrent_seed_time", "seed_time", 0)),
             sequential_download=bool(_get("torrent_sequential", "sequential", False)),
-            prioritize_first_last=bool(_get("torrent_prioritize_first_last", "prioritize_first_last", True)),
+            prioritize_first_last=bool(
+                _get("torrent_prioritize_first_last", "prioritize_first_last", True)
+            ),
         )
 
     async def get_metadata(self, url: str, ctx: PluginContext) -> dict:
@@ -637,6 +662,7 @@ class TorrentPlugin(SpiderPlugin):
             return {"name": "", "size": 0, "files": [], "info_hash": "", "trackers": []}
 
         import tempfile
+
         session = self._get_or_create_session(lt)
         temp_dir = ctx.output_dir or tempfile.gettempdir()
         handle = await self._add_torrent_source(lt, session, url, temp_dir, ctx)
@@ -648,7 +674,11 @@ class TorrentPlugin(SpiderPlugin):
                 if time.monotonic() - start_time > timeout:
                     raise PluginError("Timeout waiting for torrent metadata")
 
-            torrent_info = handle.torrent_file() if hasattr(handle, "torrent_file") else handle.get_torrent_info()
+            torrent_info = (
+                handle.torrent_file()
+                if hasattr(handle, "torrent_file")
+                else handle.get_torrent_info()
+            )
             return _extract_torrent_info_dict(torrent_info, trackers=list(handle.trackers()))
         finally:
             try:
@@ -714,7 +744,11 @@ class TorrentPlugin(SpiderPlugin):
                 files_list: list[dict] = []
 
                 if has_meta:
-                    ti = handle.torrent_file() if hasattr(handle, "torrent_file") else handle.get_torrent_info()
+                    ti = (
+                        handle.torrent_file()
+                        if hasattr(handle, "torrent_file")
+                        else handle.get_torrent_info()
+                    )
                     torrent_name = ti.name()
 
                     if not priorities_applied:
@@ -747,11 +781,13 @@ class TorrentPlugin(SpiderPlugin):
                             raw_idx = int(f["index"])
                             dl_b = int(f_prog[raw_idx]) if raw_idx < len(f_prog) else 0
                             prio = int(f_prios[raw_idx]) if raw_idx < len(f_prios) else 4
-                            files_list.append({
-                                **f,
-                                "downloaded": dl_b,
-                                "priority": prio,
-                            })
+                            files_list.append(
+                                {
+                                    **f,
+                                    "downloaded": dl_b,
+                                    "priority": prio,
+                                }
+                            )
                         metadata_announced = True
 
                 state_code = int(status.state)
@@ -766,23 +802,25 @@ class TorrentPlugin(SpiderPlugin):
                 ratio = (all_ul / all_dl) if all_dl > 0 else 0.0
 
                 if progress_callback:
-                    progress_callback({
-                        "name": torrent_name,
-                        "info_hash": info_hash,
-                        "trackers": trackers,
-                        "files": files_list,
-                        "has_metadata": has_meta,
-                        "total": int(status.total_wanted),
-                        "downloaded": int(status.total_wanted_done),
-                        "download_rate": float(status.download_rate),
-                        "upload_rate": float(status.upload_rate),
-                        "all_time_upload": all_ul,
-                        "ratio": ratio,
-                        "progress": float(status.progress * 100.0),
-                        "num_peers": int(status.num_peers),
-                        "num_seeds": int(status.num_seeds),
-                        "status_text": state_label,
-                    })
+                    progress_callback(
+                        {
+                            "name": torrent_name,
+                            "info_hash": info_hash,
+                            "trackers": trackers,
+                            "files": files_list,
+                            "has_metadata": has_meta,
+                            "total": int(status.total_wanted),
+                            "downloaded": int(status.total_wanted_done),
+                            "download_rate": float(status.download_rate),
+                            "upload_rate": float(status.upload_rate),
+                            "all_time_upload": all_ul,
+                            "ratio": ratio,
+                            "progress": float(status.progress * 100.0),
+                            "num_peers": int(status.num_peers),
+                            "num_seeds": int(status.num_seeds),
+                            "status_text": state_label,
+                        }
+                    )
 
                 if is_finished and has_meta:
                     should_seed = options.seed_ratio > 0 or options.seed_time_limit > 0
@@ -791,7 +829,11 @@ class TorrentPlugin(SpiderPlugin):
                     if options.seed_ratio > 0 and ratio >= options.seed_ratio:
                         log.info("[Torrent] Seed ratio reached: %.2f", ratio)
                         break
-                    if options.seed_time_limit > 0 and getattr(status, "seeding_time", status.active_time) >= options.seed_time_limit:
+                    if (
+                        options.seed_time_limit > 0
+                        and getattr(status, "seeding_time", status.active_time)
+                        >= options.seed_time_limit
+                    ):
                         log.info("[Torrent] Seed time limit reached: %d s", options.seed_time_limit)
                         break
 
@@ -838,7 +880,11 @@ class TorrentPlugin(SpiderPlugin):
     def _prioritize_first_last(self, handle):
         """Prioritize first and last pieces of each file for fast media preview."""
         try:
-            ti = handle.torrent_file() if hasattr(handle, "torrent_file") else handle.get_torrent_info()
+            ti = (
+                handle.torrent_file()
+                if hasattr(handle, "torrent_file")
+                else handle.get_torrent_info()
+            )
             file_storage = ti.files()
             piece_len = ti.piece_length()
             num_pieces = ti.num_pieces()

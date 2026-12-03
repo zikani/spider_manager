@@ -9,7 +9,6 @@ from PyQt6.QtCore import QSettings
 
 from config.constants import DEFAULT_CONCURRENT, DEFAULT_SEGMENTS
 
-
 _ORG = "SpiderManager"
 _APP = "Spider"
 
@@ -130,7 +129,14 @@ def set_show_complete_dialog(enabled: bool) -> None:
 
 
 def get_auto_file_types() -> str:
-    return _settings().value("auto_file_types", "3GP 7Z AAC ACE AIF ARJ ASF ASPX AVI BIN GZ GZIP IMG ISO LZH M4A M4V MKV MOV MP3 MP4 MPA MPE MPEG MPG MSI MSU OGG OGV PDF RA RAR RM RMVB SEA SIT SITX TAR TAZ TGZ TS VOB WAV WMA WMV Z ZIP", type=str) or ""
+    return (
+        _settings().value(
+            "auto_file_types",
+            "3GP 7Z AAC ACE AIF ARJ ASF ASPX AVI BIN GZ GZIP IMG ISO LZH M4A M4V MKV MOV MP3 MP4 MPA MPE MPEG MPG MSI MSU OGG OGV PDF RA RAR RM RMVB SEA SIT SITX TAR TAZ TGZ TS VOB WAV WMA WMV Z ZIP",
+            type=str,
+        )
+        or ""
+    )
 
 
 def set_auto_file_types(types: str) -> None:
@@ -293,7 +299,7 @@ def add_recent_file(file_path: str) -> None:
     """Add a file to the recent files list."""
     if not file_path or not Path(file_path).exists():
         return
-    
+
     recent = get_recent_files()
     if file_path in recent:
         recent.remove(file_path)
@@ -438,7 +444,9 @@ def get_identity_presets() -> list[dict]:
 
     raw = _settings().value("identity_presets", "", type=str) or ""
     if not raw:
-        return [dict(item, hosts=list(item.get("hosts") or [])) for item in DEFAULT_IDENTITY_PRESETS]
+        return [
+            dict(item, hosts=list(item.get("hosts") or [])) for item in DEFAULT_IDENTITY_PRESETS
+        ]
     try:
         parsed = json.loads(raw)
         if isinstance(parsed, list):
@@ -446,13 +454,15 @@ def get_identity_presets() -> list[dict]:
             for item in parsed:
                 if not isinstance(item, dict):
                     continue
-                cleaned.append({
-                    "name": str(item.get("name") or ""),
-                    "client_profile": str(item.get("client_profile") or "auto"),
-                    "user_agent": str(item.get("user_agent") or ""),
-                    "hosts": [str(h) for h in (item.get("hosts") or []) if h],
-                    "is_enabled": bool(item.get("is_enabled", True)),
-                })
+                cleaned.append(
+                    {
+                        "name": str(item.get("name") or ""),
+                        "client_profile": str(item.get("client_profile") or "auto"),
+                        "user_agent": str(item.get("user_agent") or ""),
+                        "hosts": [str(h) for h in (item.get("hosts") or []) if h],
+                        "is_enabled": bool(item.get("is_enabled", True)),
+                    }
+                )
             return cleaned
     except Exception:
         pass

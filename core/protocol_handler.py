@@ -22,13 +22,18 @@ _URN_BTIH_RE = re.compile(r"^(?:urn:)?(btih|btmh):([0-9a-zA-Z]{32,64})$", re.IGN
 
 class UnsupportedProtocolError(ValueError):
     """Raised when a protocol is not supported."""
+
     pass
 
 
 def _clean_raw_source(url: str) -> str:
     """Strip surrounding whitespace, matching quotes/angle brackets, and HTML entities on magnet/torrent URIs."""
     u = (url or "").strip()
-    if len(u) >= 2 and ((u[0] == '"' and u[-1] == '"') or (u[0] == "'" and u[-1] == "'") or (u[0] == "<" and u[-1] == ">")):
+    if len(u) >= 2 and (
+        (u[0] == '"' and u[-1] == '"')
+        or (u[0] == "'" and u[-1] == "'")
+        or (u[0] == "<" and u[-1] == ">")
+    ):
         u = u[1:-1].strip()
     low = u.lower()
     if low.startswith(("magnet:", "torrent:", "urn:btih:", "urn:btmh:", "btih:")) and "&" in u:
@@ -119,10 +124,10 @@ def normalize_url(url: str) -> str:
     # Allow magnet and torrent schemes (canonicalizing scheme casing)
     if scheme == "magnet":
         if u.lower().startswith("magnet://?"):
-            return "magnet:?" + u[len("magnet://?"):]
-        return "magnet:" + u[len("magnet:"):]
+            return "magnet:?" + u[len("magnet://?") :]
+        return "magnet:" + u[len("magnet:") :]
     if scheme == "torrent":
-        return "torrent:" + u[len("torrent:"):]
+        return "torrent:" + u[len("torrent:") :]
 
     # Allow local, UNC, Windows drive, and file:// .torrent paths
     if _is_local_torrent_path(u):
@@ -180,11 +185,11 @@ class ProtocolHandler(ABC):
     async def download(self, url: str, options: Dict[str, Any]) -> Dict[str, Any]:
         """
         Download file using this protocol.
-        
+
         Args:
             url: The URL to download
             options: Download options (headers, referrer, etc.)
-            
+
         Returns:
             Dict containing download result and metadata
         """
@@ -256,42 +261,42 @@ class ProtocolRegistry:
     def get_handler_for_url(self, url: str) -> Optional[ProtocolHandler]:
         """
         Get appropriate handler for URL.
-        
+
         Args:
             url: The URL to process
-            
+
         Returns:
             ProtocolHandler instance or None if no handler found
         """
         protocol = self.detect_protocol(url)
         handler = self.get_handler(protocol)
-        
+
         if not handler:
             log.warning(f"No handler found for protocol: {protocol}")
             return None
-        
+
         if not handler.can_handle(url):
             log.warning(f"Handler {handler.protocol} cannot handle URL: {url}")
             return None
-        
+
         return handler
 
     async def handle_download(self, url: str, options: Dict[str, Any]) -> Dict[str, Any]:
         """
         Route download to appropriate protocol handler with fallback support.
-        
+
         Args:
             url: The URL to download
             options: Download options
-            
+
         Returns:
             Dict containing download result
-            
+
         Raises:
             UnsupportedProtocolError if no handler can handle the URL
         """
         handler = self.get_handler_for_url(url)
-        
+
         if not handler:
             protocol = self.detect_protocol(url)
             # Try fallback to HTTP if HTTPS handler fails
@@ -304,16 +309,16 @@ class ProtocolRegistry:
                     if handler.can_handle(http_url):
                         log.info(f"Attempting HTTP fallback for: {url}")
                         return await handler.download(http_url, options)
-            
+
             raise UnsupportedProtocolError(f"No handler available for protocol: {protocol}")
-        
+
         log.info(f"Routing {protocol}:// download to {handler.protocol} handler")
-        
+
         try:
             return await handler.download(url, options)
         except Exception as e:
             log.warning(f"Handler {handler.protocol} failed for {url}: {e}")
-            
+
             # Try fallback to HTTP if HTTPS handler fails
             if handler.protocol == "https" and self.is_protocol_supported("http"):
                 log.info(f"HTTPS handler failed, falling back to HTTP handler")
@@ -323,7 +328,7 @@ class ProtocolRegistry:
                     if http_handler.can_handle(http_url):
                         log.info(f"Attempting HTTP fallback for: {url}")
                         return await http_handler.download(http_url, options)
-            
+
             raise
 
     def get_supported_protocols(self) -> list[str]:
@@ -371,7 +376,7 @@ class HTTPHandler(ProtocolHandler):
     async def download(self, url: str, options: Dict[str, Any]) -> Dict[str, Any]:
         """
         Download file via HTTP.
-        
+
         Note: HTTP downloads are currently handled directly by DownloadEngine.
         This handler is reserved for future protocol-specific optimizations
         and will be integrated when the download engine is refactored to use
@@ -406,7 +411,7 @@ class HTTPSHandler(HTTPHandler):
     async def download(self, url: str, options: Dict[str, Any]) -> Dict[str, Any]:
         """
         Download file via HTTPS.
-        
+
         Note: HTTPS downloads are currently handled directly by DownloadEngine.
         This handler is reserved for future protocol-specific optimizations
         and will be integrated when the download engine is refactored to use
@@ -456,7 +461,7 @@ class TorrentHandler(ProtocolHandler):
             "url": url,
             "protocol": "torrent",
             "status": "pending",
-            "message": "Torrent download handled by TorrentPlugin via download engine"
+            "message": "Torrent download handled by TorrentPlugin via download engine",
         }
 
 
@@ -492,7 +497,7 @@ class MagnetHandler(ProtocolHandler):
             "url": url,
             "protocol": "magnet",
             "status": "pending",
-            "message": "Magnet download handled by TorrentPlugin via download engine"
+            "message": "Magnet download handled by TorrentPlugin via download engine",
         }
 
 

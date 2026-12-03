@@ -21,6 +21,7 @@ from ui.widgets.frameless_dialog import FramelessDialog
 
 class UpdateChecker(QThread):
     """Thread for checking updates in background."""
+
     update_available = pyqtSignal(dict)
     update_unavailable = pyqtSignal(str)
     check_failed = pyqtSignal(str)
@@ -34,9 +35,9 @@ class UpdateChecker(QThread):
         try:
             import time
             import random
-            
+
             time.sleep(2)
-            
+
             if random.choice([True, False]):
                 update_info = {
                     "version": "1.2.0",
@@ -52,12 +53,12 @@ class UpdateChecker(QThread):
                         <li>Better memory usage and performance</li>
                         <li>Fixed various bugs and stability issues</li>
                     </ul>
-                    """
+                    """,
                 }
                 self.update_available.emit(update_info)
             else:
                 self.update_unavailable.emit("You're using the latest version!")
-                
+
         except Exception as e:
             self.check_failed.emit(f"Failed to check for updates: {str(e)}")
 
@@ -72,50 +73,50 @@ class CheckUpdatesDialog(FramelessDialog):
 
     def _setup_ui(self):
         layout = self.body_layout
-        
+
         current_frame = QFrame()
         current_frame.setObjectName("cardPanel")
         current_layout = QVBoxLayout(current_frame)
-        
+
         current_label = QLabel(f"Current Version: {APP_VERSION}")
         current_label.setStyleSheet("font-size: 14px; font-weight: 600;")
         current_layout.addWidget(current_label)
-        
+
         self.status_label = QLabel("Checking for updates...")
         self.status_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
         current_layout.addWidget(self.status_label)
-        
+
         layout.addWidget(current_frame)
-        
+
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 0)
         layout.addWidget(self.progress_bar)
-        
+
         self.update_area = QTextEdit()
         self.update_area.setReadOnly(True)
         self.update_area.setVisible(False)
         layout.addWidget(self.update_area)
-        
+
         self.button_layout = QHBoxLayout()
-        
+
         self.check_btn = QPushButton("Check for Updates")
         self.check_btn.clicked.connect(self._check_updates)
         self.check_btn.setObjectName("primary")
-        
+
         self.download_btn = QPushButton("Download Update")
         self.download_btn.clicked.connect(self._download_update)
         self.download_btn.setVisible(False)
-        
+
         self.close_btn = QPushButton("Close")
         self.close_btn.clicked.connect(self.accept)
-        
+
         self.button_layout.addWidget(self.check_btn)
         self.button_layout.addWidget(self.download_btn)
         self.button_layout.addStretch()
         self.button_layout.addWidget(self.close_btn)
-        
+
         layout.addLayout(self.button_layout)
-        
+
         QTimer.singleShot(500, self._check_updates)
 
     def _check_updates(self):
@@ -126,7 +127,7 @@ class CheckUpdatesDialog(FramelessDialog):
         self.status_label.setText("Checking for updates...")
         self.update_area.setVisible(False)
         self.download_btn.setVisible(False)
-        
+
         self.update_checker = UpdateChecker()
         self.update_checker.update_available.connect(self._update_available)
         self.update_checker.update_unavailable.connect(self._update_unavailable)
@@ -138,7 +139,7 @@ class CheckUpdatesDialog(FramelessDialog):
         self.progress_bar.setVisible(False)
         self.status_label.setText(f"Update available: v{update_info['version']}")
         self.status_label.setStyleSheet("color: #28c840; font-weight: bold;")
-        
+
         update_html = f"""
         <h3>Update Available: v{update_info['version']}</h3>
         <p><b>Release Date:</b> {update_info['release_date']}</p>
@@ -149,13 +150,13 @@ class CheckUpdatesDialog(FramelessDialog):
         <p><b>Current Version:</b> {APP_VERSION}</p>
         <p><b>New Version:</b> {update_info['version']}</p>
         """
-        
+
         self.update_area.setHtml(update_html)
         self.update_area.setVisible(True)
-        
+
         self.download_btn.setVisible(True)
-        self.download_url = update_info['download_url']
-        
+        self.download_url = update_info["download_url"]
+
         self.check_btn.setEnabled(True)
         self.check_btn.setText("Check Again")
 
@@ -164,14 +165,14 @@ class CheckUpdatesDialog(FramelessDialog):
         self.progress_bar.setVisible(False)
         self.status_label.setText(message)
         self.status_label.setStyleSheet("color: #3fb950; font-weight: bold;")
-        
+
         self.update_area.setHtml(f"""
         <h3>You're up to date!</h3>
         <p>{APP_NAME} v{APP_VERSION} is the latest version.</p>
         <p>Check back later for new updates and features.</p>
         """)
         self.update_area.setVisible(True)
-        
+
         self.check_btn.setEnabled(True)
         self.check_btn.setText("Check Again")
 
@@ -180,20 +181,20 @@ class CheckUpdatesDialog(FramelessDialog):
         self.progress_bar.setVisible(False)
         self.status_label.setText("Update check failed")
         self.status_label.setStyleSheet("color: #ff5f57; font-weight: bold;")
-        
+
         self.update_area.setHtml(f"""
         <h3>Update Check Failed</h3>
         <p>{error_message}</p>
         <p>Please try again later or check your internet connection.</p>
         """)
         self.update_area.setVisible(True)
-        
+
         self.check_btn.setEnabled(True)
         self.check_btn.setText("Retry")
 
     def _download_update(self):
         """Open download page for update."""
-        if hasattr(self, 'download_url'):
+        if hasattr(self, "download_url"):
             QDesktopServices.openUrl(QUrl(self.download_url))
 
     def closeEvent(self, event):

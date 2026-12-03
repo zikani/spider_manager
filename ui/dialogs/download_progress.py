@@ -2,15 +2,28 @@
 download_progress.py - Active download status dialog (IDM style).
 Complete with working progress bar, speed limiter, and post‑download actions.
 """
+
 import os
 import humanize
 import asyncio
 from pathlib import Path
 from PyQt6.QtCore import Qt, QTimer, pyqtSlot, pyqtSignal
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QProgressBar, QTabWidget, QWidget, QTableWidget,
-    QTableWidgetItem, QHeaderView, QSlider, QSpinBox, QCheckBox, QGroupBox
+    QDialog,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QProgressBar,
+    QTabWidget,
+    QWidget,
+    QTableWidget,
+    QTableWidgetItem,
+    QHeaderView,
+    QSlider,
+    QSpinBox,
+    QCheckBox,
+    QGroupBox,
 )
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtCore import QUrl
@@ -32,13 +45,17 @@ class DownloadProgressDialog(FramelessDialog):
         self._completion_executed = False
 
         if not self.task.progress_callback:
+
             def _progress_callback(t):
                 self.bridge.task_progress.emit(t.id)
+
             self.task.progress_callback = _progress_callback
 
         if not self.task.state_callback:
+
             def _state_callback(t):
                 self.bridge.tasks_changed.emit()
+
             self.task.state_callback = _state_callback
 
         self.setWindowTitle(f"{int(task.progress)}% {task.filename}")
@@ -72,26 +89,39 @@ class DownloadProgressDialog(FramelessDialog):
         status_layout.addWidget(self.url_label)
 
         info_grid = QVBoxLayout()
-        self.status_lbl   = QLabel(f"Status: {self.task.state}")
-        self.size_lbl     = QLabel(f"File size: {humanize.naturalsize(self.task.total_size, binary=True)}")
+        self.status_lbl = QLabel(f"Status: {self.task.state}")
+        self.size_lbl = QLabel(
+            f"File size: {humanize.naturalsize(self.task.total_size, binary=True)}"
+        )
         self.downloaded_lbl = QLabel(
             f"Downloaded: {humanize.naturalsize(self.task.downloaded, binary=True)} "
             f"({self.task.progress:.2f}%)"
         )
-        self.speed_lbl    = QLabel(f"Transfer rate: {humanize.naturalsize(self.task.speed, binary=True)}/sec")
-        self.eta_lbl      = QLabel(f"Time left: {self._fmt_eta(self.task.eta)}")
-        self.resume_lbl   = QLabel("Resume capability: Yes")
+        self.speed_lbl = QLabel(
+            f"Transfer rate: {humanize.naturalsize(self.task.speed, binary=True)}/sec"
+        )
+        self.eta_lbl = QLabel(f"Time left: {self._fmt_eta(self.task.eta)}")
+        self.resume_lbl = QLabel("Resume capability: Yes")
         self.torrent_swarm_lbl = QLabel("")
         self.torrent_swarm_lbl.setWordWrap(True)
         self.torrent_swarm_lbl.setVisible(getattr(self.task, "download_mode", "") == "torrent")
-        self.error_lbl    = QLabel("")
+        self.error_lbl = QLabel("")
 
-        for lbl in (self.status_lbl, self.size_lbl, self.downloaded_lbl,
-                    self.speed_lbl, self.eta_lbl, self.resume_lbl,
-                    self.torrent_swarm_lbl, self.error_lbl):
+        for lbl in (
+            self.status_lbl,
+            self.size_lbl,
+            self.downloaded_lbl,
+            self.speed_lbl,
+            self.eta_lbl,
+            self.resume_lbl,
+            self.torrent_swarm_lbl,
+            self.error_lbl,
+        ):
             lbl.setStyleSheet("font-family: 'Segoe UI'; font-size: 12px;")
             info_grid.addWidget(lbl)
-        self.torrent_swarm_lbl.setStyleSheet("font-family: 'Segoe UI'; font-size: 12px; color: #58a6ff;")
+        self.torrent_swarm_lbl.setStyleSheet(
+            "font-family: 'Segoe UI'; font-size: 12px; color: #58a6ff;"
+        )
         status_layout.addLayout(info_grid)
 
         self.progress_bar = QProgressBar()
@@ -152,9 +182,9 @@ class DownloadProgressDialog(FramelessDialog):
 
         completion_tab = QWidget()
         comp_layout = QVBoxLayout(completion_tab)
-        self.open_file_cb   = QCheckBox("Open file when finished")
+        self.open_file_cb = QCheckBox("Open file when finished")
         self.open_folder_cb = QCheckBox("Open containing folder when finished")
-        self.shutdown_cb    = QCheckBox("Shut down computer when all downloads complete")
+        self.shutdown_cb = QCheckBox("Shut down computer when all downloads complete")
         self.open_file_cb.setChecked(False)
         self.open_folder_cb.setChecked(False)
         self.shutdown_cb.setChecked(False)
@@ -168,11 +198,11 @@ class DownloadProgressDialog(FramelessDialog):
         self.tabs.addTab(completion_tab, "Options on completion")
 
         btn_layout = QHBoxLayout()
-        self.details_btn   = QPushButton("<< Hide details")
-        self.pause_btn     = QPushButton("Pause")
+        self.details_btn = QPushButton("<< Hide details")
+        self.pause_btn = QPushButton("Pause")
         self.pause_btn.setObjectName("primary")
-        self.cancel_btn    = QPushButton("Cancel")
-        self.open_btn      = QPushButton("Open File")
+        self.cancel_btn = QPushButton("Cancel")
+        self.open_btn = QPushButton("Open File")
         self.open_btn.setObjectName("primary")
         self.open_folder_btn = QPushButton("Open Folder")
 
@@ -241,7 +271,9 @@ class DownloadProgressDialog(FramelessDialog):
         if is_torrent and self.task.total_size <= 0:
             self.size_lbl.setText("Total size: Fetching metadata…")
         else:
-            self.size_lbl.setText(f"File size: {humanize.naturalsize(self.task.total_size, binary=True)}")
+            self.size_lbl.setText(
+                f"File size: {humanize.naturalsize(self.task.total_size, binary=True)}"
+            )
 
         self.downloaded_lbl.setText(
             f"Downloaded: {humanize.naturalsize(self.task.downloaded, binary=True)} "
@@ -272,7 +304,7 @@ class DownloadProgressDialog(FramelessDialog):
             self.torrent_swarm_lbl.setVisible(True)
         else:
             self.torrent_swarm_lbl.setVisible(False)
-            if hasattr(self.task, 'supports_resume'):
+            if hasattr(self.task, "supports_resume"):
                 self.resume_lbl.setText(
                     f"Resume capability: {'Yes' if self.task.supports_resume else 'No'}"
                 )
@@ -343,21 +375,25 @@ class DownloadProgressDialog(FramelessDialog):
             self.bridge.pause_resume_requested.emit(self.task.id)
 
     def _cancel_download(self):
-        if self.task.state in (DownloadState.COMPLETED, DownloadState.CANCELLED, DownloadState.ERROR):
+        if self.task.state in (
+            DownloadState.COMPLETED,
+            DownloadState.CANCELLED,
+            DownloadState.ERROR,
+        ):
             self.reject()
             return
-            
+
         if self.queue_manager:
             asyncio.create_task(self.queue_manager.cancel(self.task.id))
         self.reject()
 
     def _open_file(self):
-        full = getattr(self.task, 'full_path', None)
+        full = getattr(self.task, "full_path", None)
         if full and Path(full).exists():
             QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(full).resolve())))
 
     def _open_folder(self):
-        save = getattr(self.task, 'save_path', None)
+        save = getattr(self.task, "save_path", None)
         if save:
             folder = Path(save)
             if folder.is_file():
@@ -380,7 +416,7 @@ class DownloadProgressDialog(FramelessDialog):
         if self._completion_executed:
             return
         self._completion_executed = True
-        
+
         if self.open_file_cb.isChecked():
             self._open_file()
         if self.open_folder_cb.isChecked():
@@ -392,6 +428,7 @@ class DownloadProgressDialog(FramelessDialog):
         """Platform‑aware shutdown command."""
         try:
             import platform
+
             system = platform.system()
             if system == "Windows":
                 os.system("shutdown /s /t 10")
@@ -411,13 +448,21 @@ class DownloadProgressDialog(FramelessDialog):
             if not tfiles:
                 self.conn_table.setRowCount(1)
                 self.conn_table.setItem(0, 0, QTableWidgetItem(self.task.filename or "Torrent"))
-                self.conn_table.setItem(0, 1, QTableWidgetItem(
-                    humanize.naturalsize(self.task.total_size, binary=True) if self.task.total_size > 0 else "Pending"
-                ))
-                self.conn_table.setItem(0, 2, QTableWidgetItem(
-                    humanize.naturalsize(self.task.downloaded, binary=True)
-                ))
-                status_txt = getattr(self.task, "torrent_status_text", "") or self.task.state.title()
+                self.conn_table.setItem(
+                    0,
+                    1,
+                    QTableWidgetItem(
+                        humanize.naturalsize(self.task.total_size, binary=True)
+                        if self.task.total_size > 0
+                        else "Pending"
+                    ),
+                )
+                self.conn_table.setItem(
+                    0, 2, QTableWidgetItem(humanize.naturalsize(self.task.downloaded, binary=True))
+                )
+                status_txt = (
+                    getattr(self.task, "torrent_status_text", "") or self.task.state.title()
+                )
                 self.conn_table.setItem(0, 3, QTableWidgetItem(status_txt))
                 self.conn_table.setUpdatesEnabled(True)
                 return
@@ -433,12 +478,16 @@ class DownloadProgressDialog(FramelessDialog):
                 prio = int(f.get("priority", 4))
                 is_skipped = (prio == 0) or (selected_set is not None and f_idx not in selected_set)
                 self.conn_table.setItem(i, 0, QTableWidgetItem(fpath))
-                self.conn_table.setItem(i, 1, QTableWidgetItem(
-                    humanize.naturalsize(fsize, binary=True) if fsize > 0 else "0 B"
-                ))
-                self.conn_table.setItem(i, 2, QTableWidgetItem(
-                    humanize.naturalsize(fdl, binary=True)
-                ))
+                self.conn_table.setItem(
+                    i,
+                    1,
+                    QTableWidgetItem(
+                        humanize.naturalsize(fsize, binary=True) if fsize > 0 else "0 B"
+                    ),
+                )
+                self.conn_table.setItem(
+                    i, 2, QTableWidgetItem(humanize.naturalsize(fdl, binary=True))
+                )
                 if is_skipped:
                     st = "Skipped"
                 elif fsize > 0 and fdl >= fsize:
@@ -461,8 +510,8 @@ class DownloadProgressDialog(FramelessDialog):
             start = 0
             end = self.task.total_size - 1 if self.task.total_size > 0 else "?"
             self.conn_table.setItem(0, 1, QTableWidgetItem(f"{start} - {end}"))
-            self.conn_table.setItem(0, 2, QTableWidgetItem(
-                humanize.naturalsize(self.task.downloaded, binary=True))
+            self.conn_table.setItem(
+                0, 2, QTableWidgetItem(humanize.naturalsize(self.task.downloaded, binary=True))
             )
             self.conn_table.setItem(0, 3, QTableWidgetItem(self.task.state.title()))
             self.conn_table.setUpdatesEnabled(True)
@@ -473,8 +522,8 @@ class DownloadProgressDialog(FramelessDialog):
             self.conn_table.setItem(i, 0, QTableWidgetItem(str(i + 1)))
             range_text = f"{seg.start} - {seg.end if seg.end > 0 else '?'}"
             self.conn_table.setItem(i, 1, QTableWidgetItem(range_text))
-            self.conn_table.setItem(i, 2, QTableWidgetItem(
-                humanize.naturalsize(seg.downloaded, binary=True))
+            self.conn_table.setItem(
+                i, 2, QTableWidgetItem(humanize.naturalsize(seg.downloaded, binary=True))
             )
             if seg.complete:
                 status = "Completed"

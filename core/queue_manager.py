@@ -30,7 +30,7 @@ class QueueManager(QObject):
     - Configurable concurrency limit
     - Category-based filtering
     """
-    
+
     download_completed = pyqtSignal(str)
     download_failed = pyqtSignal(str)
     queue_finished = pyqtSignal()
@@ -98,14 +98,14 @@ class QueueManager(QObject):
         data = {
             "queue": [self._task_to_dict(t) for t in self._queue],
             "active": [self._task_to_dict(t) for t in self._active.values()],
-            "completed": [self._task_to_dict(t) for t in self._completed]
+            "completed": [self._task_to_dict(t) for t in self._completed],
         }
         config_dir = Path.home() / ".spider_manager"
         config_dir.mkdir(exist_ok=True)
-        
+
         async with aiofiles.open(config_dir / "queue.json", "w") as f:
             await f.write(json.dumps(data, indent=4))
-        
+
         self._last_save_time = time.time()
         log.debug("Queue saved to disk")
 
@@ -113,13 +113,18 @@ class QueueManager(QObject):
         """Schedule a debounced save operation."""
         if self._save_pending:
             return
-        
+
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
         self._save_pending = True
-        
+
         # Check if we need to force save due to max interval
         time_since_save = time.time() - self._last_save_time
         delay = min(self._save_debounce_delay, max(0, self._max_save_interval - time_since_save))
-        
+
         async def _save_wrapper():
             try:
                 await asyncio.sleep(delay)
@@ -128,11 +133,12 @@ class QueueManager(QObject):
                 log.error("Error saving queue: %s", e)
             finally:
                 self._save_pending = False
-        
-        self._save_task = asyncio.create_task(_save_wrapper())
+
+        self._save_task = loop.create_task(_save_wrapper())
 
     def _task_to_dict(self, task: DownloadTask):
         from core.download_engine import DownloadSegment
+
         return {
             "id": task.id,
             "url": task.url,
@@ -177,13 +183,15 @@ class QueueManager(QObject):
                     "end": s.end,
                     "downloaded": s.downloaded,
                     "temp_path": s.temp_path,
-                    "complete": s.complete
-                } for s in task.segments
-            ]
+                    "complete": s.complete,
+                }
+                for s in task.segments
+            ],
         }
 
     def _dict_to_task(self, d: dict):
         from core.download_engine import DownloadSegment
+
         task = DownloadTask(
             id=d["id"],
             url=d["url"],
@@ -229,8 +237,9 @@ class QueueManager(QObject):
                 end=s["end"],
                 downloaded=s["downloaded"],
                 temp_path=s["temp_path"],
-                complete=s["complete"]
-            ) for s in d.get("segments", [])
+                complete=s["complete"],
+            )
+            for s in d.get("segments", [])
         ]
         return task
 
@@ -241,7 +250,9 @@ class QueueManager(QObject):
     def all_tasks(self) -> list[DownloadTask]:
         """Cached property to avoid repeated list conversions."""
         if self._cache_dirty or self._all_tasks_cache is None:
-            self._all_tasks_cache = list(self._queue) + list(self._active.values()) + self._completed
+            self._all_tasks_cache = (
+                list(self._queue) + list(self._active.values()) + self._completed
+            )
             self._cache_dirty = False
         return self._all_tasks_cache
 
@@ -265,12 +276,12 @@ class QueueManager(QObject):
     ) -> DownloadTask:
         from config.settings import get_auto_categorize_enabled, get_download_directory
         from utils.file_categorizer import FileCategorizer, DownloadPathManager
-        
+
         if get_auto_categorize_enabled() and category == "Other":
             category = FileCategorizer.categorize(filename, mime_type)
             path_manager = DownloadPathManager(get_download_directory())
             save_path = str(path_manager.get_category_path(category))
-        
+
         return DownloadTask(
             id=str(uuid.uuid4()),
             url=url,
@@ -300,20 +311,19 @@ class QueueManager(QObject):
         self._invalidate_cache()
         self.save_queue()
 
-    
     async def resume(self, task_id: str):
         task = self._find(task_id)
         if not task or task.state not in [DownloadState.PAUSED, DownloadState.QUEUED]:
             return
-        
+
         task.state = DownloadState.QUEUED
-        
+
         async with self._lock:
             self._queue = deque(t for t in self._queue if t.id != task_id)
             if task_id in self._active:
                 del self._active[task_id]
             self._queue.appendleft(task)
-        
+
         self._invalidate_cache()
         self.save_queue()
         await self._try_dispatch()
@@ -338,25 +348,25 @@ class QueueManager(QObject):
         if not task:
             log.warning("Task not found for retry: %s", task_id)
             return
-        
+
         task.state = DownloadState.QUEUED
         task.error = ""
         task.downloaded = 0
         task.speed = 0
-        task.retry_count = getattr(task, 'retry_count', 0) + 1
-        
+        task.retry_count = getattr(task, "retry_count", 0) + 1
+
         for segment in task.segments:
             segment.downloaded = 0
             segment.complete = False
-        
+
         async with self._lock:
             self._completed = [t for t in self._completed if t.id != task_id]
             self._queue = deque(t for t in self._queue if t.id != task_id)
             if task_id in self._active:
                 del self._active[task_id]
-            
+
             self._queue.appendleft(task)
-        
+
         self._invalidate_cache()
         self.save_queue()
         log.info("Retrying task: %s (attempt %d)", task.filename, task.retry_count)
@@ -384,9 +394,9 @@ class QueueManager(QObject):
         """Retry dispatch (e.g. when download schedule window opens)."""
         if self._dispatch_pending:
             return
-            
+
         self._dispatch_pending = True
-        
+
         try:
             if self._dispatch_task is None:
                 self._dispatch_task = asyncio.create_task(self._try_dispatch())
@@ -398,7 +408,7 @@ class QueueManager(QObject):
                 self._dispatch_task = asyncio.create_task(self._try_dispatch())
             else:
                 return
-                
+
             if self._dispatch_task:
                 await self._dispatch_task
         finally:
@@ -426,7 +436,7 @@ class QueueManager(QObject):
     async def _run_task(self, task: DownloadTask):
         try:
             # Check if this is a plugin-based download (FTP, torrent)
-            if hasattr(task, '_plugin_name') and task._plugin_name:
+            if hasattr(task, "_plugin_name") and task._plugin_name:
                 await self._run_plugin_task(task)
             else:
                 await self.engine.start(task)
@@ -452,56 +462,71 @@ class QueueManager(QObject):
                                 self.download_completed.emit(task.id)
                             elif task.state == DownloadState.ERROR:
                                 self.download_failed.emit(task.id)
-                            
+
                             if not self._queue and not self._active:
                                 self.queue_finished.emit()
 
     async def _run_plugin_task(self, task: DownloadTask):
         """Handle plugin-based download (FTP, torrent)."""
         try:
-            from plugins.plugin_base import PluginRegistry, PluginContext, PluginDependencyMissing, DownloadMode
+            from plugins.plugin_base import (
+                PluginRegistry,
+                PluginContext,
+                PluginDependencyMissing,
+                DownloadMode,
+            )
             from config.settings import get_download_directory
-            
+
             # Get the appropriate plugin
             registry = PluginRegistry.instance()
             plugin = registry.find(task.url)
-            
+
             if not plugin:
                 raise Exception(f"No plugin found for URL: {task.url}")
-            
+
             # Create plugin context with correct parameter names
             ctx = PluginContext(
                 output_dir=task.save_path or get_download_directory(),
-                extra={"filename": task.filename, "referrer": task.referrer, "headers": task.headers}
+                extra={
+                    "filename": task.filename,
+                    "referrer": task.referrer,
+                    "headers": task.headers,
+                },
             )
-            
+
             # Process with plugin
             task.state = DownloadState.DOWNLOADING
             result = await plugin.process(task.url, ctx)
-            
+
             # Apply PluginResult fields to task
             if result.filename:
                 task.filename = result.filename
             if result.size and result.size > 0:
                 task.total_size = result.size
             if result.download_mode:
-                task.download_mode = result.download_mode.value if hasattr(result.download_mode, 'value') else result.download_mode
-            
+                task.download_mode = (
+                    result.download_mode.value
+                    if hasattr(result.download_mode, "value")
+                    else result.download_mode
+                )
+
             # If result indicates torrent mode, route to engine.start() instead of marking complete
             if result.download_mode == DownloadMode.TORRENT:
-                log.info("Plugin returned TORRENT mode, routing to engine.start() for %s", task.filename)
+                log.info(
+                    "Plugin returned TORRENT mode, routing to engine.start() for %s", task.filename
+                )
                 await self.engine.start(task)
                 return
-            
+
             # For other plugin downloads (FTP), mark as complete
             task.state = DownloadState.COMPLETED
             task.downloaded = task.total_size
             self.download_completed.emit(task.id)
             log.info("Plugin download completed: %s", task.filename)
-                
+
         except PluginDependencyMissing as e:
             task.state = DownloadState.ERROR
-            install_hint = getattr(e, 'install_hint', f"pip install {e.package}")
+            install_hint = getattr(e, "install_hint", f"pip install {e.package}")
             task.error = f"Missing dependency: {e.package}. Install with: {install_hint}"
             self.download_failed.emit(task.id)
             log.error("Plugin dependency missing: %s - %s", task.filename, str(e))
@@ -555,7 +580,7 @@ class QueueManager(QObject):
                 idx = list(self._queue).index(task)
                 if idx > 0:
                     queue_list = list(self._queue)
-                    queue_list[idx], queue_list[idx-1] = queue_list[idx-1], queue_list[idx]
+                    queue_list[idx], queue_list[idx - 1] = queue_list[idx - 1], queue_list[idx]
                     self._queue = deque(queue_list)
         self._invalidate_cache()
         self.save_queue()
@@ -568,7 +593,7 @@ class QueueManager(QObject):
                 queue_list = list(self._queue)
                 idx = queue_list.index(task)
                 if idx < len(queue_list) - 1:
-                    queue_list[idx], queue_list[idx+1] = queue_list[idx+1], queue_list[idx]
+                    queue_list[idx], queue_list[idx + 1] = queue_list[idx + 1], queue_list[idx]
                     self._queue = deque(queue_list)
         self._invalidate_cache()
         self.save_queue()
@@ -586,6 +611,7 @@ class QueueManager(QObject):
     async def shuffle(self):
         """Shuffle the queue order."""
         import random
+
         async with self._lock:
             queue_list = list(self._queue)
             random.shuffle(queue_list)
@@ -596,13 +622,15 @@ class QueueManager(QObject):
     async def restart_failed(self):
         """Restart all failed downloads."""
         async with self._lock:
+            restarted_ids: set[str] = set()
             for task in self._completed:
                 if task.state == DownloadState.ERROR:
                     task.state = DownloadState.QUEUED
                     task.error = ""
                     task.retry_count = 0
                     self._queue.append(task)
-            self._completed = [t for t in self._completed if t.state != DownloadState.ERROR]
+                    restarted_ids.add(task.id)
+            self._completed = [t for t in self._completed if t.id not in restarted_ids]
         self._invalidate_cache()
         self.save_queue()
         await self._try_dispatch()

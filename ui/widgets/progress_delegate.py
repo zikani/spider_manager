@@ -1,6 +1,7 @@
 """
 progress_delegate.py - Custom progress bar cell renderer.
 """
+
 from PyQt6.QtCore import Qt, QRect, QPointF
 from PyQt6.QtGui import QPainter, QColor, QLinearGradient, QBrush
 from utils.icon_manager import icons

@@ -65,12 +65,16 @@ class AddDownloadDialog(FramelessDialog):
         layout.addWidget(QLabel("URL / Magnet / .torrent File"))
         url_row = QHBoxLayout()
         self.url_edit = QLineEdit()
-        self.url_edit.setPlaceholderText("https://…, magnet:?xt=urn:btih:…, or path/to/file.torrent")
+        self.url_edit.setPlaceholderText(
+            "https://…, magnet:?xt=urn:btih:…, or path/to/file.torrent"
+        )
         if self._initial_url:
             self.url_edit.setText(self._initial_url)
         self.url_edit.textChanged.connect(self._on_url_changed)
         self.detect_btn = QPushButton("Detect")
-        self.detect_btn.setToolTip("Detect streaming video, manifest, torrent/magnet metadata, or file info")
+        self.detect_btn.setToolTip(
+            "Detect streaming video, manifest, torrent/magnet metadata, or file info"
+        )
         self.detect_btn.clicked.connect(self._on_detect_clicked)
         self.open_torrent_btn = QPushButton("Open .torrent")
         self.open_torrent_btn.setToolTip("Select a local .torrent file")
@@ -156,6 +160,7 @@ class AddDownloadDialog(FramelessDialog):
 
     def _open_torrent_options(self):
         from ui.dialogs.protocol_options_dialog import ProtocolOptionsDialog
+
         dlg = ProtocolOptionsDialog("torrent", self)
         if self._torrent_options:
             dlg.set_options(self._torrent_options)
@@ -476,6 +481,7 @@ class AddDownloadDialog(FramelessDialog):
 
         if is_video_or_stream:
             import asyncio as _asyncio
+
             self.ok_btn.setEnabled(False)
             probed_name = "video_download"
             probed_size = 0
@@ -589,7 +595,15 @@ class AddDownloadDialog(FramelessDialog):
             url=meta["url"],
             filename=name,
             save_path=save_path,
-            category="Torrents" if is_probed_torrent else ("Video" if is_manifest_mime else category_from_metadata(name, meta.get("content_type"))),
+            category=(
+                "Torrents"
+                if is_probed_torrent
+                else (
+                    "Video"
+                    if is_manifest_mime
+                    else category_from_metadata(name, meta.get("content_type"))
+                )
+            ),
         )
         if is_probed_torrent:
             task.download_mode = "torrent"

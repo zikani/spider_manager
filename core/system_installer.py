@@ -153,7 +153,11 @@ class SystemInstaller:
 
     def _linux_desktop_path(self) -> Path:
         xdg_data = os.environ.get("XDG_DATA_HOME")
-        base = Path(xdg_data) if xdg_data and self.home_dir == Path.home() else (self.home_dir / ".local" / "share")
+        base = (
+            Path(xdg_data)
+            if xdg_data and self.home_dir == Path.home()
+            else (self.home_dir / ".local" / "share")
+        )
         return base / "applications" / DESKTOP_ID
 
     def _linux_uninstall_desktop_path(self) -> Path:
@@ -169,14 +173,22 @@ class SystemInstaller:
 
     def _linux_icon_paths(self) -> tuple[Path, Path]:
         xdg_data = os.environ.get("XDG_DATA_HOME")
-        base = Path(xdg_data) if xdg_data and self.home_dir == Path.home() else (self.home_dir / ".local" / "share")
+        base = (
+            Path(xdg_data)
+            if xdg_data and self.home_dir == Path.home()
+            else (self.home_dir / ".local" / "share")
+        )
         svg_dest = base / "icons" / "hicolor" / "scalable" / "apps" / "spider-manager.svg"
         png_dest = base / "icons" / "hicolor" / "256x256" / "apps" / "spider-manager.png"
         return svg_dest, png_dest
 
     def _linux_autostart_path(self) -> Path:
         xdg_cfg = os.environ.get("XDG_CONFIG_HOME")
-        base = Path(xdg_cfg) if xdg_cfg and self.home_dir == Path.home() else (self.home_dir / ".config")
+        base = (
+            Path(xdg_cfg)
+            if xdg_cfg and self.home_dir == Path.home()
+            else (self.home_dir / ".config")
+        )
         return base / "autostart" / DESKTOP_ID
 
     def _posix_bin_dir(self) -> Path:
@@ -188,22 +200,60 @@ class SystemInstaller:
             base = Path(app_data) if app_data else (self.home_dir / "AppData" / "Local")
             return [
                 ("chrome", base / "SpiderManager" / "NativeMessaging" / f"{HOST_NAME}.chrome.json"),
-                ("firefox", base / "SpiderManager" / "NativeMessaging" / f"{HOST_NAME}.firefox.json"),
+                (
+                    "firefox",
+                    base / "SpiderManager" / "NativeMessaging" / f"{HOST_NAME}.firefox.json",
+                ),
             ]
         if self.platform_name == "darwin":
             support = self.home_dir / "Library" / "Application Support"
             return [
-                ("chrome", support / "Google" / "Chrome" / "NativeMessagingHosts" / f"{HOST_NAME}.json"),
+                (
+                    "chrome",
+                    support / "Google" / "Chrome" / "NativeMessagingHosts" / f"{HOST_NAME}.json",
+                ),
                 ("chromium", support / "Chromium" / "NativeMessagingHosts" / f"{HOST_NAME}.json"),
                 ("edge", support / "Microsoft Edge" / "NativeMessagingHosts" / f"{HOST_NAME}.json"),
                 ("firefox", support / "Mozilla" / "NativeMessagingHosts" / f"{HOST_NAME}.json"),
             ]
         return [
-            ("chrome", self.home_dir / ".config" / "google-chrome" / "NativeMessagingHosts" / f"{HOST_NAME}.json"),
-            ("chromium", self.home_dir / ".config" / "chromium" / "NativeMessagingHosts" / f"{HOST_NAME}.json"),
-            ("brave", self.home_dir / ".config" / "BraveSoftware" / "Brave-Browser" / "NativeMessagingHosts" / f"{HOST_NAME}.json"),
-            ("edge", self.home_dir / ".config" / "microsoft-edge" / "NativeMessagingHosts" / f"{HOST_NAME}.json"),
-            ("firefox", self.home_dir / ".mozilla" / "native-messaging-hosts" / f"{HOST_NAME}.json"),
+            (
+                "chrome",
+                self.home_dir
+                / ".config"
+                / "google-chrome"
+                / "NativeMessagingHosts"
+                / f"{HOST_NAME}.json",
+            ),
+            (
+                "chromium",
+                self.home_dir
+                / ".config"
+                / "chromium"
+                / "NativeMessagingHosts"
+                / f"{HOST_NAME}.json",
+            ),
+            (
+                "brave",
+                self.home_dir
+                / ".config"
+                / "BraveSoftware"
+                / "Brave-Browser"
+                / "NativeMessagingHosts"
+                / f"{HOST_NAME}.json",
+            ),
+            (
+                "edge",
+                self.home_dir
+                / ".config"
+                / "microsoft-edge"
+                / "NativeMessagingHosts"
+                / f"{HOST_NAME}.json",
+            ),
+            (
+                "firefox",
+                self.home_dir / ".mozilla" / "native-messaging-hosts" / f"{HOST_NAME}.json",
+            ),
         ]
 
     def _windows_start_menu_dir(self) -> Path:
@@ -245,13 +295,20 @@ class SystemInstaller:
 
         browser_host = any(p.is_file() for _, p in self._browser_manifest_paths())
         protocols = bool(manifest.get("register_protocols", menu_exists))
-        installed = bool(manifest) or menu_exists or (bool(install_dir_str) and Path(install_dir_str).exists())
+        installed = (
+            bool(manifest)
+            or menu_exists
+            or (bool(install_dir_str) and Path(install_dir_str).exists())
+        )
 
         return InstallStatus(
             installed=installed,
             version=str(manifest.get("version") or APP_VERSION),
             install_dir=install_dir_str,
-            install_mode=str(manifest.get("runtime_mode") or ("not_installed" if not installed else self._detect_runtime_mode())),
+            install_mode=str(
+                manifest.get("runtime_mode")
+                or ("not_installed" if not installed else self._detect_runtime_mode())
+            ),
             menu_entry=menu_exists,
             desktop_shortcut=desktop_exists,
             protocol_handlers=protocols,
@@ -283,10 +340,14 @@ class SystemInstaller:
         created_dirs.append(str(install_dir))
 
         # Step 1: Copy / generate runtime launcher & icon assets
-        self._emit(progress_cb, 20, "Installing application runtime", "Setting up executable and icons...")
+        self._emit(
+            progress_cb, 20, "Installing application runtime", "Setting up executable and icons..."
+        )
         try:
-            exec_cmd, host_cmd, uninstall_cmd, runtime_artifacts = self._install_runtime_and_launchers(
-                install_dir, copy_runtime=options.copy_runtime_files
+            exec_cmd, host_cmd, uninstall_cmd, runtime_artifacts = (
+                self._install_runtime_and_launchers(
+                    install_dir, copy_runtime=options.copy_runtime_files
+                )
             )
             created_files.extend(runtime_artifacts)
             actions.append(f"Installed launcher & assets to {install_dir}")
@@ -302,7 +363,12 @@ class SystemInstaller:
             )
 
         # Step 2: Desktop & Menu shortcuts
-        self._emit(progress_cb, 40, "Configuring desktop & menu shortcuts", "Writing application entries...")
+        self._emit(
+            progress_cb,
+            40,
+            "Configuring desktop & menu shortcuts",
+            "Writing application entries...",
+        )
         try:
             shortcut_files = self._install_shortcuts(
                 install_dir=install_dir,
@@ -318,7 +384,12 @@ class SystemInstaller:
             errors.append(f"Shortcut setup warning: {exc}")
 
         # Step 3: URL Protocol & file associations
-        self._emit(progress_cb, 60, "Registering magnet: & .torrent handlers", "Configuring MIME & protocol associations...")
+        self._emit(
+            progress_cb,
+            60,
+            "Registering magnet: & .torrent handlers",
+            "Configuring MIME & protocol associations...",
+        )
         if options.register_protocols:
             try:
                 proto_actions = self._register_protocols(install_dir, exec_cmd)
@@ -327,17 +398,29 @@ class SystemInstaller:
                 errors.append(f"Protocol registration warning: {exc}")
 
         # Step 4: Browser Extension Native Messaging Host
-        self._emit(progress_cb, 75, "Installing browser integration bridge", "Writing NativeMessagingHosts manifests...")
+        self._emit(
+            progress_cb,
+            75,
+            "Installing browser integration bridge",
+            "Writing NativeMessagingHosts manifests...",
+        )
         if options.install_browser_host:
             try:
                 host_files = self._install_browser_host(host_cmd)
                 created_files.extend(host_files)
-                actions.append(f"Installed browser native messaging host ({len(host_files)} targets)")
+                actions.append(
+                    f"Installed browser native messaging host ({len(host_files)} targets)"
+                )
             except Exception as exc:
                 errors.append(f"Browser host setup warning: {exc}")
 
         # Step 5: PATH launcher & Autostart
-        self._emit(progress_cb, 90, "Finalizing PATH & startup integration", "Applying environment settings...")
+        self._emit(
+            progress_cb,
+            90,
+            "Finalizing PATH & startup integration",
+            "Applying environment settings...",
+        )
         if options.add_to_path:
             try:
                 path_files = self._install_path_launcher(install_dir, exec_cmd)
@@ -379,7 +462,9 @@ class SystemInstaller:
         self._write_manifest(manifest)
         actions.append(f"Saved installation manifest: {self._manifest_path}")
 
-        self._emit(progress_cb, 100, "Installation complete", f"{APP_NAME} v{APP_VERSION} is ready.")
+        self._emit(
+            progress_cb, 100, "Installation complete", f"{APP_NAME} v{APP_VERSION} is ready."
+        )
         return InstallResult(
             success=True,
             action="install",
@@ -480,12 +565,20 @@ class SystemInstaller:
             dst_appimage = install_dir / "SpiderManager.AppImage"
             if copy_runtime and Path(appimage_path).resolve() != dst_appimage.resolve():
                 shutil.copy2(appimage_path, dst_appimage)
-                dst_appimage.chmod(dst_appimage.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+                dst_appimage.chmod(
+                    dst_appimage.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+                )
                 created.append(str(dst_appimage))
             launch_target = str(dst_appimage) if dst_appimage.exists() else appimage_path
-            bin_path.write_text(f'#!/usr/bin/env sh\nexec "{launch_target}" "$@"\n', encoding="utf-8")
-            host_path.write_text(f'#!/usr/bin/env sh\nexec "{launch_target}" --native-host "$@"\n', encoding="utf-8")
-            uninstall_path.write_text(f'#!/usr/bin/env sh\nexec "{launch_target}" --uninstall "$@"\n', encoding="utf-8")
+            bin_path.write_text(
+                f'#!/usr/bin/env sh\nexec "{launch_target}" "$@"\n', encoding="utf-8"
+            )
+            host_path.write_text(
+                f'#!/usr/bin/env sh\nexec "{launch_target}" --native-host "$@"\n', encoding="utf-8"
+            )
+            uninstall_path.write_text(
+                f'#!/usr/bin/env sh\nexec "{launch_target}" --uninstall "$@"\n', encoding="utf-8"
+            )
         elif self.is_frozen_binary() and self.executable_path.is_file():
             dst_bin = install_dir / self.executable_path.name
             if copy_runtime and self.executable_path.resolve() != dst_bin.resolve():
@@ -494,8 +587,12 @@ class SystemInstaller:
                 created.append(str(dst_bin))
             target_exec = str(dst_bin if dst_bin.exists() else self.executable_path)
             bin_path.write_text(f'#!/usr/bin/env sh\nexec "{target_exec}" "$@"\n', encoding="utf-8")
-            host_path.write_text(f'#!/usr/bin/env sh\nexec "{target_exec}" --native-host "$@"\n', encoding="utf-8")
-            uninstall_path.write_text(f'#!/usr/bin/env sh\nexec "{target_exec}" --uninstall "$@"\n', encoding="utf-8")
+            host_path.write_text(
+                f'#!/usr/bin/env sh\nexec "{target_exec}" --native-host "$@"\n', encoding="utf-8"
+            )
+            uninstall_path.write_text(
+                f'#!/usr/bin/env sh\nexec "{target_exec}" --uninstall "$@"\n', encoding="utf-8"
+            )
         else:
             main_py = self.source_root / "main.py"
             py_exe = str(self.executable_path)
@@ -665,7 +762,9 @@ class SystemInstaller:
         for lnk_path, target, args in targets:
             created.append(str(lnk_path))
             if not self.dry_run:
-                self._win_create_shortcut(lnk_path, target.strip('"'), args, str(install_dir), str(ico_path))
+                self._win_create_shortcut(
+                    lnk_path, target.strip('"'), args, str(install_dir), str(ico_path)
+                )
         return created
 
     def _win_create_shortcut(
@@ -716,10 +815,16 @@ class SystemInstaller:
                     winreg.SetValueEx(k, "Publisher", 0, winreg.REG_SZ, "Spider Manager Team")
                     winreg.SetValueEx(k, "InstallLocation", 0, winreg.REG_SZ, str(install_dir))
                     winreg.SetValueEx(
-                        k, "DisplayIcon", 0, winreg.REG_SZ, str(install_dir / "resources" / "icons" / "brand" / "spider_logo.ico")
+                        k,
+                        "DisplayIcon",
+                        0,
+                        winreg.REG_SZ,
+                        str(install_dir / "resources" / "icons" / "brand" / "spider_logo.ico"),
                     )
-                    winreg.SetValueEx(k, "UninstallString", 0, winreg.REG_SZ, f'{exec_cmd} --uninstall')
-                    winreg.SetValueEx(k, "ModifyPath", 0, winreg.REG_SZ, f'{exec_cmd} --install')
+                    winreg.SetValueEx(
+                        k, "UninstallString", 0, winreg.REG_SZ, f"{exec_cmd} --uninstall"
+                    )
+                    winreg.SetValueEx(k, "ModifyPath", 0, winreg.REG_SZ, f"{exec_cmd} --install")
 
                 for subkey, desc in (
                     (r"Software\Classes\magnet", "URL:Magnet Protocol"),
@@ -742,7 +847,9 @@ class SystemInstaller:
                         winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f'{exec_cmd} "%1"')
             except Exception as exc:
                 raise RuntimeError(f"Windows registry error: {exc}") from exc
-            actions.append("Registered HKCU Uninstall entry, magnet: protocol, and .torrent/.spider associations")
+            actions.append(
+                "Registered HKCU Uninstall entry, magnet: protocol, and .torrent/.spider associations"
+            )
             return actions
 
         actions.append("Configured protocol handler metadata")
@@ -809,7 +916,9 @@ class SystemInstaller:
             try:
                 import winreg  # type: ignore
 
-                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_ALL_ACCESS) as k:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_ALL_ACCESS
+                ) as k:
                     try:
                         cur, _ = winreg.QueryValueEx(k, "Path")
                     except FileNotFoundError:
@@ -864,7 +973,9 @@ class SystemInstaller:
         elif self.platform_name == "windows" and not self.dry_run:
             import winreg  # type: ignore
 
-            with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as k:
+            with winreg.CreateKey(
+                winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run"
+            ) as k:
                 winreg.SetValueEx(k, "SpiderManager", 0, winreg.REG_SZ, exec_cmd)
         return created
 
@@ -885,7 +996,10 @@ class SystemInstaller:
                 import winreg  # type: ignore
 
                 with winreg.OpenKey(
-                    winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run", 0, winreg.KEY_ALL_ACCESS
+                    winreg.HKEY_CURRENT_USER,
+                    r"Software\Microsoft\Windows\CurrentVersion\Run",
+                    0,
+                    winreg.KEY_ALL_ACCESS,
                 ) as k:
                     winreg.DeleteValue(k, "SpiderManager")
                     removed.append("HKCU\\...\\Run\\SpiderManager")
@@ -909,7 +1023,12 @@ class SystemInstaller:
         install_dir_str = manifest.get("install_dir") or str(self.default_install_dir())
         install_dir = Path(install_dir_str)
 
-        self._emit(progress_cb, 15, "Removing shortcuts and desktop entries", "Cleaning menus and desktop...")
+        self._emit(
+            progress_cb,
+            15,
+            "Removing shortcuts and desktop entries",
+            "Cleaning menus and desktop...",
+        )
         candidates = [
             self._linux_desktop_path(),
             self._linux_uninstall_desktop_path(),
@@ -948,8 +1067,17 @@ class SystemInstaller:
                 self._win_cleanup_registry(install_dir)
                 actions.append("Cleaned Windows registry keys and protocol handlers")
 
-        self._emit(progress_cb, 55, "Cleaning protocol & browser registrations", "Updating desktop database...")
-        if self.platform_name == "linux" and not self.dry_run and shutil.which("update-desktop-database"):
+        self._emit(
+            progress_cb,
+            55,
+            "Cleaning protocol & browser registrations",
+            "Updating desktop database...",
+        )
+        if (
+            self.platform_name == "linux"
+            and not self.dry_run
+            and shutil.which("update-desktop-database")
+        ):
             subprocess.run(
                 ["update-desktop-database", str(self._linux_desktop_path().parent)],
                 check=False,
@@ -985,7 +1113,8 @@ class SystemInstaller:
         return InstallResult(
             success=len(errors) == 0,
             action="uninstall",
-            message=f"{APP_NAME} uninstalled" + (" (user settings preserved)" if keep_user_data else " completely"),
+            message=f"{APP_NAME} uninstalled"
+            + (" (user settings preserved)" if keep_user_data else " completely"),
             install_dir=str(install_dir),
             actions_taken=actions,
             errors=errors,
@@ -1007,7 +1136,9 @@ class SystemInstaller:
             ):
                 self._win_delete_tree(winreg.HKEY_CURRENT_USER, root_key)
 
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_ALL_ACCESS) as k:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_ALL_ACCESS
+            ) as k:
                 try:
                     cur, _ = winreg.QueryValueEx(k, "Path")
                     target = str(install_dir).lower()

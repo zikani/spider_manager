@@ -30,51 +30,51 @@ class ChangelogDialog(FramelessDialog):
 
     def _setup_ui(self):
         layout = self.body_layout
-        
+
         header = QLabel(f"{APP_NAME} Version History")
         header.setObjectName("dialogHeader")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(header)
-        
+
         selector_layout = QHBoxLayout()
         selector_layout.addWidget(QLabel("View version:"))
-        
+
         self.version_combo = QComboBox()
         self._populate_versions()
         self.version_combo.currentTextChanged.connect(self._load_version)
         selector_layout.addWidget(self.version_combo)
-        
+
         selector_layout.addStretch()
-        
+
         current_version_btn = QPushButton("Current Version")
         current_version_btn.clicked.connect(self._show_current_version)
         selector_layout.addWidget(current_version_btn)
-        
+
         layout.addLayout(selector_layout)
-        
+
         self.tab_widget = QTabWidget()
         self._create_tabs()
         layout.addWidget(self.tab_widget)
-        
+
         button_layout = QHBoxLayout()
-        
+
         copy_btn = QPushButton("Copy Changelog")
         copy_btn.clicked.connect(self._copy_changelog)
-        
+
         web_btn = QPushButton("View Online")
         web_btn.clicked.connect(self._open_online_changelog)
-        
+
         close_btn = QPushButton("Close")
         close_btn.setObjectName("primary")
         close_btn.clicked.connect(self.accept)
-        
+
         button_layout.addWidget(copy_btn)
         button_layout.addWidget(web_btn)
         button_layout.addStretch()
         button_layout.addWidget(close_btn)
-        
+
         layout.addLayout(button_layout)
-        
+
         self._show_current_version()
 
     def _populate_versions(self):
@@ -83,39 +83,39 @@ class ChangelogDialog(FramelessDialog):
             "1.1.0 (Current)",
             "1.0.0",
             "0.9.0 Beta",
-            "0.8.0 Alpha", 
+            "0.8.0 Alpha",
             "0.7.0 Alpha",
             "0.6.0 Alpha",
             "0.5.0 Alpha",
             "0.4.0 Alpha",
             "0.3.0 Alpha",
             "0.2.0 Alpha",
-            "0.1.0 Alpha"
+            "0.1.0 Alpha",
         ]
-        
+
         for version in versions:
             self.version_combo.addItem(version)
 
     def _create_tabs(self):
         release_notes = self._create_release_notes_tab()
         self.tab_widget.addTab(release_notes, "Release Notes")
-        
+
         features = self._create_features_tab()
         self.tab_widget.addTab(features, "Features")
-        
+
         bugfixes = self._create_bugfixes_tab()
         self.tab_widget.addTab(bugfixes, "Bug Fixes")
-        
+
         issues = self._create_known_issues_tab()
         self.tab_widget.addTab(issues, "Known Issues")
 
     def _create_release_notes_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        
+
         self.release_notes_content = QTextEdit()
         self.release_notes_content.setReadOnly(True)
         scroll.setWidget(self.release_notes_content)
@@ -125,10 +125,10 @@ class ChangelogDialog(FramelessDialog):
     def _create_features_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        
+
         self.features_content = QTextEdit()
         self.features_content.setReadOnly(True)
         scroll.setWidget(self.features_content)
@@ -138,10 +138,10 @@ class ChangelogDialog(FramelessDialog):
     def _create_bugfixes_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        
+
         self.bugfixes_content = QTextEdit()
         self.bugfixes_content.setReadOnly(True)
         scroll.setWidget(self.bugfixes_content)
@@ -151,10 +151,10 @@ class ChangelogDialog(FramelessDialog):
     def _create_known_issues_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        
+
         self.issues_content = QTextEdit()
         self.issues_content.setReadOnly(True)
         scroll.setWidget(self.issues_content)
@@ -169,23 +169,23 @@ class ChangelogDialog(FramelessDialog):
     def _load_version(self, version_text):
         """Load changelog for selected version."""
         version = version_text.replace(" (Current)", "").replace(" Beta", "").replace(" Alpha", "")
-        
+
         changelog_data = self._get_changelog_data(version)
-        
+
         self.release_notes_content.setHtml(changelog_data["release_notes"])
-        
+
         features_html = "<h2>New Features</h2><ul>"
         for feature in changelog_data["features"]:
             features_html += f"<li>{feature}</li>"
         features_html += "</ul>"
         self.features_content.setHtml(features_html)
-        
+
         fixes_html = "<h2>Bug Fixes</h2><ul>"
         for fix in changelog_data["bugfixes"]:
             fixes_html += f"<li>{fix}</li>"
         fixes_html += "</ul>"
         self.bugfixes_content.setHtml(fixes_html)
-        
+
         issues_html = "<h2>Known Issues</h2><ul>"
         for issue in changelog_data["known_issues"]:
             issues_html += f"<li>{issue}</li>"
@@ -232,7 +232,7 @@ class ChangelogDialog(FramelessDialog):
                     "Automatic temporary file cleanup on startup",
                     "Improved URL validation and HTML entity decoding",
                     "Better protocol detection and prioritization",
-                    "Enhanced browser extension integration"
+                    "Enhanced browser extension integration",
                 ],
                 "bugfixes": [
                     "Fixed UI bugs in theme rendering",
@@ -242,14 +242,14 @@ class ChangelogDialog(FramelessDialog):
                     "Fixed plugin dependency error reporting",
                     "Improved logging for better error tracking",
                     "Fixed categorization edge cases",
-                    "Resolved streaming detection false positives"
+                    "Resolved streaming detection false positives",
                 ],
                 "known_issues": [
                     "Some video sites may require periodic plugin updates",
                     "Very high-speed connections (>1Gbps) may show inaccurate speeds",
                     "System tray icon may not appear on some Linux desktops",
-                    "Network drives may have slower performance than local storage"
-                ]
+                    "Network drives may have slower performance than local storage",
+                ],
             },
             "1.0.0": {
                 "release_notes": """
@@ -291,7 +291,7 @@ class ChangelogDialog(FramelessDialog):
                     "Resume support for interrupted downloads",
                     "System tray integration for background operation",
                     "Comprehensive statistics and reporting",
-                    "Cross-platform compatibility (Windows, macOS, Linux)"
+                    "Cross-platform compatibility (Windows, macOS, Linux)",
                 ],
                 "bugfixes": [
                     "Fixed memory leak in long-running downloads",
@@ -303,14 +303,14 @@ class ChangelogDialog(FramelessDialog):
                     "Fixed scheduler not working on some systems",
                     "Corrected progress bar display for large files",
                     "Fixed clipboard monitor consuming excessive CPU",
-                    "Resolved issue with plugin loading failures"
+                    "Resolved issue with plugin loading failures",
                 ],
                 "known_issues": [
                     "Some video sites may require periodic plugin updates",
                     "Very high-speed connections (>1Gbps) may show inaccurate speeds",
                     "System tray icon may not appear on some Linux desktops",
-                    "Network drives may have slower performance than local storage"
-                ]
+                    "Network drives may have slower performance than local storage",
+                ],
             },
             "0.9.0": {
                 "release_notes": """
@@ -327,19 +327,19 @@ class ChangelogDialog(FramelessDialog):
                     "Full scheduler implementation",
                     "Advanced bandwidth controls",
                     "Comprehensive settings system",
-                    "Built-in help documentation"
+                    "Built-in help documentation",
                 ],
                 "bugfixes": [
                     "Fixed download queue corruption",
                     "Resolved UI threading issues",
                     "Fixed memory management problems",
-                    "Corrected configuration saving"
+                    "Corrected configuration saving",
                 ],
                 "known_issues": [
                     "Some edge cases in URL parsing",
                     "Occasional UI lag on startup",
-                    "Limited video format support"
-                ]
+                    "Limited video format support",
+                ],
             },
             "0.8.0": {
                 "release_notes": """
@@ -354,21 +354,21 @@ class ChangelogDialog(FramelessDialog):
                     "Initial plugin system implementation",
                     "Basic scheduler functionality",
                     "Enhanced download engine",
-                    "Improved UI responsiveness"
+                    "Improved UI responsiveness",
                 ],
                 "bugfixes": [
                     "Fixed download resume issues",
                     "Resolved UI freezing problems",
-                    "Fixed memory leaks"
+                    "Fixed memory leaks",
                 ],
                 "known_issues": [
                     "Plugin system still experimental",
                     "Scheduler limited functionality",
-                    "Some UI inconsistencies"
-                ]
-            }
+                    "Some UI inconsistencies",
+                ],
+            },
         }
-        
+
         default_data = {
             "release_notes": f"""
             <h2>Spider Manager {version}</h2>
@@ -376,16 +376,18 @@ class ChangelogDialog(FramelessDialog):
             """,
             "features": ["No new features documented for this version"],
             "bugfixes": ["No bug fixes documented for this version"],
-            "known_issues": ["No known issues documented for this version"]
+            "known_issues": ["No known issues documented for this version"],
         }
-        
+
         return changelog.get(version, default_data)
 
     def _copy_changelog(self):
         """Copy current changelog to clipboard."""
         current_version = self.version_combo.currentText().replace(" (Current)", "")
-        changelog_data = self._get_changelog_data(current_version.replace(" Beta", "").replace(" Alpha", ""))
-        
+        changelog_data = self._get_changelog_data(
+            current_version.replace(" Beta", "").replace(" Alpha", "")
+        )
+
         changelog_text = f"""{APP_NAME} Changelog - {current_version}
 
 {changelog_data["release_notes"].replace("<h2>", "").replace("</h2>", "").replace("<p>", "").replace("</p>", "").replace("<b>", "").replace("</b>", "").replace("<h3>", "").replace("</h3>", "").replace("<ul>", "").replace("</ul>", "").replace("<li>", "• ").replace("</li>", "")}
@@ -399,11 +401,12 @@ Bug Fixes:
 Known Issues:
 {chr(10).join(f"• {issue}" for issue in changelog_data["known_issues"])}
 """
-        
+
         from PyQt6.QtWidgets import QApplication
+
         clipboard = QApplication.clipboard()
         clipboard.setText(changelog_text)
-        
+
         FramelessMessageBox.information(self, "Changelog Copied", "Changelog copied to clipboard.")
 
     def _open_online_changelog(self):

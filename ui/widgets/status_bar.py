@@ -74,9 +74,7 @@ class DownloadStatusBar(QStatusBar):
         self._ok_label.setText(f"{stats.get('completed', 0)} completed")
         spd = float(stats.get("total_speed", 0) or 0)
         self.speed_label.setText(
-            f"↓ {humanize.naturalsize(spd, binary=True)}/s"
-            if spd > 0
-            else "↓ 0 B/s"
+            f"↓ {humanize.naturalsize(spd, binary=True)}/s" if spd > 0 else "↓ 0 B/s"
         )
         self._download_path = download_path
 

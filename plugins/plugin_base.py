@@ -12,6 +12,7 @@ v0.0.3 improvements over v0.0.2:
   • PluginRegistry.process_streaming() — dedicated streaming dispatch
   • Better error hierarchy: PluginStreamError, PluginTimeoutError
 """
+
 from __future__ import annotations
 
 import time
@@ -25,57 +26,62 @@ from utils.logger import get_logger
 log = get_logger(__name__)
 
 
-
 class PluginCapability(Flag):
     """Bit-flags advertising what a plugin can do."""
-    NONE                 = 0
-    RESUMABLE            = auto()
-    PLAYLIST             = auto()
-    AUTH_REQUIRED        = auto()
-    STREAMING            = auto()
-    STREAMING_HLS        = auto()
-    STREAMING_DASH       = auto()
-    STREAMING_LIVE       = auto()
-    METADATA_ONLY        = auto()
-    CHECKSUM             = auto()
-    SUBTITLE             = auto()
-    THUMBNAIL            = auto()
-    DIRECT_DOWNLOAD      = auto()
-    FRAGMENT_DOWNLOAD    = auto()
 
+    NONE = 0
+    RESUMABLE = auto()
+    PLAYLIST = auto()
+    AUTH_REQUIRED = auto()
+    STREAMING = auto()
+    STREAMING_HLS = auto()
+    STREAMING_DASH = auto()
+    STREAMING_LIVE = auto()
+    METADATA_ONLY = auto()
+    CHECKSUM = auto()
+    SUBTITLE = auto()
+    THUMBNAIL = auto()
+    DIRECT_DOWNLOAD = auto()
+    FRAGMENT_DOWNLOAD = auto()
 
 
 class PluginError(Exception):
     """Base exception for all plugin failures."""
 
+
 class PluginNotApplicable(PluginError):
     """Raised when no plugin can handle a URL."""
 
+
 class PluginDependencyMissing(PluginError):
     """Raised when a required third-party package is absent."""
+
     def __init__(self, package: str, install_hint: str = ""):
         self.package = package
         self.install_hint = install_hint
         super().__init__(
-            f"Required package '{package}' is not installed. "
-            f"Run: pip install {package}"
+            f"Required package '{package}' is not installed. " f"Run: pip install {package}"
         )
+
 
 class PluginAuthError(PluginError):
     """Raised when authentication credentials are missing or rejected."""
 
+
 class PluginNetworkError(PluginError):
     """Raised on network-level failures inside the plugin."""
+
 
 class PluginStreamError(PluginError):
     """Raised when a streaming manifest cannot be parsed or fetched."""
 
+
 class PluginTimeoutError(PluginError):
     """Raised when a plugin operation times out."""
 
+
 class PluginGeoBlockedError(PluginError):
     """Raised when content is geo-restricted and bypass failed."""
-
 
 
 class DownloadMode(Enum):
@@ -83,14 +89,14 @@ class DownloadMode(Enum):
     Tells the download engine which strategy to use.
     Attached to every PluginResult so the engine doesn't have to guess.
     """
-    DIRECT      = "direct"
-    STREAM_HLS  = "stream_hls"
-    STREAM_DASH = "stream_dash"
-    YTDLP       = "ytdlp"
-    BROWSER     = "browser"
-    BLOB        = "blob"
-    TORRENT     = "torrent"
 
+    DIRECT = "direct"
+    STREAM_HLS = "stream_hls"
+    STREAM_DASH = "stream_dash"
+    YTDLP = "ytdlp"
+    BROWSER = "browser"
+    BLOB = "blob"
+    TORRENT = "torrent"
 
 
 @dataclass
@@ -99,6 +105,7 @@ class MediaFormat:
     Describes one available format variant for a media URL.
     e.g. '1080p MP4 (H.264+AAC, 2.1 GB)'
     """
+
     format_id: str
     label: str
     ext: str
@@ -137,14 +144,15 @@ class MediaFormat:
             parts.append(f"({self.resolution})")
         if self.filesize:
             from utils.file_utils import human_size
+
             parts.append(human_size(self.filesize))
         return " ".join(parts)
-
 
 
 @dataclass
 class StreamSegment:
     """Represents a single fragment / segment in an HLS or DASH stream."""
+
     url: str
     index: int = 0
     duration_sec: float = 0.0
@@ -154,14 +162,14 @@ class StreamSegment:
     is_init_segment: bool = False
 
 
-
 @dataclass
 class PluginResult:
     """
     Typed, validated descriptor returned from SpiderPlugin.process().
     Everything the download engine needs is here.
     """
-    url:      str
+
+    url: str
     filename: str
 
     download_mode: DownloadMode = DownloadMode.DIRECT
@@ -207,16 +215,13 @@ class PluginResult:
     source_user_agent: str = ""
     source_url: str = ""
 
-
     def __post_init__(self) -> None:
         if not self.url:
             raise ValueError("PluginResult.url must not be empty")
         if not self.filename:
             raise ValueError("PluginResult.filename must not be empty")
         if self.expected_checksum and ":" not in self.expected_checksum:
-            raise ValueError(
-                "expected_checksum must be 'algo:hexdigest', e.g. 'sha256:abcdef…'"
-            )
+            raise ValueError("expected_checksum must be 'algo:hexdigest', e.g. 'sha256:abcdef…'")
         if self.download_mode == DownloadMode.DIRECT:
             self.download_mode = self._infer_download_mode()
 
@@ -234,13 +239,13 @@ class PluginResult:
             return DownloadMode.BLOB
         return DownloadMode.DIRECT
 
-
     @property
     def is_streaming(self) -> bool:
         return self.download_mode in (
-            DownloadMode.STREAM_HLS, DownloadMode.STREAM_DASH, DownloadMode.BLOB
+            DownloadMode.STREAM_HLS,
+            DownloadMode.STREAM_DASH,
+            DownloadMode.BLOB,
         )
-
 
     def to_task_kwargs(self) -> dict:
         """
@@ -248,6 +253,7 @@ class PluginResult:
         Merges cookies into the headers dict automatically.
         """
         from utils.mime_detector import category_from_filename
+
         merged_headers = dict(self.headers)
         if self.cookies:
             cookie_str = "; ".join(f"{k}={v}" for k, v in self.cookies.items())
@@ -256,13 +262,13 @@ class PluginResult:
             merged_headers.setdefault("Referer", self.referrer)
 
         kwargs = {
-            "url":               self.url,
-            "filename":          self.filename,
-            "category":          category_from_filename(self.filename),
-            "referrer":          self.referrer,
-            "headers":           merged_headers,
+            "url": self.url,
+            "filename": self.filename,
+            "category": category_from_filename(self.filename),
+            "referrer": self.referrer,
+            "headers": merged_headers,
             "expected_checksum": self.expected_checksum,
-            "download_mode":     self.download_mode.value,
+            "download_mode": self.download_mode.value,
         }
         if self.secondary_url:
             kwargs["secondary_url"] = self.secondary_url
@@ -276,22 +282,24 @@ class PluginResult:
             kwargs["source_url"] = self.source_url
 
         if self.is_streaming:
-            kwargs.update({
-                "stream_manifest_url": self.stream_manifest_url or self.url,
-                "stream_type":         self.stream_type,
-                "stream_duration_sec": self.stream_duration_sec,
-                "is_live":             self.is_live,
-            })
+            kwargs.update(
+                {
+                    "stream_manifest_url": self.stream_manifest_url or self.url,
+                    "stream_type": self.stream_type,
+                    "stream_duration_sec": self.stream_duration_sec,
+                    "is_live": self.is_live,
+                }
+            )
             if self.stream_segments:
                 kwargs["stream_segments"] = [
                     {
-                        "url":       s.url,
-                        "index":     s.index,
-                        "duration":  s.duration_sec,
+                        "url": s.url,
+                        "index": s.index,
+                        "duration": s.duration_sec,
                         "byterange": s.byterange,
-                        "key_url":   s.encryption_key_url,
-                        "iv":        s.encryption_iv,
-                        "is_init":   s.is_init_segment,
+                        "key_url": s.encryption_key_url,
+                        "iv": s.encryption_iv,
+                        "is_init": s.is_init_segment,
                     }
                     for s in self.stream_segments
                 ]
@@ -302,8 +310,9 @@ class PluginResult:
         fmt = f" format={self.chosen_format.label!r}" if self.chosen_format else ""
         size_s = f" size={self.size:,}B" if self.size else ""
         mode = f" mode={self.download_mode.value}"
-        return f"<PluginResult plugin={self.plugin_name!r} file={self.filename!r}{fmt}{size_s}{mode}>"
-
+        return (
+            f"<PluginResult plugin={self.plugin_name!r} file={self.filename!r}{fmt}{size_s}{mode}>"
+        )
 
 
 @dataclass
@@ -312,29 +321,30 @@ class PluginContext:
     Snapshot of runtime preferences passed to every plugin invocation.
     Built automatically from the global Settings singleton via from_settings().
     """
-    proxy:                     Optional[str] = None
-    user_agent:                str           = ""
-    preferred_ext:             str           = "mp4"
-    preferred_quality:         str           = "best"
-    embed_subs:                bool          = False
-    write_thumbnail:           bool          = False
-    cookies_file:              Optional[str] = None
-    output_dir:                str           = ""
 
-    max_concurrent_fragments:  int           = 4
-    stream_segment_timeout:    float         = 30.0
-    prefer_native_hls:         bool          = False
-    hls_use_mpegts:            bool          = True
-    dash_prefer_audio_lang:    str           = "en"
-    ffmpeg_path:               Optional[str] = None
-    stream_retry_count:        int           = 3
+    proxy: Optional[str] = None
+    user_agent: str = ""
+    preferred_ext: str = "mp4"
+    preferred_quality: str = "best"
+    embed_subs: bool = False
+    write_thumbnail: bool = False
+    cookies_file: Optional[str] = None
+    output_dir: str = ""
 
-    user_cookie:               str           = ""
-    client_profile:            str           = "auto"
-    verify_ssl:                bool          = True
-    use_system_dns:            bool          = True
-    source_user_agent:         str           = ""
-    selected_format_id:        str           = ""
+    max_concurrent_fragments: int = 4
+    stream_segment_timeout: float = 30.0
+    prefer_native_hls: bool = False
+    hls_use_mpegts: bool = True
+    dash_prefer_audio_lang: str = "en"
+    ffmpeg_path: Optional[str] = None
+    stream_retry_count: int = 3
+
+    user_cookie: str = ""
+    client_profile: str = "auto"
+    verify_ssl: bool = True
+    use_system_dns: bool = True
+    source_user_agent: str = ""
+    selected_format_id: str = ""
 
     extra: dict = field(default_factory=dict)
 
@@ -343,29 +353,29 @@ class PluginContext:
         """Build a PluginContext from the global Settings singleton."""
         from config.settings import get_settings
         from utils.network_utils import current_proxy, default_user_agent
+
         s = get_settings()
         return cls(
-            proxy                    = current_proxy(),
-            user_agent               = default_user_agent(),
-            preferred_ext            = s.get("preferred_video_ext", "mp4"),
-            preferred_quality        = s.get("preferred_quality", "best"),
-            embed_subs               = s.get("embed_subtitles", False),
-            write_thumbnail          = s.get("write_thumbnail", False),
-            cookies_file             = s.get("cookies_file") or None,
-            output_dir               = s.get("download_path", ""),
-            max_concurrent_fragments = s.get("max_concurrent_fragments", 4),
-            stream_segment_timeout   = s.get("stream_segment_timeout", 30.0),
-            prefer_native_hls        = s.get("prefer_native_hls", False),
-            hls_use_mpegts           = s.get("hls_use_mpegts", True),
-            dash_prefer_audio_lang   = s.get("dash_prefer_audio_lang", "en"),
-            ffmpeg_path              = s.get("ffmpeg_path") or None,
-            stream_retry_count       = s.get("stream_retry_count", 3),
-            user_cookie              = s.get("user_cookie", ""),
-            client_profile           = s.get("client_profile", "auto"),
-            verify_ssl               = bool(s.get("verify_ssl", True)),
-            use_system_dns           = bool(s.get("use_system_dns", True)),
+            proxy=current_proxy(),
+            user_agent=default_user_agent(),
+            preferred_ext=s.get("preferred_video_ext", "mp4"),
+            preferred_quality=s.get("preferred_quality", "best"),
+            embed_subs=s.get("embed_subtitles", False),
+            write_thumbnail=s.get("write_thumbnail", False),
+            cookies_file=s.get("cookies_file") or None,
+            output_dir=s.get("download_path", ""),
+            max_concurrent_fragments=s.get("max_concurrent_fragments", 4),
+            stream_segment_timeout=s.get("stream_segment_timeout", 30.0),
+            prefer_native_hls=s.get("prefer_native_hls", False),
+            hls_use_mpegts=s.get("hls_use_mpegts", True),
+            dash_prefer_audio_lang=s.get("dash_prefer_audio_lang", "en"),
+            ffmpeg_path=s.get("ffmpeg_path") or None,
+            stream_retry_count=s.get("stream_retry_count", 3),
+            user_cookie=s.get("user_cookie", ""),
+            client_profile=s.get("client_profile", "auto"),
+            verify_ssl=bool(s.get("verify_ssl", True)),
+            use_system_dns=bool(s.get("use_system_dns", True)),
         )
-
 
 
 class SpiderPlugin(ABC):
@@ -375,7 +385,6 @@ class SpiderPlugin(ABC):
     Minimal implementation: name, description, can_handle(), process().
     Everything else has a sensible default.
     """
-
 
     @property
     @abstractmethod
@@ -395,7 +404,6 @@ class SpiderPlugin(ABC):
     def author(self) -> str:
         return ""
 
-
     @property
     def capabilities(self) -> PluginCapability:
         """Override to advertise supported features."""
@@ -410,13 +418,11 @@ class SpiderPlugin(ABC):
         """
         return 50
 
-
     @abstractmethod
     def can_handle(self, url: str) -> bool:
         """
         Fast check (no network) — return True if this plugin handles `url`.
         """
-
 
     @abstractmethod
     async def process(self, url: str, ctx: PluginContext) -> PluginResult:
@@ -434,7 +440,6 @@ class SpiderPlugin(ABC):
             PluginError subclass on failure.
         """
 
-
     async def resolve_stream_segments(
         self, manifest_url: str, ctx: PluginContext
     ) -> list[StreamSegment]:
@@ -445,19 +450,14 @@ class SpiderPlugin(ABC):
         """
         return []
 
-    async def get_best_stream_variant(
-        self, manifest_url: str, ctx: PluginContext
-    ) -> Optional[str]:
+    async def get_best_stream_variant(self, manifest_url: str, ctx: PluginContext) -> Optional[str]:
         """
         For HLS/DASH master playlists, return the best variant URL
         based on ctx.preferred_quality. Returns None to let the engine decide.
         """
         return None
 
-
-    async def preferred_formats(
-        self, url: str, ctx: PluginContext
-    ) -> list[MediaFormat]:
+    async def preferred_formats(self, url: str, ctx: PluginContext) -> list[MediaFormat]:
         """Return available formats without downloading. Override in media plugins."""
         return []
 
@@ -495,7 +495,6 @@ class SpiderPlugin(ABC):
             return min(video, key=lambda f: (f.height, f.audio_bitrate))
         return max(video, key=lambda f: (f.height, f.audio_bitrate))
 
-
     def on_start(self, url: str, ctx: PluginContext) -> None:
         """Called just before process(). E.g. refresh OAuth token."""
 
@@ -505,10 +504,7 @@ class SpiderPlugin(ABC):
     def on_failure(self, url: str, error: Exception) -> None:
         """Called when process() raises."""
 
-
-    async def run(
-        self, url: str, ctx: Optional[PluginContext] = None
-    ) -> PluginResult:
+    async def run(self, url: str, ctx: Optional[PluginContext] = None) -> PluginResult:
         """
         Fire lifecycle hooks, call process(), stamp result, log timing.
         Prefer calling this over process() directly.
@@ -537,7 +533,6 @@ class SpiderPlugin(ABC):
         )
 
 
-
 class PluginRegistry:
     """
     Global singleton managing all registered SpiderPlugin instances.
@@ -557,7 +552,6 @@ class PluginRegistry:
         if cls._singleton is None:
             cls._singleton = cls()
         return cls._singleton
-
 
     def register(self, plugin: SpiderPlugin) -> None:
         """Register. Duplicate names are silently replaced."""
@@ -580,7 +574,6 @@ class PluginRegistry:
     @property
     def all(self) -> list[SpiderPlugin]:
         return list(self._plugins)
-
 
     def find(self, url: str) -> Optional[SpiderPlugin]:
         """Highest-priority plugin that can_handle(url), or None."""
@@ -616,13 +609,11 @@ class PluginRegistry:
             | PluginCapability.FRAGMENT_DOWNLOAD
         )
         candidates = self.find_all(url)
-        streaming  = [p for p in candidates if p.capabilities & streaming_caps]
-        rest       = [p for p in candidates if p not in streaming]
+        streaming = [p for p in candidates if p.capabilities & streaming_caps]
+        rest = [p for p in candidates if p not in streaming]
         return streaming + rest
 
-    async def process(
-        self, url: str, ctx: Optional[PluginContext] = None
-    ) -> PluginResult:
+    async def process(self, url: str, ctx: Optional[PluginContext] = None) -> PluginResult:
         """
         Dispatch to the best plugin. Falls through to the next on failure.
         Raises PluginNotApplicable if nothing matches.
@@ -638,7 +629,9 @@ class PluginRegistry:
             except PluginError as exc:
                 log.warning(
                     "Plugin '%s' failed for %s: %s — trying next",
-                    plugin.name, url, exc,
+                    plugin.name,
+                    url,
+                    exc,
                 )
                 last_err = exc
 
@@ -669,24 +662,26 @@ class PluginRegistry:
             except PluginError as exc:
                 log.warning(
                     "Streaming plugin '%s' failed for %s: %s — trying next",
-                    plugin.name, url, exc,
+                    plugin.name,
+                    url,
+                    exc,
                 )
                 last_err = exc
 
         raise last_err or PluginNotApplicable(url)
 
-
     def load_defaults(self) -> None:
         """Instantiate and register all built-in plugins."""
         for cls_path in [
-            ("plugins.yt_dlp_plugin",      "YtDlpPlugin"),
-            ("plugins.browser_extension",   "BrowserExtensionPlugin"),
-            ("plugins.ftp_plugin",          "FTPPlugin"),
-            ("plugins.torrent_plugin",      "TorrentPlugin"),
+            ("plugins.yt_dlp_plugin", "YtDlpPlugin"),
+            ("plugins.browser_extension", "BrowserExtensionPlugin"),
+            ("plugins.ftp_plugin", "FTPPlugin"),
+            ("plugins.torrent_plugin", "TorrentPlugin"),
         ]:
             mod_name, cls_name = cls_path
             try:
                 import importlib
+
                 mod = importlib.import_module(mod_name)
                 self.register(getattr(mod, cls_name)())
             except Exception as exc:

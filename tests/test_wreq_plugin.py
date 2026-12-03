@@ -88,7 +88,10 @@ class _LocalTestHandler(BaseHTTPRequestHandler):
                 self.send_header("Content-Range", "bytes 1-1/10")
                 self.send_header("Content-Length", "1")
                 self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Content-Disposition", "attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95%20file.mp4")
+                self.send_header(
+                    "Content-Disposition",
+                    "attachment; filename*=UTF-8''%E6%B5%8B%E8%AF%95%20file.mp4",
+                )
                 self.end_headers()
                 self.wfile.write(b"1")
                 return
@@ -108,7 +111,7 @@ class _LocalTestHandler(BaseHTTPRequestHandler):
                 start = int(s_str) if s_str else 0
                 end = int(e_str) if e_str else len(payload) - 1
                 end = min(end, len(payload) - 1)
-                slice_bytes = payload[start:end + 1]
+                slice_bytes = payload[start : end + 1]
                 self.send_response(206)
                 self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
                 self.send_header("Content-Length", str(len(slice_bytes)))
@@ -133,10 +136,12 @@ class _LocalTestHandler(BaseHTTPRequestHandler):
     def do_POST(self):
         length = int(self.headers.get("Content-Length", "0") or 0)
         raw = self.rfile.read(length) if length > 0 else b""
-        resp = json.dumps({
-            "body": raw.decode("utf-8", errors="replace"),
-            "ua": self.headers.get("User-Agent", ""),
-        }).encode()
+        resp = json.dumps(
+            {
+                "body": raw.decode("utf-8", errors="replace"),
+                "ua": self.headers.get("User-Agent", ""),
+            }
+        ).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(resp)))
@@ -165,7 +170,9 @@ def test_wreq_available_and_emulation_matching():
         wreq.Emulation,
     )
     assert isinstance(
-        match_emulation_from_ua("Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0"),
+        match_emulation_from_ua(
+            "Mozilla/5.0 (X11; Linux x86_64; rv:136.0) Gecko/20100101 Firefox/136.0"
+        ),
         wreq.Emulation,
     )
     assert isinstance(
@@ -336,7 +343,11 @@ async def test_ytdlp_plugin_process_retries_youtube_antibot():
         res = await plugin.process("https://www.youtube.com/watch?v=jNQXAC9IVRw", ctx)
 
     assert len(calls) == 2
-    assert calls[1]["extractor_args"]["youtube"]["player_client"] == ["tv", "web_safari", "android_vr"]
+    assert calls[1]["extractor_args"]["youtube"]["player_client"] == [
+        "tv",
+        "web_safari",
+        "android_vr",
+    ]
     assert res.title == "Me at the zoo"
     YtDlpPlugin.clear_cache()
 
@@ -373,7 +384,11 @@ def test_wreq_profiles_identity_presets_and_header_filtering():
 
     # When emulating a browser without preserved source UA, strip conflicting User-Agent & sec-ch-ua*
     sanitized = prepare_request_headers(
-        {"User-Agent": "Spider-Manager/1.0", "sec-ch-ua-platform": '"Linux"', "Referer": "https://example.com"},
+        {
+            "User-Agent": "Spider-Manager/1.0",
+            "sec-ch-ua-platform": '"Linux"',
+            "Referer": "https://example.com",
+        },
         emulation=default_emulation(),
         source_user_agent="",
     )
@@ -406,8 +421,10 @@ async def test_wreq_probe_rfc2231_and_cf_mitigated_permanent_error(local_server)
     assert exc_info.value.cf_mitigated is True
 
     with pytest.raises(WreqPermanentError):
+
         async def _noop(_c):
             return None
+
         await wreq_stream_download(f"{local_server}/cf-challenge", _noop)
 
 
@@ -419,7 +436,9 @@ def test_user_cookie_to_netscape_and_format_pair_selection():
         is_url_fresh,
     )
 
-    cookie_io = cookies_from_header_string("Cookie: SID=abc123; HSID=xyz789", url="https://www.youtube.com/watch?v=1")
+    cookie_io = cookies_from_header_string(
+        "Cookie: SID=abc123; HSID=xyz789", url="https://www.youtube.com/watch?v=1"
+    )
     assert cookie_io is not None
     content = cookie_io.getvalue()
     assert ".youtube.com\tTRUE\t/\tTRUE" in content
@@ -430,11 +449,64 @@ def test_user_cookie_to_netscape_and_format_pair_selection():
     assert is_url_fresh(f"https://example.com/v?expire={int(now + 30)}", now=now) is False
 
     formats = [
-        {"format_id": "137", "url": f"https://cdn.example/v1080_h264?expire={int(now + 3600)}", "protocol": "https", "ext": "mp4", "height": 1080, "fps": 30, "vcodec": "avc1.640028", "acodec": "none", "tbr": 3000, "filesize": 5000},
-        {"format_id": "248", "url": f"https://cdn.example/v1080_vp9?expire={int(now + 3600)}", "protocol": "https", "ext": "webm", "height": 1080, "fps": 30, "vcodec": "vp9", "acodec": "none", "tbr": 2500, "filesize": 4000},
-        {"format_id": "313", "url": f"https://cdn.example/v2160_av1?expire={int(now + 3600)}", "protocol": "https", "ext": "mp4", "height": 2160, "fps": 60, "vcodec": "av01.0.12M.08", "acodec": "none", "tbr": 8000, "filesize": 12000},
-        {"format_id": "140", "url": f"https://cdn.example/a_aac?expire={int(now + 3600)}", "protocol": "https", "ext": "m4a", "vcodec": "none", "acodec": "mp4a.40.2", "abr": 128, "language": "en", "filesize": 1000},
-        {"format_id": "251", "url": f"https://cdn.example/a_opus?expire={int(now + 3600)}", "protocol": "https", "ext": "webm", "vcodec": "none", "acodec": "opus", "abr": 160, "language": "en", "filesize": 1200},
+        {
+            "format_id": "137",
+            "url": f"https://cdn.example/v1080_h264?expire={int(now + 3600)}",
+            "protocol": "https",
+            "ext": "mp4",
+            "height": 1080,
+            "fps": 30,
+            "vcodec": "avc1.640028",
+            "acodec": "none",
+            "tbr": 3000,
+            "filesize": 5000,
+        },
+        {
+            "format_id": "248",
+            "url": f"https://cdn.example/v1080_vp9?expire={int(now + 3600)}",
+            "protocol": "https",
+            "ext": "webm",
+            "height": 1080,
+            "fps": 30,
+            "vcodec": "vp9",
+            "acodec": "none",
+            "tbr": 2500,
+            "filesize": 4000,
+        },
+        {
+            "format_id": "313",
+            "url": f"https://cdn.example/v2160_av1?expire={int(now + 3600)}",
+            "protocol": "https",
+            "ext": "mp4",
+            "height": 2160,
+            "fps": 60,
+            "vcodec": "av01.0.12M.08",
+            "acodec": "none",
+            "tbr": 8000,
+            "filesize": 12000,
+        },
+        {
+            "format_id": "140",
+            "url": f"https://cdn.example/a_aac?expire={int(now + 3600)}",
+            "protocol": "https",
+            "ext": "m4a",
+            "vcodec": "none",
+            "acodec": "mp4a.40.2",
+            "abr": 128,
+            "language": "en",
+            "filesize": 1000,
+        },
+        {
+            "format_id": "251",
+            "url": f"https://cdn.example/a_opus?expire={int(now + 3600)}",
+            "protocol": "https",
+            "ext": "webm",
+            "vcodec": "none",
+            "acodec": "opus",
+            "abr": 160,
+            "language": "en",
+            "filesize": 1200,
+        },
     ]
 
     best_pair = build_format_pair(formats, preferred_quality="best", preferred_ext="mp4")
@@ -507,6 +579,7 @@ async def test_run_ytdlp_split_reextracts_expired_and_merges(local_server, tmp_p
     )
 
     from plugins.plugin_base import DownloadMode, PluginResult
+
     reextracted = PluginResult(
         url=f"{local_server}/track-video?expire={fresh_ts}",
         secondary_url=f"{local_server}/track-audio?expire={fresh_ts}",
@@ -525,7 +598,9 @@ async def test_run_ytdlp_split_reextracts_expired_and_merges(local_server, tmp_p
         Path(out_path).write_bytes(v_bytes + b"+" + a_bytes)
 
     with (
-        patch("plugins.yt_dlp_plugin.YtDlpPlugin.process", new=AsyncMock(return_value=reextracted)) as mock_proc,
+        patch(
+            "plugins.yt_dlp_plugin.YtDlpPlugin.process", new=AsyncMock(return_value=reextracted)
+        ) as mock_proc,
         patch("core.download_engine.ffmpeg_merge_av_tracks", side_effect=fake_merge),
     ):
         await engine.start(task)
@@ -537,4 +612,3 @@ async def test_run_ytdlp_split_reextracts_expired_and_merges(local_server, tmp_p
     assert out.exists()
     assert out.read_bytes() == b"track-video-payload+track-audio-payload"
     await engine.close()
-

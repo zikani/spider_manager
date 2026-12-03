@@ -160,7 +160,7 @@ class SpiderMainWindow(QMainWindow):
 
         controls_layout = QHBoxLayout()
         controls_layout.setSpacing(6)
-        
+
         self.minimize_btn = QLabel("−")
         self.minimize_btn.setFixedSize(26, 26)
         self.minimize_btn.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -181,7 +181,7 @@ class SpiderMainWindow(QMainWindow):
         self.minimize_btn.setToolTip("Minimize")
         self.minimize_btn.mousePressEvent = self.minimize_window
         controls_layout.addWidget(self.minimize_btn)
-        
+
         self.maximize_btn = QLabel("□")
         self.maximize_btn.setFixedSize(26, 26)
         self.maximize_btn.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -202,7 +202,7 @@ class SpiderMainWindow(QMainWindow):
         self.maximize_btn.setToolTip("Maximize / Restore")
         self.maximize_btn.mousePressEvent = self.toggle_maximize
         controls_layout.addWidget(self.maximize_btn)
-        
+
         self.close_btn = QLabel("✕")
         self.close_btn.setFixedSize(26, 26)
         self.close_btn.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -223,9 +223,9 @@ class SpiderMainWindow(QMainWindow):
         self.close_btn.setToolTip("Close")
         self.close_btn.mousePressEvent = self.close_window
         controls_layout.addWidget(self.close_btn)
-        
+
         title_bar_layout.addLayout(controls_layout)
-        
+
         container_layout.addWidget(title_bar)
 
         menu_bar = self.menuBar()
@@ -284,275 +284,283 @@ class SpiderMainWindow(QMainWindow):
 
     def _wire_menus(self):
         file_menu = self._menu_bar.addMenu("File")
-        
+
         act_add_url = QAction(icons.get_icon(Icons.ADD), "Add URL...", self)
         act_add_url.setShortcut("Ctrl+N")
         act_add_url.triggered.connect(self._open_add_download)
         file_menu.addAction(act_add_url)
-        
+
         act_batch = QAction(icons.get_icon(Icons.DOWNLOAD_ALL), "Batch Download...", self)
         act_batch.setShortcut("Ctrl+B")
         act_batch.triggered.connect(self._open_batch)
         file_menu.addAction(act_batch)
-        
+
         file_menu.addSeparator()
-        
+
         act_import = QAction(icons.get_icon(Icons.IMPORT), "Import from File...", self)
         act_import.setShortcut("Ctrl+I")
         act_import.triggered.connect(self._import_downloads)
         file_menu.addAction(act_import)
-        
+
         act_export = QAction(icons.get_icon(Icons.EXPORT), "Export List...", self)
         act_export.setShortcut("Ctrl+E")
         act_export.triggered.connect(self._export_downloads)
         file_menu.addAction(act_export)
-        
+
         file_menu.addSeparator()
-        
+
         recent_menu = file_menu.addMenu(icons.get_icon(Icons.HISTORY), "Recent Files")
         self._update_recent_files(recent_menu)
-        
+
         file_menu.addSeparator()
-        
+
         act_open_folder = QAction(icons.get_icon(Icons.FOLDER_OPEN), "Open Download Folder", self)
         act_open_folder.setShortcut("Ctrl+O")
         act_open_folder.triggered.connect(self._open_download_folder)
         file_menu.addAction(act_open_folder)
-        
+
         file_menu.addSeparator()
-        
+
         act_quit = QAction(icons.get_icon(Icons.STOP), "Quit", self)
         act_quit.setShortcut("Ctrl+Q")
         act_quit.triggered.connect(self.close)
         file_menu.addAction(act_quit)
 
         edit_menu = self._menu_bar.addMenu("Edit")
-        
+
         act_select_all = QAction(icons.get_icon(Icons.SELECT_ALL), "Select All", self)
         act_select_all.setShortcut("Ctrl+A")
         act_select_all.triggered.connect(self._select_all_downloads)
         edit_menu.addAction(act_select_all)
-        
-        act_invert_selection = QAction(icons.get_icon(Icons.TRANSFER_ARROWS), "Invert Selection", self)
+
+        act_invert_selection = QAction(
+            icons.get_icon(Icons.TRANSFER_ARROWS), "Invert Selection", self
+        )
         act_invert_selection.setShortcut("Ctrl+Shift+A")
         act_invert_selection.triggered.connect(self._invert_selection)
         edit_menu.addAction(act_invert_selection)
-        
+
         edit_menu.addSeparator()
-        
+
         act_find = QAction(icons.get_icon(Icons.SEARCH), "Find Downloads...", self)
         act_find.setShortcut("Ctrl+F")
         act_find.triggered.connect(self._focus_search)
         edit_menu.addAction(act_find)
-        
+
         act_clear_search = QAction(icons.get_icon(Icons.CLEAR_ALL), "Clear Search", self)
         act_clear_search.setShortcut("Esc")
         act_clear_search.triggered.connect(self._clear_search)
         edit_menu.addAction(act_clear_search)
 
         view_menu = self._menu_bar.addMenu("View")
-        
+
         act_prefs = QAction(icons.get_icon(Icons.SETTINGS), "Preferences...", self)
         act_prefs.setShortcut("Ctrl+,")
         act_prefs.triggered.connect(self._open_preferences)
         view_menu.addAction(act_prefs)
-        
+
         view_menu.addSeparator()
-        
+
         act_show_sidebar = QAction(icons.get_icon(Icons.SIDEBAR_TOGGLE), "Show Sidebar", self)
         act_show_sidebar.setCheckable(True)
         act_show_sidebar.setChecked(True)
         act_show_sidebar.setShortcut("F9")
         act_show_sidebar.triggered.connect(self._toggle_sidebar)
         view_menu.addAction(act_show_sidebar)
-        
+
         act_show_graph = QAction(icons.get_icon(Icons.STATS), "Show Speed Graph", self)
         act_show_graph.setCheckable(True)
         act_show_graph.setChecked(True)
         act_show_graph.setShortcut("F8")
         act_show_graph.triggered.connect(self._toggle_speed_graph)
         view_menu.addAction(act_show_graph)
-        
+
         act_show_status = QAction(icons.get_icon(Icons.INFO), "Show Status Bar", self)
         act_show_status.setCheckable(True)
         act_show_status.setChecked(True)
         act_show_status.setShortcut("F10")
         act_show_status.triggered.connect(self._toggle_status_bar)
         view_menu.addAction(act_show_status)
-        
+
         view_menu.addSeparator()
-        
+
         act_refresh = QAction(icons.get_icon(Icons.REFRESH), "Refresh", self)
         act_refresh.setShortcut("F5")
         act_refresh.triggered.connect(self._refresh_downloads)
         view_menu.addAction(act_refresh)
-        
+
         act_fullscreen = QAction(icons.get_icon(Icons.FULLSCREEN), "Full Screen", self)
         act_fullscreen.setShortcut("F11")
         act_fullscreen.triggered.connect(self._toggle_fullscreen)
         view_menu.addAction(act_fullscreen)
-        
+
         view_menu.addSeparator()
-        
+
         act_theme = QAction(icons.get_icon(Icons.VIEW_GRID), "Switch Theme", self)
         act_theme.setShortcut("Ctrl+T")
         act_theme.triggered.connect(self._switch_theme)
         view_menu.addAction(act_theme)
 
         downloads_menu = self._menu_bar.addMenu("Downloads")
-        
+
         act_start = QAction(icons.get_icon(Icons.PLAY), "Start Selected", self)
         act_start.setShortcut("Ctrl+S")
         act_start.triggered.connect(self._resume_selected)
         downloads_menu.addAction(act_start)
-        
+
         act_pause = QAction(icons.get_icon(Icons.PAUSE), "Pause Selected", self)
         act_pause.setShortcut("Ctrl+P")
         act_pause.triggered.connect(self._pause_selected)
         downloads_menu.addAction(act_pause)
-        
+
         act_cancel = QAction(icons.get_icon(Icons.STOP), "Cancel Selected", self)
         act_cancel.setShortcut("Del")
         act_cancel.triggered.connect(self._cancel_selected)
         downloads_menu.addAction(act_cancel)
-        
+
         act_remove = QAction(icons.get_icon(Icons.DELETE), "Remove Selected", self)
         act_remove.setShortcut("Shift+Del")
         act_remove.triggered.connect(self._remove_selected)
         downloads_menu.addAction(act_remove)
-        
+
         downloads_menu.addSeparator()
-        
+
         act_resume_all = QAction(icons.get_icon(Icons.DOWNLOAD_ALL), "Resume All", self)
         act_resume_all.setShortcut("Ctrl+Shift+S")
         act_resume_all.triggered.connect(self._resume_all)
         downloads_menu.addAction(act_resume_all)
-        
+
         act_pause_all = QAction(icons.get_icon(Icons.PAUSE), "Pause All", self)
         act_pause_all.setShortcut("Ctrl+Shift+P")
         act_pause_all.triggered.connect(self._pause_all)
         downloads_menu.addAction(act_pause_all)
-        
+
         downloads_menu.addSeparator()
-        
-        act_restart_failed = QAction(icons.get_icon(Icons.RESTART), "Restart Failed Downloads", self)
+
+        act_restart_failed = QAction(
+            icons.get_icon(Icons.RESTART), "Restart Failed Downloads", self
+        )
         act_restart_failed.setShortcut("Ctrl+R")
         act_restart_failed.triggered.connect(self._restart_failed)
         downloads_menu.addAction(act_restart_failed)
-        
+
         act_clear_completed = QAction(icons.get_icon(Icons.CLEAR_ALL), "Clear Completed", self)
         act_clear_completed.setShortcut("Ctrl+Shift+C")
         act_clear_completed.triggered.connect(self._clear_completed)
         downloads_menu.addAction(act_clear_completed)
-        
+
         act_clear_failed = QAction(icons.get_icon(Icons.CLEAR_ALL), "Clear Failed", self)
         act_clear_failed.setShortcut("Ctrl+Shift+F")
         act_clear_failed.triggered.connect(self._clear_failed)
         downloads_menu.addAction(act_clear_failed)
-        
+
         act_clear_all = QAction(icons.get_icon(Icons.CLEAR_ALL), "Clear All", self)
         act_clear_all.setShortcut("Ctrl+Shift+A")
         act_clear_all.triggered.connect(self._clear_all)
         downloads_menu.addAction(act_clear_all)
 
         queue_menu = self._menu_bar.addMenu("Queue")
-        
+
         act_move_top = QAction(icons.get_icon(Icons.SKIP), "Move to Top", self)
         act_move_top.setShortcut("Ctrl+Home")
         act_move_top.triggered.connect(self._move_to_top)
         queue_menu.addAction(act_move_top)
-        
+
         act_move_up = QAction("Move Up", self)
         act_move_up.setShortcut("Ctrl+Up")
         act_move_up.triggered.connect(self._move_up)
         queue_menu.addAction(act_move_up)
-        
+
         act_move_down = QAction("Move Down", self)
         act_move_down.setShortcut("Ctrl+Down")
         act_move_down.triggered.connect(self._move_down)
         queue_menu.addAction(act_move_down)
-        
+
         act_move_bottom = QAction(icons.get_icon(Icons.STOP), "Move to Bottom", self)
         act_move_bottom.setShortcut("Ctrl+End")
         act_move_bottom.triggered.connect(self._move_to_bottom)
         queue_menu.addAction(act_move_bottom)
-        
+
         queue_menu.addSeparator()
-        
+
         act_queue_sort = QAction(icons.get_icon(Icons.SORT), "Sort Queue...", self)
         act_queue_sort.triggered.connect(self._sort_queue)
         queue_menu.addAction(act_queue_sort)
-        
+
         act_queue_shuffle = QAction(icons.get_icon(Icons.TRANSFER_ARROWS), "Shuffle Queue", self)
         act_queue_shuffle.triggered.connect(self._shuffle_queue)
         queue_menu.addAction(act_queue_shuffle)
 
         tools_menu = self._menu_bar.addMenu("Tools")
-        
+
         act_speed_limiter = QAction(icons.get_icon(Icons.SPEED_LIMIT), "Speed Limiter...", self)
         act_speed_limiter.setShortcut("Ctrl+L")
         act_speed_limiter.triggered.connect(self._open_speed_limiter)
         tools_menu.addAction(act_speed_limiter)
-        
+
         act_scheduler = QAction(icons.get_icon(Icons.SCHEDULER), "Scheduler...", self)
         act_scheduler.setShortcut("Ctrl+Shift+S")
         act_scheduler.triggered.connect(self._open_scheduler)
         tools_menu.addAction(act_scheduler)
-        
-        act_browser_integration = QAction(icons.get_icon(Icons.GLOBE), "Browser Integration...", self)
+
+        act_browser_integration = QAction(
+            icons.get_icon(Icons.GLOBE), "Browser Integration...", self
+        )
         act_browser_integration.triggered.connect(self._open_browser_integration)
         tools_menu.addAction(act_browser_integration)
 
-        act_system_installer = QAction(icons.get_icon(Icons.SETTINGS), "Install / Uninstall Integration...", self)
+        act_system_installer = QAction(
+            icons.get_icon(Icons.SETTINGS), "Install / Uninstall Integration...", self
+        )
         act_system_installer.triggered.connect(lambda: self._open_system_installer("auto"))
         tools_menu.addAction(act_system_installer)
-        
+
         tools_menu.addSeparator()
-        
+
         act_clipboard = QAction(icons.get_icon(Icons.COPY), "Clipboard Monitor", self)
         act_clipboard.setCheckable(True)
         act_clipboard.setChecked(app_settings.get_clipboard_monitor())
         act_clipboard.setShortcut("Ctrl+M")
         act_clipboard.triggered.connect(self._toggle_clipboard_monitor)
         tools_menu.addAction(act_clipboard)
-        
+
         act_force_check = QAction(icons.get_icon(Icons.LINK), "Force Check URLs", self)
         act_force_check.triggered.connect(self._force_check_urls)
         tools_menu.addAction(act_force_check)
-        
+
         tools_menu.addSeparator()
-        
+
         act_cleanup = QAction(icons.get_icon(Icons.DELETE), "Cleanup...", self)
         act_cleanup.triggered.connect(self._cleanup_downloads)
         tools_menu.addAction(act_cleanup)
-        
+
         act_stats = QAction(icons.get_icon(Icons.STATS), "Download Statistics...", self)
         act_stats.triggered.connect(self._show_statistics)
         tools_menu.addAction(act_stats)
 
         help_menu = self._menu_bar.addMenu("Help")
-        
+
         act_help = QAction(icons.get_icon(Icons.INFO), "User Guide...", self)
         act_help.setShortcut("F1")
         act_help.triggered.connect(self.show_help)
         help_menu.addAction(act_help)
-        
+
         help_menu.addSeparator()
-        
+
         act_about = QAction(icons.get_icon(Icons.INFO), "About Spider Manager", self)
         act_about.triggered.connect(self.show_about)
         help_menu.addAction(act_about)
-        
+
         help_menu.addSeparator()
-        
+
         act_docs = QAction(icons.get_icon(Icons.NOTES), "Documentation", self)
         act_docs.triggered.connect(self._open_docs)
         help_menu.addAction(act_docs)
-        
+
         act_tutorial = QAction(icons.get_icon(Icons.PLAY), "Tutorial", self)
         act_tutorial.triggered.connect(self._open_tutorial)
         help_menu.addAction(act_tutorial)
-        
+
         act_check_updates = QAction(icons.get_icon(Icons.REFRESH), "Check for Updates...", self)
         act_check_updates.triggered.connect(self._check_updates)
         help_menu.addAction(act_check_updates)
@@ -560,49 +568,50 @@ class SpiderMainWindow(QMainWindow):
         act_uninstall = QAction(icons.get_icon(Icons.DELETE), "Uninstall Spider Manager...", self)
         act_uninstall.triggered.connect(lambda: self._open_system_installer("uninstall"))
         help_menu.addAction(act_uninstall)
-        
+
         help_menu.addSeparator()
-        
+
         act_report = QAction(icons.get_icon(Icons.STATUS_ERROR), "Report Issue", self)
         act_report.triggered.connect(self._report_issue)
         help_menu.addAction(act_report)
-        
+
         act_feedback = QAction(icons.get_icon(Icons.TRANSFER_ARROWS), "Send Feedback", self)
         act_feedback.triggered.connect(self._send_feedback)
         help_menu.addAction(act_feedback)
-        
+
         help_menu.addSeparator()
-        
+
         act_license = QAction(icons.get_icon(Icons.LOCK), "License", self)
         act_license.triggered.connect(self._show_license)
         help_menu.addAction(act_license)
-        
+
         act_changelog = QAction(icons.get_icon(Icons.HISTORY), "Changelog", self)
         act_changelog.triggered.connect(self._show_changelog)
         help_menu.addAction(act_changelog)
-        
+
         self._menu_actions = {
-            'start_selected': act_start,
-            'pause_selected': act_pause,
-            'cancel_selected': act_cancel,
-            'remove_selected': act_remove,
-            'move_top': act_move_top,
-            'move_up': act_move_up,
-            'move_down': act_move_down,
-            'move_bottom': act_move_bottom,
+            "start_selected": act_start,
+            "pause_selected": act_pause,
+            "cancel_selected": act_cancel,
+            "remove_selected": act_remove,
+            "move_top": act_move_top,
+            "move_up": act_move_up,
+            "move_down": act_move_down,
+            "move_bottom": act_move_bottom,
         }
-        
+
         self._setup_context_menus()
-        
+
         self._update_menu_states()
 
     def _update_recent_files(self, recent_menu):
         """Update recent files submenu with recently downloaded files."""
         recent_menu.clear()
-        
+
         from config import settings as app_settings
+
         recent_files = app_settings.get_recent_files()
-        
+
         if not recent_files:
             no_recent = QAction("No recent files", self)
             no_recent.setEnabled(False)
@@ -610,9 +619,11 @@ class SpiderMainWindow(QMainWindow):
         else:
             for file_path in recent_files[:10]:
                 action = QAction(file_path, self)
-                action.triggered.connect(lambda checked, path=file_path: self._open_recent_file(path))
+                action.triggered.connect(
+                    lambda checked, path=file_path: self._open_recent_file(path)
+                )
                 recent_menu.addAction(action)
-            
+
             recent_menu.addSeparator()
             clear_recent = QAction("Clear Recent Files", self)
             clear_recent.triggered.connect(self._clear_recent_files)
@@ -620,84 +631,85 @@ class SpiderMainWindow(QMainWindow):
 
     def _setup_context_menus(self):
         """Setup context menus for different UI areas."""
-        
+
         self.category_panel.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.category_panel.customContextMenuRequested.connect(self._show_category_context_menu)
-        
+
         self.speed_graph.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.speed_graph.customContextMenuRequested.connect(self._show_graph_context_menu)
 
     def _show_download_context_menu(self, position):
         """Show context menu for download table."""
         menu = QMenu(self)
-        
+
         if self.download_table.selectedIndexes():
-            menu.addAction(self._menu_actions['start_selected'])
-            menu.addAction(self._menu_actions['pause_selected'])
-            menu.addAction(self._menu_actions['cancel_selected'])
-            menu.addAction(self._menu_actions['remove_selected'])
+            menu.addAction(self._menu_actions["start_selected"])
+            menu.addAction(self._menu_actions["pause_selected"])
+            menu.addAction(self._menu_actions["cancel_selected"])
+            menu.addAction(self._menu_actions["remove_selected"])
             menu.addSeparator()
-            menu.addAction(self._menu_actions['move_top'])
-            menu.addAction(self._menu_actions['move_up'])
-            menu.addAction(self._menu_actions['move_down'])
-            menu.addAction(self._menu_actions['move_bottom'])
+            menu.addAction(self._menu_actions["move_top"])
+            menu.addAction(self._menu_actions["move_up"])
+            menu.addAction(self._menu_actions["move_down"])
+            menu.addAction(self._menu_actions["move_bottom"])
         else:
             act_add = QAction("Add URL...", self)
             act_add.triggered.connect(self._open_add_download)
             menu.addAction(act_add)
-            
+
             act_batch = QAction("Batch Download...", self)
             act_batch.triggered.connect(self._open_batch)
             menu.addAction(act_batch)
-        
+
         menu.exec(self.download_table.mapToGlobal(position))
 
     def _show_category_context_menu(self, position):
         """Show context menu for category panel."""
         menu = QMenu(self)
-        
+
         act_add_category = QAction("Add Category...", self)
         act_add_category.triggered.connect(self._add_category)
         menu.addAction(act_add_category)
-        
+
         act_edit_category = QAction("Edit Category...", self)
         act_edit_category.triggered.connect(self._edit_category)
         menu.addAction(act_edit_category)
-        
+
         menu.exec(self.category_panel.mapToGlobal(position))
 
     def _show_graph_context_menu(self, position):
         """Show context menu for speed graph."""
         menu = QMenu(self)
-        
+
         act_clear_graph = QAction("Clear Graph", self)
         act_clear_graph.triggered.connect(self._clear_speed_graph)
         menu.addAction(act_clear_graph)
-        
+
         act_export_graph = QAction("Export Graph...", self)
         act_export_graph.triggered.connect(self._export_speed_graph)
         menu.addAction(act_export_graph)
-        
+
         menu.exec(self.speed_graph.mapToGlobal(position))
 
     def _update_menu_states(self):
         """Update menu item states based on current selection and application state."""
         has_selection = bool(self.download_table.selectedIndexes())
-        
-        if hasattr(self, '_menu_actions'):
-            self._menu_actions['start_selected'].setEnabled(has_selection)
-            self._menu_actions['pause_selected'].setEnabled(has_selection)
-            self._menu_actions['cancel_selected'].setEnabled(has_selection)
-            self._menu_actions['remove_selected'].setEnabled(has_selection)
-            self._menu_actions['move_top'].setEnabled(has_selection)
-            self._menu_actions['move_up'].setEnabled(has_selection)
-            self._menu_actions['move_down'].setEnabled(has_selection)
-            self._menu_actions['move_bottom'].setEnabled(has_selection)
+
+        if hasattr(self, "_menu_actions"):
+            self._menu_actions["start_selected"].setEnabled(has_selection)
+            self._menu_actions["pause_selected"].setEnabled(has_selection)
+            self._menu_actions["cancel_selected"].setEnabled(has_selection)
+            self._menu_actions["remove_selected"].setEnabled(has_selection)
+            self._menu_actions["move_top"].setEnabled(has_selection)
+            self._menu_actions["move_up"].setEnabled(has_selection)
+            self._menu_actions["move_down"].setEnabled(has_selection)
+            self._menu_actions["move_bottom"].setEnabled(has_selection)
 
     def _open_recent_file(self, file_path):
         """Open a recent file."""
         from PyQt6.QtGui import QDesktopServices
         from PyQt6.QtCore import QUrl
+
         QDesktopServices.openUrl(QUrl.fromLocalFile(file_path))
 
     def _clear_recent_files(self):
@@ -725,12 +737,14 @@ class SpiderMainWindow(QMainWindow):
         self.tray_manager.show_window_requested.connect(self._restore_from_tray)
         self.tray_manager.quit_requested.connect(self.close)
         self.tray_manager.add_url_requested.connect(
-            lambda: self._open_add_download("", detached=(not self.isVisible() or self.isMinimized()))
+            lambda: self._open_add_download(
+                "", detached=(not self.isVisible() or self.isMinimized())
+            )
         )
         self.tray_manager.pause_all_requested.connect(self._pause_all)
         self.tray_manager.resume_all_requested.connect(self._resume_all)
         self.tray_manager.show_downloads_requested.connect(self._show_downloads_window)
-        
+
         self._downloads_window = None
 
     def _show_downloads_window(self):
@@ -783,7 +797,6 @@ class SpiderMainWindow(QMainWindow):
         else:
             self.title_label.setText("Spider Manager")
 
-
     def _wire_toolbar(self):
         t = self.toolbar
         t.action_add_url.triggered.connect(self._open_add_download)
@@ -812,11 +825,14 @@ class SpiderMainWindow(QMainWindow):
         dlg_parent = None if detached else self
         if not url:
             from ui.dialogs.add_download import AddDownloadDialog
+
             dlg = AddDownloadDialog(dlg_parent, self._engine, self._queue, self._bridge)
             if dlg.exec() == AddDownloadDialog.DialogCode.Accepted:
                 added_task = getattr(dlg, "added_task", None)
                 if added_task and getattr(added_task, "download_mode", "") == "torrent":
-                    prog_dlg = DownloadProgressDialog(dlg_parent, added_task, self._bridge, self._queue)
+                    prog_dlg = DownloadProgressDialog(
+                        dlg_parent, added_task, self._bridge, self._queue
+                    )
                     prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
                     self._show_progress_dialog(prog_dlg, detached=detached)
             return
@@ -836,7 +852,9 @@ class SpiderMainWindow(QMainWindow):
             url_lower = url.lower()
             is_magnet = url_lower.startswith("magnet:")
             is_torrent = is_torrent_or_magnet_url(url)
-            is_streaming = ExtensionIPCHandler.is_streaming_url(url) or YtDlpPlugin.is_streaming_url(url)
+            is_streaming = ExtensionIPCHandler.is_streaming_url(
+                url
+            ) or YtDlpPlugin.is_streaming_url(url)
 
             # Detect magnet/torrent URLs (including local .torrent files & bare info-hashes) and route to torrent handler
             if is_magnet or is_torrent:
@@ -879,7 +897,9 @@ class SpiderMainWindow(QMainWindow):
                 )
                 if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
-                    protocol_options = info.get("protocol_options") or getattr(dlg, 'protocol_options', None)
+                    protocol_options = info.get("protocol_options") or getattr(
+                        dlg, "protocol_options", None
+                    )
                     await self._handle_torrent_download_with_queue(
                         url,
                         info["filename"],
@@ -893,7 +913,7 @@ class SpiderMainWindow(QMainWindow):
                         detached=detached,
                     )
                 return
-            
+
             plugin = YtDlpPlugin()
             can_handle = plugin.can_handle(url)
             is_youtube = YtDlpPlugin.is_youtube_url(url)
@@ -907,6 +927,7 @@ class SpiderMainWindow(QMainWindow):
                 probed_duration = 0.0
                 try:
                     from plugins.plugin_base import PluginContext
+
                     ctx = PluginContext.from_settings()
                     res = await asyncio.wait_for(plugin.process(url, ctx), timeout=12.0)
                     if res.filename:
@@ -945,7 +966,7 @@ class SpiderMainWindow(QMainWindow):
                         detached=detached,
                     )
                 return
-            
+
             meta = await self._engine.probe(url)
             filename = meta.get("filename", "download")
             size = int(meta.get("size", 0))
@@ -969,7 +990,9 @@ class SpiderMainWindow(QMainWindow):
                 )
                 if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
-                    protocol_options = info.get("protocol_options") or getattr(dlg, 'protocol_options', None)
+                    protocol_options = info.get("protocol_options") or getattr(
+                        dlg, "protocol_options", None
+                    )
                     await self._handle_torrent_download_with_queue(
                         url,
                         info["filename"],
@@ -991,27 +1014,30 @@ class SpiderMainWindow(QMainWindow):
                     url=url,
                     filename=info["filename"],
                     save_path=info["save_path"],
-                    category=info["category"]
+                    category=info["category"],
                 )
-                
+
                 task.total_size = size
-                
-                def _pc(t): self._bridge.task_progress.emit(t.id)
-                def _sc(t): 
-                    self._bridge.tasks_changed.emit(); 
+
+                def _pc(t):
+                    self._bridge.task_progress.emit(t.id)
+
+                def _sc(t):
+                    self._bridge.tasks_changed.emit()
                     self._bridge.stats_changed.emit()
+
                 task.progress_callback = _pc
                 task.state_callback = _sc
-                
+
                 await self._queue.add(task)
                 self._bridge.tasks_changed.emit()
-                
+
                 prog_dlg = DownloadProgressDialog(dlg_parent, task, self._bridge, self._queue)
-                
+
                 prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
-                
+
                 self._show_progress_dialog(prog_dlg, detached=detached)
-                
+
         except Exception as e:
             FramelessMessageBox.warning(dlg_parent, "Error", f"Failed to probe URL: {str(e)}")
 
@@ -1048,11 +1074,30 @@ class SpiderMainWindow(QMainWindow):
         # Use ensure_future to schedule the async task
         asyncio.ensure_future(
             self._handle_intercepted_download(
-                url, filename, save_path, referrer, headers, is_streaming, hls_info, video_info, extra_meta
+                url,
+                filename,
+                save_path,
+                referrer,
+                headers,
+                is_streaming,
+                hls_info,
+                video_info,
+                extra_meta,
             )
         )
 
-    async def _handle_intercepted_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, is_streaming: bool = False, hls_info: dict = None, video_info: dict = None, extra_meta: dict = None):
+    async def _handle_intercepted_download(
+        self,
+        url: str,
+        filename: str,
+        save_path: str,
+        referrer: str,
+        headers: dict,
+        is_streaming: bool = False,
+        hls_info: dict = None,
+        video_info: dict = None,
+        extra_meta: dict = None,
+    ):
         """Handle intercepted download by showing dialog and adding to queue."""
         try:
             from plugins.yt_dlp_plugin import YtDlpPlugin
@@ -1060,9 +1105,11 @@ class SpiderMainWindow(QMainWindow):
             from plugins.torrent_plugin import TorrentPlugin
             from plugins.plugin_base import PluginRegistry
             from utils.logger import get_logger
+
             log = get_logger(__name__)
-            
+
             from core.protocol_handler import is_torrent_or_magnet_url, normalize_url
+
             try:
                 url = normalize_url(url)
             except Exception:
@@ -1073,11 +1120,12 @@ class SpiderMainWindow(QMainWindow):
             url_path_lower = url_lower.split("#", 1)[0].split("?", 1)[0]
             is_youtube = "youtube.com" in url_lower or "youtu.be" in url_lower
             is_ftp = url_lower.startswith("ftp://") or url_lower.startswith("ftps://")
-            is_torrent_file_over_http = (
-                url_path_lower.endswith(".torrent")
-                and url_lower.startswith(("http://", "https://"))
+            is_torrent_file_over_http = url_path_lower.endswith(
+                ".torrent"
+            ) and url_lower.startswith(("http://", "https://"))
+            is_local_torrent = is_torrent_or_magnet_url(url) and not url_lower.startswith(
+                ("http://", "https://", "magnet:", "torrent:")
             )
-            is_local_torrent = is_torrent_or_magnet_url(url) and not url_lower.startswith(("http://", "https://", "magnet:", "torrent:"))
             is_magnet = url_lower.startswith("magnet:")
             is_true_torrent = url_lower.startswith("torrent:")
             extra_meta = extra_meta or {}
@@ -1101,10 +1149,19 @@ class SpiderMainWindow(QMainWindow):
             ftp_can_handle = ftp_plugin.can_handle(url)
             torrent_can_handle = torrent_plugin.can_handle(url)
 
-            log.info(f"Plugin can_handle: yt={yt_can_handle}, ftp={ftp_can_handle}, torrent={torrent_can_handle}")
+            log.info(
+                f"Plugin can_handle: yt={yt_can_handle}, ftp={ftp_can_handle}, torrent={torrent_can_handle}"
+            )
 
             # Handle magnet / .torrent / BitTorrent downloads before streaming fallback
-            if is_magnet or is_true_torrent or is_torrent_file_over_http or is_local_torrent or is_torrent_flagged or torrent_can_handle:
+            if (
+                is_magnet
+                or is_true_torrent
+                or is_torrent_file_over_http
+                or is_local_torrent
+                or is_torrent_flagged
+                or torrent_can_handle
+            ):
                 log.info("Routing to torrent/magnet download handler")
                 from plugins.torrent_plugin import parse_magnet_uri_basic
                 from plugins.plugin_base import PluginContext
@@ -1119,18 +1176,26 @@ class SpiderMainWindow(QMainWindow):
                         "trackers": list(basic.get("tr", [])),
                         "name": basic.get("dn", ""),
                     }
-                    if basic.get("dn") and (not filename or filename in ("download", "torrent_download")):
+                    if basic.get("dn") and (
+                        not filename or filename in ("download", "torrent_download")
+                    ):
                         probed_name = basic["dn"]
-                    elif basic.get("info_hash") and (not filename or filename in ("download", "torrent_download")):
+                    elif basic.get("info_hash") and (
+                        not filename or filename in ("download", "torrent_download")
+                    ):
                         probed_name = f"magnet_{basic['info_hash'][:12]}"
                 else:
                     try:
                         ctx = PluginContext.from_settings()
                         ctx.extra = {"headers": headers or {}, "referrer": referrer or ""}
-                        meta = await asyncio.wait_for(torrent_plugin.get_metadata(url, ctx), timeout=6.0)
+                        meta = await asyncio.wait_for(
+                            torrent_plugin.get_metadata(url, ctx), timeout=6.0
+                        )
                         if meta:
                             torrent_info = dict(meta)
-                            if meta.get("name") and (not filename or filename in ("download", "torrent_download")):
+                            if meta.get("name") and (
+                                not filename or filename in ("download", "torrent_download")
+                            ):
                                 probed_name = meta["name"]
                             if meta.get("size"):
                                 probed_size = int(meta["size"])
@@ -1148,7 +1213,9 @@ class SpiderMainWindow(QMainWindow):
                 )
                 if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
-                    protocol_options = info.get("protocol_options") or getattr(dlg, 'protocol_options', None)
+                    protocol_options = info.get("protocol_options") or getattr(
+                        dlg, "protocol_options", None
+                    )
                     await self._handle_torrent_download_with_queue(
                         url,
                         info["filename"],
@@ -1172,13 +1239,18 @@ class SpiderMainWindow(QMainWindow):
                 if isinstance(hls_info, dict) and hls_info.get("variants"):
                     probed_formats = list(hls_info["variants"])
                 elif isinstance(video_info, dict):
-                    probed_formats = list(video_info.get("variants") or video_info.get("qualities") or [])
-                probed_stream_type = extra_meta.get("stream_type") or ("youtube" if is_youtube else ("hls" if hls_info else ""))
+                    probed_formats = list(
+                        video_info.get("variants") or video_info.get("qualities") or []
+                    )
+                probed_stream_type = extra_meta.get("stream_type") or (
+                    "youtube" if is_youtube else ("hls" if hls_info else "")
+                )
                 probed_manifest_url = extra_meta.get("stream_manifest_url") or ""
                 probed_duration = 0.0
                 if not filename or filename == "video_download" or not probed_formats:
                     try:
                         from plugins.plugin_base import PluginContext
+
                         ctx = PluginContext.from_settings()
                         ctx.extra = {"headers": headers or {}, "referrer": referrer or ""}
                         res = await asyncio.wait_for(yt_plugin.process(url, ctx), timeout=10.0)
@@ -1217,8 +1289,10 @@ class SpiderMainWindow(QMainWindow):
                         hls_info,
                         video_info,
                         total_size=probed_size,
-                        preferred_quality=info.get("selected_quality") or extra_meta.get("selected_quality", ""),
-                        selected_format_id=info.get("selected_format_id") or extra_meta.get("selected_format_id", ""),
+                        preferred_quality=info.get("selected_quality")
+                        or extra_meta.get("selected_quality", ""),
+                        selected_format_id=info.get("selected_format_id")
+                        or extra_meta.get("selected_format_id", ""),
                         stream_manifest_url=probed_manifest_url,
                         stream_type=probed_stream_type,
                         download_mode=extra_meta.get("download_mode", ""),
@@ -1234,36 +1308,57 @@ class SpiderMainWindow(QMainWindow):
                 if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
                     await self._handle_plugin_download(
-                        url, info["filename"], info["save_path"], referrer, headers, "ftp", info["category"], detached=True
+                        url,
+                        info["filename"],
+                        info["save_path"],
+                        referrer,
+                        headers,
+                        "ftp",
+                        info["category"],
+                        detached=True,
                     )
                 return
 
             # Handle direct HTTP downloads
             log.info("Routing to direct HTTP download handler")
-            await self._handle_direct_download(url, filename, save_path, referrer, headers, detached=True)
-                
-        except Exception as e:
-            FramelessMessageBox.warning(None, "Error", f"Failed to handle intercepted download: {str(e)}")
+            await self._handle_direct_download(
+                url, filename, save_path, referrer, headers, detached=True
+            )
 
-    async def _handle_plugin_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, protocol: str, category: str = None, detached: bool = False):
+        except Exception as e:
+            FramelessMessageBox.warning(
+                None, "Error", f"Failed to handle intercepted download: {str(e)}"
+            )
+
+    async def _handle_plugin_download(
+        self,
+        url: str,
+        filename: str,
+        save_path: str,
+        referrer: str,
+        headers: dict,
+        protocol: str,
+        category: str = None,
+        detached: bool = False,
+    ):
         """Handle plugin-based download (FTP, torrent) by adding to queue."""
         dlg_parent = None if detached else self
         try:
             from plugins.plugin_base import PluginRegistry, PluginContext
             from core.queue_manager import DownloadState
-            
+
             # Get the appropriate plugin
             registry = PluginRegistry.instance()
             plugin = registry.find(url)
-            
+
             if not plugin:
                 FramelessMessageBox.warning(dlg_parent, "Error", f"No plugin found for URL: {url}")
                 return
-            
+
             # Use provided category or default based on protocol
             if category is None:
                 category = "Torrents" if protocol == "torrent" else "Documents"
-            
+
             # Create task for plugin download
             task = self._queue.create_task(
                 url=url,
@@ -1271,31 +1366,44 @@ class SpiderMainWindow(QMainWindow):
                 save_path=save_path,
                 category=category,
                 referrer=referrer,
-                headers=headers
+                headers=headers,
             )
-            
+
             # Mark as plugin download
             task._plugin_name = plugin.name
             task._protocol = protocol
-            
-            def _pc(t): self._bridge.task_progress.emit(t.id)
-            def _sc(t): 
-                self._bridge.tasks_changed.emit(); 
+
+            def _pc(t):
+                self._bridge.task_progress.emit(t.id)
+
+            def _sc(t):
+                self._bridge.tasks_changed.emit()
                 self._bridge.stats_changed.emit()
+
             task.progress_callback = _pc
             task.state_callback = _sc
-            
+
             await self._queue.add(task)
             self._bridge.tasks_changed.emit()
-            
+
             # Show progress dialog
             prog_dlg = DownloadProgressDialog(dlg_parent, task, self._bridge, self._queue)
             self._show_progress_dialog(prog_dlg, detached=detached)
-                
-        except Exception as e:
-            FramelessMessageBox.warning(dlg_parent, "Error", f"Failed to handle plugin download: {str(e)}")
 
-    async def _handle_direct_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, detached: bool = False):
+        except Exception as e:
+            FramelessMessageBox.warning(
+                dlg_parent, "Error", f"Failed to handle plugin download: {str(e)}"
+            )
+
+    async def _handle_direct_download(
+        self,
+        url: str,
+        filename: str,
+        save_path: str,
+        referrer: str,
+        headers: dict,
+        detached: bool = False,
+    ):
         """Handle direct HTTP download by showing dialog and adding to queue."""
         dlg_parent = None if detached else self
         try:
@@ -1303,7 +1411,11 @@ class SpiderMainWindow(QMainWindow):
             size = int(meta.get("size", 0))
             ctype = (meta.get("content_type") or "").lower()
             probed_name = meta.get("filename") or filename or "download"
-            if bool(meta.get("is_torrent")) or "bittorrent" in ctype or probed_name.lower().endswith(".torrent"):
+            if (
+                bool(meta.get("is_torrent"))
+                or "bittorrent" in ctype
+                or probed_name.lower().endswith(".torrent")
+            ):
                 torrent_info = dict(meta.get("torrent_info") or {})
                 dlg = DownloadFileInfoDialog(
                     dlg_parent,
@@ -1316,7 +1428,9 @@ class SpiderMainWindow(QMainWindow):
                 )
                 if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
-                    protocol_options = info.get("protocol_options") or getattr(dlg, 'protocol_options', None)
+                    protocol_options = info.get("protocol_options") or getattr(
+                        dlg, "protocol_options", None
+                    )
                     await self._handle_torrent_download_with_queue(
                         url,
                         info["filename"],
@@ -1340,32 +1454,35 @@ class SpiderMainWindow(QMainWindow):
                     save_path=info["save_path"],
                     category=info["category"],
                     referrer=referrer,
-                    headers=headers
+                    headers=headers,
                 )
-                
+
                 task.total_size = size
                 task.source_user_agent = str(
-                    (headers or {}).get("User-Agent")
-                    or (headers or {}).get("user-agent")
-                    or ""
+                    (headers or {}).get("User-Agent") or (headers or {}).get("user-agent") or ""
                 )
-                
-                def _pc(t): self._bridge.task_progress.emit(t.id)
-                def _sc(t): 
-                    self._bridge.tasks_changed.emit(); 
+
+                def _pc(t):
+                    self._bridge.task_progress.emit(t.id)
+
+                def _sc(t):
+                    self._bridge.tasks_changed.emit()
                     self._bridge.stats_changed.emit()
+
                 task.progress_callback = _pc
                 task.state_callback = _sc
-                
+
                 await self._queue.add(task)
                 self._bridge.tasks_changed.emit()
-                
+
                 prog_dlg = DownloadProgressDialog(dlg_parent, task, self._bridge, self._queue)
                 prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
                 self._show_progress_dialog(prog_dlg, detached=detached)
-                
+
         except Exception as e:
-            FramelessMessageBox.warning(dlg_parent, "Error", f"Failed to handle direct download: {str(e)}")
+            FramelessMessageBox.warning(
+                dlg_parent, "Error", f"Failed to handle direct download: {str(e)}"
+            )
 
     async def _handle_streaming_download_with_queue(
         self,
@@ -1390,6 +1507,7 @@ class SpiderMainWindow(QMainWindow):
         try:
             from config.settings import get_download_directory
             from plugins.yt_dlp_plugin import YtDlpPlugin
+
             target_dir = save_path or get_download_directory()
             Path(target_dir).mkdir(parents=True, exist_ok=True)
 
@@ -1399,7 +1517,7 @@ class SpiderMainWindow(QMainWindow):
                 save_path=target_dir,
                 category="Video",
                 referrer=referrer,
-                headers=headers
+                headers=headers,
             )
 
             task.preferred_quality = preferred_quality or ""
@@ -1426,10 +1544,13 @@ class SpiderMainWindow(QMainWindow):
                 task.download_mode = "ytdlp"
             task.total_size = int(total_size or 0)
 
-            def _pc(t): self._bridge.task_progress.emit(t.id)
+            def _pc(t):
+                self._bridge.task_progress.emit(t.id)
+
             def _sc(t):
                 self._bridge.tasks_changed.emit()
                 self._bridge.stats_changed.emit()
+
             task.progress_callback = _pc
             task.state_callback = _sc
 
@@ -1441,8 +1562,11 @@ class SpiderMainWindow(QMainWindow):
             self._show_progress_dialog(prog_dlg, detached=detached)
 
         except Exception as e:
-            FramelessMessageBox.warning(dlg_parent, "Streaming Download Error",
-                f"Failed to queue streaming download: {str(e)}")
+            FramelessMessageBox.warning(
+                dlg_parent,
+                "Streaming Download Error",
+                f"Failed to queue streaming download: {str(e)}",
+            )
 
     async def _handle_torrent_download_with_queue(
         self,
@@ -1473,7 +1597,7 @@ class SpiderMainWindow(QMainWindow):
                 save_path=target_dir,
                 category="Torrents",
                 referrer=referrer,
-                headers=dict(headers or {})
+                headers=dict(headers or {}),
             )
 
             task.download_mode = "torrent"
@@ -1491,14 +1615,17 @@ class SpiderMainWindow(QMainWindow):
                     task.torrent_trackers = list(basic.get("tr", []))
 
             if protocol_options:
-                if not hasattr(task, 'headers') or task.headers is None:
+                if not hasattr(task, "headers") or task.headers is None:
                     task.headers = {}
-                task.headers['torrent_options'] = dict(protocol_options)
+                task.headers["torrent_options"] = dict(protocol_options)
 
-            def _pc(t): self._bridge.task_progress.emit(t.id)
+            def _pc(t):
+                self._bridge.task_progress.emit(t.id)
+
             def _sc(t):
                 self._bridge.tasks_changed.emit()
                 self._bridge.stats_changed.emit()
+
             task.progress_callback = _pc
             task.state_callback = _sc
 
@@ -1510,52 +1637,72 @@ class SpiderMainWindow(QMainWindow):
             self._show_progress_dialog(prog_dlg, detached=detached)
 
         except Exception as e:
-            FramelessMessageBox.warning(dlg_parent, "Torrent Download Error",
-                f"Failed to queue torrent download: {str(e)}")
+            FramelessMessageBox.warning(
+                dlg_parent, "Torrent Download Error", f"Failed to queue torrent download: {str(e)}"
+            )
 
-    async def _handle_streaming_download(self, url: str, filename: str, save_path: str, referrer: str, headers: dict, hls_info: dict = None, video_info: dict = None):
+    async def _handle_streaming_download(
+        self,
+        url: str,
+        filename: str,
+        save_path: str,
+        referrer: str,
+        headers: dict,
+        hls_info: dict = None,
+        video_info: dict = None,
+    ):
         """Handle streaming download using yt-dlp (legacy method - kept for fallback)."""
         try:
             import yt_dlp
             import shutil
             from config.settings import get_download_directory
-            
-            ffmpeg_available = shutil.which('ffmpeg') is not None
-            
+
+            ffmpeg_available = shutil.which("ffmpeg") is not None
+
             output_template = f"{save_path}/%(title)s.%(ext)s"
-            
+
             ydl_opts = {
-                'format': 'bestvideo+bestaudio/best' if ffmpeg_available else 'best',
-                'outtmpl': output_template,
-                'quiet': True,
-                'no_warnings': True,
-                'http_headers': headers,
-                'merge_output_format': 'mp4' if ffmpeg_available else None,
-                'ignoreerrors': True,
+                "format": "bestvideo+bestaudio/best" if ffmpeg_available else "best",
+                "outtmpl": output_template,
+                "quiet": True,
+                "no_warnings": True,
+                "http_headers": headers,
+                "merge_output_format": "mp4" if ffmpeg_available else None,
+                "ignoreerrors": True,
             }
-            
+
             if headers.get("Cookie"):
-                ydl_opts['cookiefile'] = None
-            
+                ydl_opts["cookiefile"] = None
+
             def run_ytdlp():
                 from plugins.wreq_client import register_wreq_handler
+
                 register_wreq_handler()
                 with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                     ydl.download([url])
-            
+
             import concurrent.futures
+
             with concurrent.futures.ThreadPoolExecutor() as executor:
                 await asyncio.get_event_loop().run_in_executor(executor, run_ytdlp)
-                
-            FramelessMessageBox.information(self, "Download Complete", "Streaming download completed successfully.")
-                
+
+            FramelessMessageBox.information(
+                self, "Download Complete", "Streaming download completed successfully."
+            )
+
         except ImportError:
-            FramelessMessageBox.warning(self, "Missing Dependency", 
-                "yt-dlp is not installed. Streaming downloads require yt-dlp.\n\nInstall it with: pip install yt-dlp")
+            FramelessMessageBox.warning(
+                self,
+                "Missing Dependency",
+                "yt-dlp is not installed. Streaming downloads require yt-dlp.\n\nInstall it with: pip install yt-dlp",
+            )
             await self._handle_direct_download(url, filename, save_path, referrer, headers)
         except Exception as e:
-            FramelessMessageBox.warning(self, "Streaming Download Error", 
-                f"Failed to download streaming content: {str(e)}\n\nFalling back to direct download attempt.")
+            FramelessMessageBox.warning(
+                self,
+                "Streaming Download Error",
+                f"Failed to download streaming content: {str(e)}\n\nFalling back to direct download attempt.",
+            )
             await self._handle_direct_download(url, filename, save_path, referrer, headers)
 
     def _open_batch(self):
@@ -1603,7 +1750,7 @@ class SpiderMainWindow(QMainWindow):
     def _open_selected_folder(self):
         if self._folder_opening:
             return
-            
+
         self._folder_opening = True
         try:
             indexes = self.download_table.selectionModel().selectedRows()
@@ -1618,7 +1765,8 @@ class SpiderMainWindow(QMainWindow):
                 QDesktopServices.openUrl(QUrl.fromLocalFile(str(path.resolve())))
         finally:
             from PyQt6.QtCore import QTimer
-            QTimer.singleShot(500, lambda: setattr(self, '_folder_opening', False))
+
+            QTimer.singleShot(500, lambda: setattr(self, "_folder_opening", False))
 
     @pyqtSlot()
     def _on_tasks_changed(self):
@@ -1629,9 +1777,11 @@ class SpiderMainWindow(QMainWindow):
     def _on_pause_resume_requested(self, task_id: str):
         """Handle pause/resume requests from progress dialogs."""
         import asyncio
+
         task = self._queue._find(task_id)
         if task:
             from core.download_engine import DownloadState
+
             if task.state == DownloadState.PAUSED:
                 asyncio.create_task(self._queue.resume(task_id))
             elif task.state in [DownloadState.DOWNLOADING, DownloadState.QUEUED]:
@@ -1644,15 +1794,15 @@ class SpiderMainWindow(QMainWindow):
         spd = float(stats.get("total_speed") or 0)
         self.speed_graph.add_sample_mbps(spd)
         mbps = spd / (1024 * 1024)
-        active_count = stats.get('active', 0)
+        active_count = stats.get("active", 0)
         self.tray_manager.update_speed(mbps, active_count)
         self.category_panel.set_total_speed_mbps(mbps)
         self.title_label.setText(
             f"Spider Manager · {stats.get('active', 0)} active · {stats.get('queued', 0)} queued"
         )
-        
+
         # Adaptive timer: slow down when idle, speed up when active
-        if active_count > 0 or stats.get('queued', 0) > 0:
+        if active_count > 0 or stats.get("queued", 0) > 0:
             if self._stats_timer.interval() != 1000:
                 self._stats_timer.setInterval(1000)  # 1s when active
         else:
@@ -1672,15 +1822,16 @@ class SpiderMainWindow(QMainWindow):
 
     def closeEvent(self, event):
         active_downloads = len(self._queue._active)
-        
+
         if active_downloads > 0:
             self.hide()
             event.ignore()
             return
-        
+
         # Cleanup is handled by main.py's cleanup function
         event.accept()
         from PyQt6.QtWidgets import QApplication
+
         app = QApplication.instance()
         if app is not None and not app.quitOnLastWindowClosed():
             app.quit()
@@ -1757,7 +1908,6 @@ class SpiderMainWindow(QMainWindow):
         ChangelogDialog(self).exec()
         self._update_title_context()
 
-
     def _import_downloads(self):
         pass
 
@@ -1776,7 +1926,6 @@ class SpiderMainWindow(QMainWindow):
         app_settings.set_ui_theme(new_theme)
         self._apply_theme()
 
-    
     def _clear_completed(self):
         self._queue.clear_by_state("completed")
         self._bridge.tasks_changed.emit()
@@ -1796,21 +1945,21 @@ class SpiderMainWindow(QMainWindow):
         app_settings.set_clipboard_monitor(checked)
         self._sync_clipboard_monitor()
 
-
-
     def _open_download_folder(self):
         if self._folder_opening:
             return
-            
+
         self._folder_opening = True
         try:
             from PyQt6.QtGui import QDesktopServices
             from PyQt6.QtCore import QUrl
+
             path = app_settings.get_download_directory()
             QDesktopServices.openUrl(QUrl.fromLocalFile(path))
         finally:
             from PyQt6.QtCore import QTimer
-            QTimer.singleShot(500, lambda: setattr(self, '_folder_opening', False))
+
+            QTimer.singleShot(500, lambda: setattr(self, "_folder_opening", False))
 
     def _select_all_downloads(self):
         self.download_table.selectAll()
@@ -1898,18 +2047,23 @@ class SpiderMainWindow(QMainWindow):
 
     def _extract_dropped_source(self, mime_data) -> str:
         from core.protocol_handler import is_torrent_or_magnet_url, _clean_raw_source
+
         if mime_data.hasUrls():
             for qurl in mime_data.urls():
                 local = qurl.toLocalFile()
                 if local and is_torrent_or_magnet_url(local):
                     return local
                 url_str = _clean_raw_source(qurl.toString())
-                if is_torrent_or_magnet_url(url_str) or url_str.lower().startswith(("http://", "https://", "ftp://", "ftps://")):
+                if is_torrent_or_magnet_url(url_str) or url_str.lower().startswith(
+                    ("http://", "https://", "ftp://", "ftps://")
+                ):
                     return url_str
         if mime_data.hasText():
             txt = _clean_raw_source(mime_data.text().strip().splitlines()[0])
             low = txt.lower()
-            if is_torrent_or_magnet_url(txt) or low.startswith(("http://", "https://", "ftp://", "ftps://")):
+            if is_torrent_or_magnet_url(txt) or low.startswith(
+                ("http://", "https://", "ftp://", "ftps://")
+            ):
                 return txt
         return ""
 
@@ -1926,6 +2080,3 @@ class SpiderMainWindow(QMainWindow):
             self._open_add_download(initial_url=src)
         else:
             super().dropEvent(event)
-
-
-

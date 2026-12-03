@@ -14,6 +14,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import io
 import os
 import platform
@@ -29,7 +30,6 @@ if str(ROOT_DIR) not in sys.path:
     sys.path.insert(0, str(ROOT_DIR))
 
 from config.constants import APP_DESCRIPTION, APP_NAME, APP_VERSION  # noqa: E402
-
 
 INCLUDE_PACKAGES = [
     "core",
@@ -72,13 +72,14 @@ def ensure_icons(root: Path = ROOT_DIR) -> tuple[Path, Path]:
 
     if (not ico_path.is_file() or not png_path.is_file()) and svg_path.is_file():
         try:
+            os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
             from PIL import Image
             from PyQt6.QtCore import QBuffer, QIODevice, Qt
             from PyQt6.QtGui import QGuiApplication, QImage, QPainter
             from PyQt6.QtSvg import QSvgRenderer
 
             brand_dir.mkdir(parents=True, exist_ok=True)
-            app = QGuiApplication.instance() or QGuiApplication([])
+            _ = QGuiApplication.instance() or QGuiApplication([])
             renderer = QSvgRenderer(str(svg_path))
             if renderer.isValid():
                 image = QImage(256, 256, QImage.Format.Format_ARGB32)
@@ -120,6 +121,7 @@ def build_nuitka_command(
     py = python_exe or sys.executable
     out_dir = output_dir or (root / "dist")
     ico_path = root / "resources" / "icons" / "brand" / "spider_logo.ico"
+    png_path = root / "resources" / "icons" / "brand" / "spider_logo.png"
     svg_path = root / "resources" / "icons" / "brand" / "spider_logo.svg"
 
     cmd: list[str] = [
@@ -140,33 +142,41 @@ def build_nuitka_command(
         cmd.append(f"--include-data-files={bridge_json}=com.spidermanager.bridge.json")
 
     for pkg in INCLUDE_PACKAGES:
-        cmd.append(f"--include-package={pkg}")
+        spec = importlib.util.find_spec(pkg)
+        if spec is not None and spec.submodule_search_locations is None:
+            cmd.append(f"--include-module={pkg}")
+        else:
+            cmd.append(f"--include-package={pkg}")
 
     # Exclude heavy dev/unrelated toolkits
     for mod in ("tkinter", "pytest", "black", "mypy", "IPython", "matplotlib"):
         cmd.append(f"--nofollow-import-to={mod}")
 
     if plat == "windows":
-        cmd.extend([
-            "--windows-console-mode=disable",
-            f"--windows-company-name=Spider Manager Team",
-            f"--windows-product-name={APP_NAME}",
-            f"--windows-file-version={version}",
-            f"--windows-product-version={version}",
-            f"--windows-file-description={APP_DESCRIPTION}",
-            "--output-filename=SpiderManager.exe",
-        ])
+        cmd.extend(
+            [
+                "--windows-console-mode=disable",
+                "--windows-company-name=Spider Manager Team",
+                f"--windows-product-name={APP_NAME}",
+                f"--windows-file-version={version}",
+                f"--windows-product-version={version}",
+                f"--windows-file-description={APP_DESCRIPTION}",
+                "--output-filename=SpiderManager.exe",
+            ]
+        )
         if ico_path.is_file():
             cmd.append(f"--windows-icon-from-ico={ico_path}")
     elif plat == "darwin":
-        cmd.extend([
-            "--macos-create-app-bundle",
-            f"--macos-app-name={APP_NAME}",
-            "--macos-app-macos-min-version=12.0",
-            f"--macos-app-version={version}",
-        ])
-        if svg_path.is_file():
-            cmd.append(f"--macos-app-icon={svg_path}")
+        cmd.extend(
+            [
+                "--macos-create-app-bundle",
+                f"--macos-app-name={APP_NAME}",
+                "--macos-app-macos-min-version=12.0",
+                f"--macos-app-version={version}",
+            ]
+        )
+        if png_path.is_file():
+            cmd.append(f"--macos-app-icon={png_path}")
     else:
         cmd.append("--output-filename=SpiderManager")
         if svg_path.is_file():
@@ -310,7 +320,9 @@ def package_linux(
             shutil.copy2(svg_path, icon_dir / "spider-manager.svg")
 
         launcher = bin_dir / "spider-manager"
-        launcher.write_text('#!/usr/bin/env sh\nexec /opt/spider-manager/SpiderManager "$@"\n', encoding="utf-8")
+        launcher.write_text(
+            '#!/usr/bin/env sh\nexec /opt/spider-manager/SpiderManager "$@"\n', encoding="utf-8"
+        )
         launcher.chmod(0o755)
 
         (apps_dir / "spider-manager.desktop").write_text(
@@ -366,14 +378,28 @@ def package_linux(
 
 
 def deploy(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Build & package Spider Manager with Nuitka + Inno Setup")
+    parser = argparse.ArgumentParser(
+        description="Build & package Spider Manager with Nuitka + Inno Setup"
+    )
     parser.add_argument("--platform", default=None, help="Target platform (windows, darwin, linux)")
     parser.add_argument("--arch", default=None, help="Target arch (x86_64, arm64)")
     parser.add_argument("--version", default=APP_VERSION, help="Build version")
-    parser.add_argument("--onefile", action="store_true", help="Compile single-file executable instead of standalone dir")
-    parser.add_argument("--package", action="store_true", help="Run platform installer packager (Inno Setup / DMG / AppImage+deb)")
-    parser.add_argument("--clean", action="store_true", help="Clean dist/build artifacts before building")
-    parser.add_argument("--dry-run", action="store_true", help="Print build/package commands without executing")
+    parser.add_argument(
+        "--onefile",
+        action="store_true",
+        help="Compile single-file executable instead of standalone dir",
+    )
+    parser.add_argument(
+        "--package",
+        action="store_true",
+        help="Run platform installer packager (Inno Setup / DMG / AppImage+deb)",
+    )
+    parser.add_argument(
+        "--clean", action="store_true", help="Clean dist/build artifacts before building"
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true", help="Print build/package commands without executing"
+    )
     args = parser.parse_args(argv)
 
     plat = (args.platform or platform.system()).lower()
@@ -398,6 +424,11 @@ def deploy(argv: list[str] | None = None) -> int:
     if not args.dry_run:
         subprocess.run(nuitka_cmd, check=True, cwd=ROOT_DIR)
 
+    nuitka_dist = next(
+        (p for p in (dist_dir / "main.dist", dist_dir / "SpiderManager.dist") if p.exists()),
+        dist_dir / "main.dist",
+    )
+
     if args.package:
         if plat == "windows":
             package_windows(
@@ -409,11 +440,15 @@ def deploy(argv: list[str] | None = None) -> int:
                 dry_run=args.dry_run,
             )
         elif plat == "darwin":
+            app_bundle = next(
+                (p for p in (dist_dir / "Spider Manager.app", dist_dir / "main.app") if p.exists()),
+                dist_dir / "Spider Manager.app",
+            )
             package_macos(
                 root=ROOT_DIR,
                 version=args.version,
                 arch=arch,
-                app_bundle=dist_dir / "Spider Manager.app",
+                app_bundle=app_bundle,
                 out_dir=dist_dir,
                 dry_run=args.dry_run,
             )

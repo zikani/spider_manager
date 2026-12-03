@@ -1,6 +1,7 @@
 """
 toolbar.py - Main action toolbar.
 """
+
 from PyQt6.QtCore import Qt, QSize
 from PyQt6.QtWidgets import QToolBar, QWidget, QHBoxLayout, QLineEdit, QLabel, QSizePolicy
 from PyQt6.QtGui import QAction
@@ -15,7 +16,9 @@ class DownloadToolbar(QToolBar):
         self.setIconSize(QSize(16, 16))
         self.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
 
-        self.action_add_url = self.add_button("Add URL", icon=icons.get_icon(Icons.ADD), is_primary=True)
+        self.action_add_url = self.add_button(
+            "Add URL", icon=icons.get_icon(Icons.ADD), is_primary=True
+        )
         self.action_batch = self.add_button("Batch", icon=icons.get_icon(Icons.DOWNLOAD_ALL))
 
         self.addSeparator()
@@ -25,7 +28,9 @@ class DownloadToolbar(QToolBar):
 
         self.addSeparator()
         self.action_delete = self.add_button("Delete", icon=icons.get_icon(Icons.DELETE))
-        self.action_open_folder = self.add_button("Open Folder", icon=icons.get_icon(Icons.FOLDER_OPEN))
+        self.action_open_folder = self.add_button(
+            "Open Folder", icon=icons.get_icon(Icons.FOLDER_OPEN)
+        )
 
         self.addSeparator()
         self.action_settings = self.add_button("Settings", icon=icons.get_icon(Icons.SETTINGS))

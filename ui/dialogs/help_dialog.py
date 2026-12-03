@@ -27,11 +27,11 @@ class HelpDialog(FramelessDialog):
 
     def _setup_ui(self):
         layout = self.body_layout
-        
+
         self.tab_widget = QTabWidget()
         self._create_tabs()
         layout.addWidget(self.tab_widget)
-        
+
         button_layout = QHBoxLayout()
         button_layout.addStretch()
         close_btn = QPushButton("Close")
@@ -43,24 +43,24 @@ class HelpDialog(FramelessDialog):
     def _create_tabs(self):
         getting_started = self._create_getting_started_tab()
         self.tab_widget.addTab(getting_started, "Getting Started")
-        
+
         features = self._create_features_tab()
         self.tab_widget.addTab(features, "Features")
-        
+
         shortcuts = self._create_shortcuts_tab()
         self.tab_widget.addTab(shortcuts, "Shortcuts")
-        
+
         troubleshooting = self._create_troubleshooting_tab()
         self.tab_widget.addTab(troubleshooting, "Troubleshooting")
 
     def _create_getting_started_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        
+
         content = QTextEdit()
         content.setReadOnly(True)
         content.setHtml("""
@@ -95,7 +95,7 @@ class HelpDialog(FramelessDialog):
             <li><b>Restart:</b> Retry failed downloads</li>
         </ul>
         """.format(app_name=APP_NAME, version=APP_VERSION))
-        
+
         scroll.setWidget(content)
         layout.addWidget(scroll)
         return widget
@@ -103,11 +103,11 @@ class HelpDialog(FramelessDialog):
     def _create_features_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        
+
         content = QTextEdit()
         content.setReadOnly(True)
         content.setHtml("""
@@ -153,7 +153,7 @@ class HelpDialog(FramelessDialog):
             <li><b>System Tray:</b> Background operation</li>
         </ul>
         """)
-        
+
         scroll.setWidget(content)
         layout.addWidget(scroll)
         return widget
@@ -161,11 +161,11 @@ class HelpDialog(FramelessDialog):
     def _create_shortcuts_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        
+
         content = QTextEdit()
         content.setReadOnly(True)
         content.setHtml("""
@@ -215,7 +215,7 @@ class HelpDialog(FramelessDialog):
             <li><b>Middle-click:</b> Open download location</li>
         </ul>
         """)
-        
+
         scroll.setWidget(content)
         layout.addWidget(scroll)
         return widget
@@ -223,11 +223,11 @@ class HelpDialog(FramelessDialog):
     def _create_troubleshooting_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        
+
         content = QTextEdit()
         content.setReadOnly(True)
         content.setHtml("""
@@ -298,7 +298,7 @@ class HelpDialog(FramelessDialog):
             <li>Verify plugin configurations</li>
         </ul>
         """)
-        
+
         scroll.setWidget(content)
         layout.addWidget(scroll)
         return widget

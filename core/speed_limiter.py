@@ -13,7 +13,7 @@ import time
 class SpeedLimiter:
     """
     Token bucket rate limiter for better concurrency.
-    
+
     Uses a token bucket algorithm where tokens are added at a constant rate.
     consume(n) waits until enough tokens are available.
     max_bps <= 0 means unlimited.
@@ -38,7 +38,7 @@ class SpeedLimiter:
     async def consume(self, nbytes: int) -> None:
         """
         Consume nbytes from the token bucket.
-        
+
         Waits until enough tokens are available.
         """
         if nbytes <= 0:
@@ -46,33 +46,27 @@ class SpeedLimiter:
         limit = self.max_bps
         if limit <= 0:
             return
-        
+
         async with self._lock:
             now = time.time()
             elapsed = now - self._last_update
-            
+
             # Add tokens based on elapsed time
             if elapsed > 0:
-                self._tokens = min(
-                    self._bucket_capacity,
-                    self._tokens + elapsed * limit
-                )
+                self._tokens = min(self._bucket_capacity, self._tokens + elapsed * limit)
                 self._last_update = now
-            
+
             # If not enough tokens, wait for them
             if self._tokens < nbytes:
                 needed = nbytes - self._tokens
                 wait_time = needed / limit
                 await asyncio.sleep(wait_time)
-                
+
                 # Recalculate after sleep
                 now = time.time()
                 elapsed = now - self._last_update
-                self._tokens = min(
-                    self._bucket_capacity,
-                    self._tokens + elapsed * limit
-                )
+                self._tokens = min(self._bucket_capacity, self._tokens + elapsed * limit)
                 self._last_update = now
-            
+
             # Consume tokens
             self._tokens -= nbytes

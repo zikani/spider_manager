@@ -6,8 +6,13 @@ import time
 import humanize
 from PyQt6.QtCore import Qt, pyqtSlot
 from PyQt6.QtWidgets import (
-    QVBoxLayout, QHBoxLayout, QLabel,
-    QPushButton, QGroupBox, QGridLayout, QTabWidget,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QPushButton,
+    QGroupBox,
+    QGridLayout,
+    QTabWidget,
     QWidget,
 )
 from utils.icon_manager import icons
@@ -29,7 +34,9 @@ class PropertiesWindow(FramelessDialog):
 
         self._setup_ui()
 
-    def _make_value_label(self, text: str, extra_style: str = "", selectable: bool = False) -> QLabel:
+    def _make_value_label(
+        self, text: str, extra_style: str = "", selectable: bool = False
+    ) -> QLabel:
         lbl = QLabel(text)
         lbl.setObjectName("propValueLabel")
         lbl.setWordWrap(True)
@@ -65,7 +72,7 @@ class PropertiesWindow(FramelessDialog):
         file_layout.addWidget(self.url_label, 1, 1)
 
         file_layout.addWidget(QLabel("Save location:"), 2, 0)
-        save_path = getattr(self.task, 'save_path', 'Unknown')
+        save_path = getattr(self.task, "save_path", "Unknown")
         self.save_path_label = self._make_value_label(save_path, selectable=True)
         file_layout.addWidget(self.save_path_label, 2, 1)
         file_layout.setColumnStretch(1, 1)
@@ -85,25 +92,37 @@ class PropertiesWindow(FramelessDialog):
         progress_info_layout.setContentsMargins(10, 16, 10, 10)
 
         progress_info_layout.addWidget(QLabel("File size:"), 0, 0)
-        size_text = humanize.naturalsize(self.task.total_size, binary=True) if self.task.total_size > 0 else "Unknown"
+        size_text = (
+            humanize.naturalsize(self.task.total_size, binary=True)
+            if self.task.total_size > 0
+            else "Unknown"
+        )
         self.size_label = self._make_value_label(size_text, "font-weight: 600;")
         progress_info_layout.addWidget(self.size_label, 0, 1)
 
         progress_info_layout.addWidget(QLabel("Downloaded:"), 1, 0)
         downloaded_text = humanize.naturalsize(self.task.downloaded, binary=True)
-        self.downloaded_label = self._make_value_label(downloaded_text, "font-weight: 600; color: #3fb950;")
+        self.downloaded_label = self._make_value_label(
+            downloaded_text, "font-weight: 600; color: #3fb950;"
+        )
         progress_info_layout.addWidget(self.downloaded_label, 1, 1)
 
         progress_info_layout.addWidget(QLabel("Progress:"), 2, 0)
         progress_text = f"{self.task.progress:.2f}%"
-        self.progress_label = self._make_value_label(progress_text, "font-weight: 600; color: #58a6ff;")
+        self.progress_label = self._make_value_label(
+            progress_text, "font-weight: 600; color: #58a6ff;"
+        )
         progress_info_layout.addWidget(self.progress_label, 2, 1)
 
         progress_info_layout.addWidget(QLabel("State:"), 3, 0)
-        state_value = self.task.state.value if hasattr(self.task.state, 'value') else str(self.task.state)
-        state_text = state_value.replace('_', ' ').title()
-        state_color = "#f85149" if state_value in ['ERROR', 'CANCELLED'] else "#3fb950"
-        self.state_label = self._make_value_label(state_text, f"font-weight: 600; color: {state_color};")
+        state_value = (
+            self.task.state.value if hasattr(self.task.state, "value") else str(self.task.state)
+        )
+        state_text = state_value.replace("_", " ").title()
+        state_color = "#f85149" if state_value in ["ERROR", "CANCELLED"] else "#3fb950"
+        self.state_label = self._make_value_label(
+            state_text, f"font-weight: 600; color: {state_color};"
+        )
         progress_info_layout.addWidget(self.state_label, 3, 1)
         progress_info_layout.setColumnStretch(1, 1)
 
@@ -116,13 +135,19 @@ class PropertiesWindow(FramelessDialog):
         speed_layout.setContentsMargins(10, 16, 10, 10)
 
         speed_layout.addWidget(QLabel("Current speed:"), 0, 0)
-        speed_text = humanize.naturalsize(self.task.speed, binary=True) + "/s" if self.task.speed > 0 else "0 B/s"
+        speed_text = (
+            humanize.naturalsize(self.task.speed, binary=True) + "/s"
+            if self.task.speed > 0
+            else "0 B/s"
+        )
         self.speed_label = self._make_value_label(speed_text, "font-weight: 600; color: #58a6ff;")
         speed_layout.addWidget(self.speed_label, 0, 1)
 
         speed_layout.addWidget(QLabel("Average speed:"), 1, 0)
         avg_speed = self._calculate_average_speed()
-        avg_speed_text = humanize.naturalsize(avg_speed, binary=True) + "/s" if avg_speed > 0 else "0 B/s"
+        avg_speed_text = (
+            humanize.naturalsize(avg_speed, binary=True) + "/s" if avg_speed > 0 else "0 B/s"
+        )
         self.avg_speed_label = self._make_value_label(avg_speed_text)
         speed_layout.addWidget(self.avg_speed_label, 1, 1)
 
@@ -147,17 +172,31 @@ class PropertiesWindow(FramelessDialog):
         time_info_layout.setContentsMargins(10, 16, 10, 10)
 
         time_info_layout.addWidget(QLabel("Added to queue:"), 0, 0)
-        created_text = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(getattr(self.task, 'created_at', time.time()))) if hasattr(self.task, 'created_at') else "Unknown"
+        created_text = (
+            time.strftime(
+                "%Y-%m-%d %H:%M:%S", time.localtime(getattr(self.task, "created_at", time.time()))
+            )
+            if hasattr(self.task, "created_at")
+            else "Unknown"
+        )
         self.created_label = self._make_value_label(created_text)
         time_info_layout.addWidget(self.created_label, 0, 1)
 
         time_info_layout.addWidget(QLabel("Download started:"), 1, 0)
-        started_text = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.task.started_at)) if self.task.started_at else "Not started"
+        started_text = (
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.task.started_at))
+            if self.task.started_at
+            else "Not started"
+        )
         self.started_label = self._make_value_label(started_text)
         time_info_layout.addWidget(self.started_label, 1, 1)
 
         time_info_layout.addWidget(QLabel("Completed:"), 2, 0)
-        completed_text = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(self.task.completed_at)) if self.task.completed_at else "Not completed"
+        completed_text = (
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(self.task.completed_at))
+            if self.task.completed_at
+            else "Not completed"
+        )
         self.completed_label = self._make_value_label(completed_text)
         time_info_layout.addWidget(self.completed_label, 2, 1)
 
@@ -182,45 +221,53 @@ class PropertiesWindow(FramelessDialog):
         technical_info_layout.setContentsMargins(10, 16, 10, 10)
 
         technical_info_layout.addWidget(QLabel("Task ID:"), 0, 0)
-        self.id_label = self._make_value_label(self.task.id, "font-family: monospace;", selectable=True)
+        self.id_label = self._make_value_label(
+            self.task.id, "font-family: monospace;", selectable=True
+        )
         technical_info_layout.addWidget(self.id_label, 0, 1)
 
         technical_info_layout.addWidget(QLabel("Category:"), 1, 0)
-        category_text = getattr(self.task, 'category', 'Uncategorized')
+        category_text = getattr(self.task, "category", "Uncategorized")
         self.category_label = self._make_value_label(category_text)
         technical_info_layout.addWidget(self.category_label, 1, 1)
 
         technical_info_layout.addWidget(QLabel("Segments:"), 2, 0)
-        segments_count = len(getattr(self.task, 'segments', []))
+        segments_count = len(getattr(self.task, "segments", []))
         self.segments_label = self._make_value_label(str(segments_count))
         technical_info_layout.addWidget(self.segments_label, 2, 1)
 
         technical_info_layout.addWidget(QLabel("Resume support:"), 3, 0)
-        resume_text = "Yes" if getattr(self.task, 'supports_resume', True) else "No"
+        resume_text = "Yes" if getattr(self.task, "supports_resume", True) else "No"
         resume_color = "#3fb950" if resume_text == "Yes" else "#f85149"
-        self.resume_label = self._make_value_label(resume_text, f"font-weight: 600; color: {resume_color};")
+        self.resume_label = self._make_value_label(
+            resume_text, f"font-weight: 600; color: {resume_color};"
+        )
         technical_info_layout.addWidget(self.resume_label, 3, 1)
 
-        if getattr(self.task, 'download_mode', '') == 'torrent':
-            ih = getattr(self.task, 'torrent_info_hash', '') or 'Pending'
-            seeds = int(getattr(self.task, 'torrent_seeds', 0) or 0)
-            peers = int(getattr(self.task, 'torrent_peers', 0) or 0)
-            ratio = float(getattr(self.task, 'torrent_ratio', 0.0) or 0.0)
-            up = int(getattr(self.task, 'torrent_uploaded', 0) or 0)
-            tfiles = len(getattr(self.task, 'torrent_files', []) or [])
-            ttrackers = len(getattr(self.task, 'torrent_trackers', []) or [])
+        if getattr(self.task, "download_mode", "") == "torrent":
+            ih = getattr(self.task, "torrent_info_hash", "") or "Pending"
+            seeds = int(getattr(self.task, "torrent_seeds", 0) or 0)
+            peers = int(getattr(self.task, "torrent_peers", 0) or 0)
+            ratio = float(getattr(self.task, "torrent_ratio", 0.0) or 0.0)
+            up = int(getattr(self.task, "torrent_uploaded", 0) or 0)
+            tfiles = len(getattr(self.task, "torrent_files", []) or [])
+            ttrackers = len(getattr(self.task, "torrent_trackers", []) or [])
             technical_info_layout.addWidget(QLabel("Info Hash:"), 4, 0)
             ih_lbl = self._make_value_label(ih, "font-family: monospace;", selectable=True)
             technical_info_layout.addWidget(ih_lbl, 4, 1)
             technical_info_layout.addWidget(QLabel("Swarm:"), 5, 0)
             technical_info_layout.addWidget(
-                self._make_value_label(f"Seeds: {seeds} • Peers: {peers} • Ratio: {ratio:.2f} • Uploaded: {humanize.naturalsize(up, binary=True)}"),
-                5, 1,
+                self._make_value_label(
+                    f"Seeds: {seeds} • Peers: {peers} • Ratio: {ratio:.2f} • Uploaded: {humanize.naturalsize(up, binary=True)}"
+                ),
+                5,
+                1,
             )
             technical_info_layout.addWidget(QLabel("Torrent Contents:"), 6, 0)
             technical_info_layout.addWidget(
                 self._make_value_label(f"{tfiles} file(s) • {ttrackers} tracker(s)"),
-                6, 1,
+                6,
+                1,
             )
         technical_info_layout.setColumnStretch(1, 1)
 
@@ -276,10 +323,12 @@ class PropertiesWindow(FramelessDialog):
     def _calculate_duration(self) -> str:
         if not self.task.started_at:
             return "Not started"
-        state_val = self.task.state.value if hasattr(self.task.state, 'value') else str(self.task.state)
+        state_val = (
+            self.task.state.value if hasattr(self.task.state, "value") else str(self.task.state)
+        )
         if self.task.completed_at:
             duration = self.task.completed_at - self.task.started_at
-        elif state_val in ['DOWNLOADING', 'PAUSED']:
+        elif state_val in ["DOWNLOADING", "PAUSED"]:
             duration = time.time() - self.task.started_at
         else:
             return "N/A"
@@ -298,7 +347,11 @@ class PropertiesWindow(FramelessDialog):
 
     @pyqtSlot()
     def _refresh_data(self):
-        size_text = humanize.naturalsize(self.task.total_size, binary=True) if self.task.total_size > 0 else "Unknown"
+        size_text = (
+            humanize.naturalsize(self.task.total_size, binary=True)
+            if self.task.total_size > 0
+            else "Unknown"
+        )
         self.size_label.setText(size_text)
 
         downloaded_text = humanize.naturalsize(self.task.downloaded, binary=True)
@@ -306,17 +359,25 @@ class PropertiesWindow(FramelessDialog):
 
         self.progress_label.setText(f"{self.task.progress:.2f}%")
 
-        state_value = self.task.state.value if hasattr(self.task.state, 'value') else str(self.task.state)
-        state_text = state_value.replace('_', ' ').title()
+        state_value = (
+            self.task.state.value if hasattr(self.task.state, "value") else str(self.task.state)
+        )
+        state_text = state_value.replace("_", " ").title()
         self.state_label.setText(state_text)
-        state_color = "#f85149" if state_value in ['ERROR', 'CANCELLED'] else "#3fb950"
+        state_color = "#f85149" if state_value in ["ERROR", "CANCELLED"] else "#3fb950"
         self.state_label.setStyleSheet(f"font-weight: 600; color: {state_color};")
 
-        speed_text = humanize.naturalsize(self.task.speed, binary=True) + "/s" if self.task.speed > 0 else "0 B/s"
+        speed_text = (
+            humanize.naturalsize(self.task.speed, binary=True) + "/s"
+            if self.task.speed > 0
+            else "0 B/s"
+        )
         self.speed_label.setText(speed_text)
 
         avg_speed = self._calculate_average_speed()
-        avg_speed_text = humanize.naturalsize(avg_speed, binary=True) + "/s" if avg_speed > 0 else "0 B/s"
+        avg_speed_text = (
+            humanize.naturalsize(avg_speed, binary=True) + "/s" if avg_speed > 0 else "0 B/s"
+        )
         self.avg_speed_label.setText(avg_speed_text)
 
         self.eta_label.setText(self._format_eta(self.task.eta))

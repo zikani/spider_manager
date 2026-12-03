@@ -101,7 +101,7 @@ class PreferencesDialog(FramelessDialog):
     def _build_general_tab(self):
         w = QWidget()
         layout = QVBoxLayout(w)
-        
+
         integration_label = QLabel("Browser & System Integration")
         integration_label.setStyleSheet("font-weight: 600; padding-bottom: 4px;")
         layout.addWidget(integration_label)
@@ -110,16 +110,25 @@ class PreferencesDialog(FramelessDialog):
         self.launch_startup.setChecked(app_settings.get_launch_on_startup())
         layout.addWidget(self.launch_startup)
 
-        self.auto_clipboard = QCheckBox("Automatically start downloading of URLs placed to clipboard")
+        self.auto_clipboard = QCheckBox(
+            "Automatically start downloading of URLs placed to clipboard"
+        )
         self.auto_clipboard.setChecked(app_settings.get_clipboard_monitor())
         layout.addWidget(self.auto_clipboard)
 
         capture_group = QGroupBox("Capture downloads from the following browsers:")
         capture_layout = QVBoxLayout(capture_group)
-        
+
         self.browser_list = QListWidget()
-        browsers = ["Apple Safari", "Google Chrome", "Internet Explorer", "Microsoft Edge", 
-                    "Microsoft Edge Legacy", "Mozilla Firefox", "Opera"]
+        browsers = [
+            "Apple Safari",
+            "Google Chrome",
+            "Internet Explorer",
+            "Microsoft Edge",
+            "Microsoft Edge Legacy",
+            "Mozilla Firefox",
+            "Opera",
+        ]
         for browser in browsers:
             item = QListWidgetItem(browser)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -133,15 +142,15 @@ class PreferencesDialog(FramelessDialog):
         layout.addWidget(capture_group)
 
         actions_form = QFormLayout()
-        
+
         btn_keys = QPushButton("Keys...")
         btn_keys.setIcon(icons.get_icon(Icons.KEY))
         actions_form.addRow("Customize keys to prevent or force downloading:", btn_keys)
-        
+
         btn_menu = QPushButton("Edit...")
         btn_menu.setIcon(icons.get_icon(Icons.OPTIONS_DOTS))
         actions_form.addRow("Customize menu items in context menu of browsers:", btn_menu)
-        
+
         btn_panels = QPushButton("Edit...")
         btn_panels.setIcon(icons.get_icon(Icons.VIEW_LIST))
         actions_form.addRow("Customize Download panels in browsers:", btn_panels)
@@ -150,7 +159,7 @@ class PreferencesDialog(FramelessDialog):
         btn_installer.setIcon(icons.get_icon(Icons.SETTINGS))
         btn_installer.clicked.connect(self._open_installer_wizard)
         actions_form.addRow("Desktop shortcuts, protocol handlers & uninstall:", btn_installer)
-        
+
         layout.addLayout(actions_form)
 
         self._tabs.addTab(w, "General")
@@ -166,22 +175,26 @@ class PreferencesDialog(FramelessDialog):
         form = QFormLayout(w)
         self.ext_edit = QTextEdit()
         self.ext_edit.setPlainText(app_settings.get_auto_file_types())
-        self.ext_edit.setPlaceholderText("3GP 7Z AAC ACE AIF ARJ ASF ASPX AVI BIN GZ GZIP IMG ISO LZH M4A M4V MKV MOV MP3 MP4 MPA MPE MPEG MPG MSI MSU OGG OGV PDF RA RAR RM RMVB SEA SIT SITX TAR TAZ TGZ TS VOB WAV WMA WMV Z ZIP")
+        self.ext_edit.setPlaceholderText(
+            "3GP 7Z AAC ACE AIF ARJ ASF ASPX AVI BIN GZ GZIP IMG ISO LZH M4A M4V MKV MOV MP3 MP4 MPA MPE MPEG MPG MSI MSU OGG OGV PDF RA RAR RM RMVB SEA SIT SITX TAR TAZ TGZ TS VOB WAV WMA WMV Z ZIP"
+        )
         form.addRow("Automatically start downloading the following file types:", self.ext_edit)
-        
+
         self.ignore_sites = QTextEdit()
         self.ignore_sites.setPlainText(app_settings.get_ignore_sites())
-        form.addRow("Don't start downloading automatically from the following sites:", self.ignore_sites)
+        form.addRow(
+            "Don't start downloading automatically from the following sites:", self.ignore_sites
+        )
         self._tabs.addTab(w, "File types")
 
     def _build_save_to_tab(self):
         w = QWidget()
         form = QFormLayout(w)
-        
+
         cat_combo = QComboBox()
         cat_combo.addItems(["General", "Compressed", "Documents", "Music", "Programs", "Video"])
         form.addRow("Category:", cat_combo)
-        
+
         self.path_label = QLabel(app_settings.get_download_directory())
         self.path_label.setObjectName("pathCard")
         browse = QPushButton("Browse...")
@@ -189,28 +202,28 @@ class PreferencesDialog(FramelessDialog):
         browse.clicked.connect(self._browse)
         form.addRow("Default download directory for 'General' category:", self.path_label)
         form.addRow("", browse)
-        
+
         self.temp_path_label = QLabel(app_settings.get_temp_directory())
         self.temp_path_label.setObjectName("pathCard")
         form.addRow("Temporary directory:", self.temp_path_label)
         btn_temp_browse = QPushButton("Browse...")
         btn_temp_browse.setIcon(icons.get_icon(Icons.FOLDER_OPEN))
         form.addRow("", btn_temp_browse)
-        
+
         self._tabs.addTab(w, "Save to")
 
     def _build_downloads_tab(self):
         w = QWidget()
         form = QFormLayout(w)
-        
+
         self.show_start_diag = QCheckBox("Show start download dialog")
         self.show_start_diag.setChecked(app_settings.get_show_start_dialog())
         form.addRow(self.show_start_diag)
-        
+
         self.show_compl_diag = QCheckBox("Show download complete dialog")
         self.show_compl_diag.setChecked(app_settings.get_show_complete_dialog())
         form.addRow(self.show_compl_diag)
-        
+
         self.speed_limit_enabled = QCheckBox("Enable Speed Limiter")
         self.speed_limit_spin = QSpinBox()
         self.speed_limit_spin.setRange(0, 999999)
@@ -248,7 +261,9 @@ class PreferencesDialog(FramelessDialog):
 
         cookies_row = QHBoxLayout()
         self.cookies_file_edit = QLineEdit(app_settings.get_cookies_file())
-        self.cookies_file_edit.setPlaceholderText("Optional Netscape cookies.txt (for YouTube / age-gated sites)")
+        self.cookies_file_edit.setPlaceholderText(
+            "Optional Netscape cookies.txt (for YouTube / age-gated sites)"
+        )
         cookies_browse_btn = QPushButton("Browse...")
         cookies_browse_btn.setIcon(icons.get_icon(Icons.FOLDER_OPEN))
         cookies_browse_btn.clicked.connect(self._browse_cookies_file)
@@ -257,7 +272,9 @@ class PreferencesDialog(FramelessDialog):
         form.addRow("yt-dlp Cookies file:", cookies_row)
 
         self.user_cookie_edit = QLineEdit(app_settings.get_user_cookie())
-        self.user_cookie_edit.setPlaceholderText("Optional raw Cookie header string (e.g. SID=...; HSID=...)")
+        self.user_cookie_edit.setPlaceholderText(
+            "Optional raw Cookie header string (e.g. SID=...; HSID=...)"
+        )
         form.addRow("Browser Cookie string:", self.user_cookie_edit)
 
         self._tabs.addTab(w, "Downloads")
@@ -265,7 +282,7 @@ class PreferencesDialog(FramelessDialog):
     def _build_connection_tab(self):
         w = QWidget()
         form = QFormLayout(w)
-        
+
         self.segments_spin = QSpinBox()
         self.segments_spin.setRange(1, 32)
         self.segments_spin.setValue(app_settings.get_segment_count())
@@ -275,12 +292,12 @@ class PreferencesDialog(FramelessDialog):
         self.concurrent_spin.setRange(1, 10)
         self.concurrent_spin.setValue(app_settings.get_max_concurrent())
         form.addRow("Max concurrent:", self.concurrent_spin)
-        
+
         self.retry_count = QSpinBox()
         self.retry_count.setRange(0, 99)
         self.retry_count.setValue(5)
         form.addRow("Max retries on error:", self.retry_count)
-        
+
         self.timeout_spin = QSpinBox()
         self.timeout_spin.setRange(5, 300)
         self.timeout_spin.setSuffix(" seconds")
@@ -315,7 +332,7 @@ class PreferencesDialog(FramelessDialog):
         self.use_system_dns_check = QCheckBox("Use OS system DNS resolver")
         self.use_system_dns_check.setChecked(app_settings.get_use_system_dns())
         form.addRow(self.use_system_dns_check)
-        
+
         self._tabs.addTab(w, "Connection")
 
     def _build_proxy_tab(self):
@@ -370,15 +387,15 @@ class PreferencesDialog(FramelessDialog):
         btn_new = QPushButton("New")
         btn_new.setIcon(icons.get_icon(Icons.ADD))
         btn_row.addWidget(btn_new)
-        
+
         btn_edit = QPushButton("Edit")
         btn_edit.setIcon(icons.get_icon(Icons.OPTIONS_DOTS))
         btn_row.addWidget(btn_edit)
-        
+
         btn_delete = QPushButton("Delete")
         btn_delete.setIcon(icons.get_icon(Icons.DELETE))
         btn_row.addWidget(btn_delete)
-        
+
         layout.addLayout(btn_row)
         self._tabs.addTab(w, "Site Logins")
 
@@ -391,14 +408,14 @@ class PreferencesDialog(FramelessDialog):
     def _build_sounds_tab(self):
         w = QWidget()
         layout = QVBoxLayout(w)
-        
+
         master_group = QGroupBox("Master Settings")
         master_layout = QFormLayout(master_group)
-        
+
         self.sound_enabled_master = QCheckBox("Enable sound notifications")
         self.sound_enabled_master.setChecked(app_settings.get_sound_notifications_enabled())
         master_layout.addRow(self.sound_enabled_master)
-        
+
         volume_layout = QHBoxLayout()
         volume_label = QLabel("Master Volume:")
         self.volume_slider = QSlider(Qt.Orientation.Horizontal)
@@ -410,67 +427,67 @@ class PreferencesDialog(FramelessDialog):
         volume_layout.addWidget(self.volume_slider)
         volume_layout.addWidget(self.volume_label)
         master_layout.addRow("Volume:", volume_layout)
-        
+
         layout.addWidget(master_group)
-        
+
         events_group = QGroupBox("Event Sounds")
         events_layout = QFormLayout(events_group)
-        
+
         self.sound_checkboxes = {}
         self.sound_path_labels = {}
         self.sound_browse_buttons = {}
         self.sound_play_buttons = {}
-        
+
         events = [
             ("download_complete", "Download Complete"),
             ("download_failed", "Download Failed"),
-            ("queue_finished", "Queue Finished")
+            ("queue_finished", "Queue Finished"),
         ]
-        
+
         for event_key, event_name in events:
             row = QHBoxLayout()
-            
+
             checkbox = QCheckBox(event_name)
             checkbox.setChecked(app_settings.get_sound_enabled(event_key))
             self.sound_checkboxes[event_key] = checkbox
             row.addWidget(checkbox)
-            
+
             path_label = QLabel(app_settings.get_sound_path(event_key))
             path_label.setVisible(False)
             self.sound_path_labels[event_key] = path_label
             row.addWidget(path_label)
-            
+
             browse_btn = QPushButton("Browse...")
             browse_btn.setIcon(icons.get_icon(Icons.FOLDER_OPEN))
             browse_btn.clicked.connect(lambda checked, k=event_key: self._browse_sound(k))
             self.sound_browse_buttons[event_key] = browse_btn
             row.addWidget(browse_btn)
-            
+
             play_btn = QPushButton("Play")
             play_btn.setIcon(icons.get_icon(Icons.PLAY))
             play_btn.clicked.connect(lambda checked, k=event_key: self._play_sound(k))
             self.sound_play_buttons[event_key] = play_btn
             row.addWidget(play_btn)
-            
+
             events_layout.addRow(row)
-        
+
         layout.addWidget(events_group)
         layout.addStretch()
-        
+
         self._tabs.addTab(w, "Sounds")
-    
+
     def _browse_sound(self, event_key: str):
         """Open file dialog to select sound file for an event."""
         file_dialog = QFileDialog(self)
         file_dialog.setFileMode(QFileDialog.FileMode.ExistingFile)
         file_dialog.setNameFilter("Sound Files (*.wav *.mp3 *.ogg *.flac);;All Files (*)")
-        
+
         if file_dialog.exec():
             selected_files = file_dialog.selectedFiles()
             if selected_files:
                 sound_path = selected_files[0]
                 self.sound_path_labels[event_key].setText(sound_path)
-    
+
     def _play_sound(self, event_key: str):
         """Preview the sound for an event."""
         sound_path = self.sound_path_labels[event_key].text()
@@ -493,11 +510,11 @@ class PreferencesDialog(FramelessDialog):
         idx = 0 if app_settings.get_ui_theme() == "dark" else 1
         self.theme_combo.setCurrentIndex(idx)
         form.addRow("Interface Theme:", self.theme_combo)
-        
+
         self.tray_min = QCheckBox("Minimize to system tray")
         self.tray_min.setChecked(True)
         form.addRow(self.tray_min)
-        
+
         self.close_min = QCheckBox("Close to system tray")
         self.close_min.setChecked(True)
         form.addRow(self.close_min)
@@ -522,16 +539,16 @@ class PreferencesDialog(FramelessDialog):
     def _save(self):
         app_settings.set_launch_on_startup(self.launch_startup.isChecked())
         app_settings.set_clipboard_monitor(self.auto_clipboard.isChecked())
-        
+
         app_settings.set_auto_file_types(self.ext_edit.toPlainText())
         app_settings.set_ignore_sites(self.ignore_sites.toPlainText())
-        
+
         app_settings.set_download_directory(self.path_label.text())
         app_settings.set_temp_directory(self.temp_path_label.text())
-        
+
         app_settings.set_show_start_dialog(self.show_start_diag.isChecked())
         app_settings.set_show_complete_dialog(self.show_compl_diag.isChecked())
-        
+
         speed_kb = self.speed_limit_spin.value()
         app_settings.set_speed_limit_kb(speed_kb)
 
@@ -541,7 +558,7 @@ class PreferencesDialog(FramelessDialog):
         app_settings.set_preferred_video_ext(ext_data if isinstance(ext_data, str) else "mp4")
         app_settings.set_cookies_file(self.cookies_file_edit.text().strip())
         app_settings.set_user_cookie(self.user_cookie_edit.text().strip())
-        
+
         app_settings.set_segment_count(self.segments_spin.value())
         app_settings.set_max_concurrent(self.concurrent_spin.value())
         prof_data = self.client_profile_combo.currentData()
@@ -558,21 +575,21 @@ class PreferencesDialog(FramelessDialog):
 
         theme_data = self.theme_combo.currentData(Qt.ItemDataRole.UserRole)
         app_settings.set_ui_theme(theme_data if isinstance(theme_data, str) else "dark")
-        
+
         app_settings.set_sound_notifications_enabled(self.sound_enabled_master.isChecked())
         app_settings.set_master_volume(self.volume_slider.value() / 100.0)
-        
+
         for event_key in ["download_complete", "download_failed", "queue_finished"]:
             app_settings.set_sound_enabled(event_key, self.sound_checkboxes[event_key].isChecked())
             app_settings.set_sound_path(event_key, self.sound_path_labels[event_key].text())
-        
+
         sound_manager = get_sound_manager()
         sound_manager.set_volume(self.volume_slider.value() / 100.0)
         for event_key in ["download_complete", "download_failed", "queue_finished"]:
             sound_manager.set_event_enabled(event_key, self.sound_checkboxes[event_key].isChecked())
             if self.sound_path_labels[event_key].text():
                 sound_manager.set_sound_path(event_key, self.sound_path_labels[event_key].text())
-        
+
         self._engine.segments = app_settings.get_segment_count()
         self._queue.set_max_concurrent(app_settings.get_max_concurrent())
         self._engine.speed_limiter.set_limit_bps(app_settings.get_speed_limit_kb() * 1024)

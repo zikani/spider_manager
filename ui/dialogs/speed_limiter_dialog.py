@@ -4,8 +4,13 @@ speed_limiter_dialog.py - UI for real-time global speed limit adjustment.
 
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QDialog, QVBoxLayout, QHBoxLayout, QLabel, QCheckBox, 
-    QSpinBox, QPushButton
+    QDialog,
+    QVBoxLayout,
+    QHBoxLayout,
+    QLabel,
+    QCheckBox,
+    QSpinBox,
+    QPushButton,
 )
 from config import settings as app_settings
 from ui.widgets.frameless_dialog import FramelessDialog
@@ -53,7 +58,7 @@ class SpeedLimiterDialog(FramelessDialog):
         enabled = self.limit_cb.isChecked()
         limit_kb = self.speed_spin.value() if enabled else 0
         app_settings.set_speed_limit_kb(limit_kb)
-        
+
         self._engine.speed_limiter.set_limit_bps(limit_kb * 1024)
-        
+
         self.accept()

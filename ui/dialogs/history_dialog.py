@@ -28,7 +28,7 @@ from PyQt6.QtWidgets import (
     QDateEdit,
     QCheckBox,
     QGroupBox,
-    QSplitter
+    QSplitter,
 )
 
 from utils.icon_manager import icons
@@ -51,11 +51,11 @@ class HistoryDialog(FramelessDialog):
         super().__init__(parent)
         self.history_manager = HistoryManager()
         self.current_entries: List[HistoryEntry] = []
-        
+
         self.setWindowTitle("Download History")
         self.setMinimumSize(900, 600)
         self.resize(1100, 700)
-        
+
         self._setup_ui()
         self._load_history()
 
@@ -78,15 +78,17 @@ class HistoryDialog(FramelessDialog):
 
         # Filter dropdown
         self.filter_combo = QComboBox()
-        self.filter_combo.addItems([
-            "All Downloads",
-            "Completed",
-            "Failed",
-            "Cancelled",
-            "Today",
-            "This Week",
-            "This Month"
-        ])
+        self.filter_combo.addItems(
+            [
+                "All Downloads",
+                "Completed",
+                "Failed",
+                "Cancelled",
+                "Today",
+                "This Week",
+                "This Month",
+            ]
+        )
         self.filter_combo.setFixedWidth(150)
         self.filter_combo.currentTextChanged.connect(self._on_filter_changed)
         filter_layout.addWidget(QLabel("Filter:"))
@@ -114,18 +116,29 @@ class HistoryDialog(FramelessDialog):
         # History table
         self.table = QTableWidget()
         self.table.setColumnCount(12)
-        self.table.setHorizontalHeaderLabels([
-            "Filename", "Size", "Downloaded", "Progress", "Speed",
-            "State", "Category", "Date", "Duration", "Tags", "Actions"
-        ])
-        
+        self.table.setHorizontalHeaderLabels(
+            [
+                "Filename",
+                "Size",
+                "Downloaded",
+                "Progress",
+                "Speed",
+                "State",
+                "Category",
+                "Date",
+                "Duration",
+                "Tags",
+                "Actions",
+            ]
+        )
+
         # Configure table
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.table.setAlternatingRowColors(True)
         self.table.setSortingEnabled(True)
         self.table.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.table.customContextMenuRequested.connect(self._show_context_menu)
-        
+
         # Set column widths
         header = self.table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Filename
@@ -139,7 +152,7 @@ class HistoryDialog(FramelessDialog):
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.ResizeToContents)  # Duration
         header.setSectionResizeMode(9, QHeaderView.ResizeMode.ResizeToContents)  # Tags
         header.setSectionResizeMode(10, QHeaderView.ResizeMode.ResizeToContents)  # Actions
-        
+
         layout.addWidget(self.table)
 
         # Statistics bar
@@ -205,32 +218,29 @@ class HistoryDialog(FramelessDialog):
                 "Cancelled": HistoryFilter.CANCELLED,
                 "Today": HistoryFilter.TODAY,
                 "This Week": HistoryFilter.THIS_WEEK,
-                "This Month": HistoryFilter.THIS_MONTH
+                "This Month": HistoryFilter.THIS_MONTH,
             }
             filter_type = filter_map.get(self.filter_combo.currentText(), HistoryFilter.ALL)
-            
+
             # Get category filter
             category = ""
             if self.category_combo.currentText() != "All Categories":
                 category = self.category_combo.currentText()
-            
+
             # Get search query
             search_query = self.search_input.text().strip()
-            
+
             # Load entries
             self.current_entries = self.history_manager.get_all_entries(
-                filter_type=filter_type,
-                search_query=search_query,
-                category=category,
-                limit=1000
+                filter_type=filter_type, search_query=search_query, category=category, limit=1000
             )
-            
+
             # Populate table
             self._populate_table()
-            
+
             # Update statistics
             self._update_stats()
-            
+
         except Exception as e:
             log.error("Failed to load history: %s", e)
             FramelessMessageBox.critical(self, "Error", f"Failed to load history: {e}")
@@ -238,46 +248,46 @@ class HistoryDialog(FramelessDialog):
     def _populate_table(self):
         """Populate table with current entries."""
         self.table.setRowCount(len(self.current_entries))
-        
+
         for row, entry in enumerate(self.current_entries):
             # Filename
             filename_item = QTableWidgetItem(entry.filename)
             filename_item.setData(Qt.ItemDataRole.ToolTipRole, entry.url)
             filename_item.setData(Qt.ItemDataRole.UserRole, entry.id)
             self.table.setItem(row, 0, filename_item)
-            
+
             # Size
             size_item = QTableWidgetItem(entry.size_str)
             size_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(row, 1, size_item)
-            
+
             # Downloaded
             downloaded_item = QTableWidgetItem(format_size(entry.downloaded))
             downloaded_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(row, 2, downloaded_item)
-            
+
             # Progress
             progress = entry.progress
             progress_item = QTableWidgetItem(f"{progress:.1f}%")
             progress_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            
+
             # Color code progress
             if entry.is_completed:
                 progress_item.setForeground(Qt.GlobalColor.green)
             elif entry.is_failed:
                 progress_item.setForeground(Qt.GlobalColor.red)
-            
+
             self.table.setItem(row, 3, progress_item)
-            
+
             # Speed
             speed_item = QTableWidgetItem(format_speed(entry.speed))
             speed_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(row, 4, speed_item)
-            
+
             # State
             state_item = QTableWidgetItem(entry.state.capitalize())
             state_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            
+
             # Color code state
             if entry.is_completed:
                 state_item.setForeground(Qt.GlobalColor.green)
@@ -285,19 +295,19 @@ class HistoryDialog(FramelessDialog):
                 state_item.setForeground(Qt.GlobalColor.red)
             elif entry.is_cancelled:
                 state_item.setForeground(Qt.GlobalColor.gray)
-            
+
             self.table.setItem(row, 5, state_item)
-            
+
             # Category
             category_item = QTableWidgetItem(entry.category)
             category_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(row, 6, category_item)
-            
+
             # Date
             date_item = QTableWidgetItem(entry.date_str)
             date_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(row, 7, date_item)
-            
+
             # Duration
             duration = entry.duration
             if duration > 0:
@@ -307,12 +317,12 @@ class HistoryDialog(FramelessDialog):
             duration_item = QTableWidgetItem(duration_str)
             duration_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(row, 8, duration_item)
-            
+
             # Tags
             tags_str = ", ".join(entry.tags) if entry.tags else "-"
             tags_item = QTableWidgetItem(tags_str)
             self.table.setItem(row, 9, tags_item)
-            
+
             # Actions button
             actions_btn = QPushButton("⋮")
             actions_btn.setFixedWidth(30)
@@ -353,46 +363,46 @@ class HistoryDialog(FramelessDialog):
         item = self.table.itemAt(position)
         if not item:
             return
-        
+
         row = item.row()
         entry_id = self.table.item(row, 0).data(Qt.ItemDataRole.UserRole)
         entry = self.history_manager.get_entry(entry_id)
-        
+
         if not entry:
             return
-        
+
         menu = QMenu(self)
-        
+
         # Copy URL
         copy_url_action = QAction("Copy URL", self)
         copy_url_action.triggered.connect(lambda: self._copy_to_clipboard(entry.url))
         menu.addAction(copy_url_action)
-        
+
         # Copy filename
         copy_filename_action = QAction("Copy Filename", self)
         copy_filename_action.triggered.connect(lambda: self._copy_to_clipboard(entry.filename))
         menu.addAction(copy_filename_action)
-        
+
         menu.addSeparator()
-        
+
         # Open file location
         if entry.is_completed:
             open_location_action = QAction("Open File Location", self)
             open_location_action.triggered.connect(lambda: self._open_file_location(entry))
             menu.addAction(open_location_action)
-        
+
         # Reopen download
         reopen_action = QAction("Reopen Download", self)
         reopen_action.triggered.connect(lambda: self._reopen_download(entry_id))
         menu.addAction(reopen_action)
-        
+
         menu.addSeparator()
-        
+
         # Delete entry
         delete_action = QAction("Delete Entry", self)
         delete_action.triggered.connect(lambda: self._delete_entry(entry_id))
         menu.addAction(delete_action)
-        
+
         menu.exec(self.table.viewport().mapToGlobal(position))
 
     def _show_actions_menu(self, entry_id: str):
@@ -400,49 +410,50 @@ class HistoryDialog(FramelessDialog):
         entry = self.history_manager.get_entry(entry_id)
         if not entry:
             return
-        
+
         # Get button position
         sender = self.sender()
         if not sender:
             return
-        
+
         menu = QMenu(self)
-        
+
         # Copy URL
         copy_url_action = QAction("Copy URL", self)
         copy_url_action.triggered.connect(lambda: self._copy_to_clipboard(entry.url))
         menu.addAction(copy_url_action)
-        
+
         # Copy filename
         copy_filename_action = QAction("Copy Filename", self)
         copy_filename_action.triggered.connect(lambda: self._copy_to_clipboard(entry.filename))
         menu.addAction(copy_filename_action)
-        
+
         menu.addSeparator()
-        
+
         # Open file location
         if entry.is_completed:
             open_location_action = QAction("Open File Location", self)
             open_location_action.triggered.connect(lambda: self._open_file_location(entry))
             menu.addAction(open_location_action)
-        
+
         # Reopen download
         reopen_action = QAction("Reopen Download", self)
         reopen_action.triggered.connect(lambda: self._reopen_download(entry_id))
         menu.addAction(reopen_action)
-        
+
         menu.addSeparator()
-        
+
         # Delete entry
         delete_action = QAction("Delete Entry", self)
         delete_action.triggered.connect(lambda: self._delete_entry(entry_id))
         menu.addAction(delete_action)
-        
+
         menu.exec(sender.mapToGlobal(sender.rect().bottomLeft()))
 
     def _copy_to_clipboard(self, text: str):
         """Copy text to clipboard."""
         from PyQt6.QtWidgets import QApplication
+
         clipboard = QApplication.clipboard()
         clipboard.setText(text)
         log.debug("Copied to clipboard: %s", text)
@@ -451,16 +462,18 @@ class HistoryDialog(FramelessDialog):
         """Open file location in file manager."""
         try:
             from pathlib import Path
+
             file_path = Path(entry.save_path) / entry.filename
             if file_path.exists():
                 import subprocess
                 import platform
+
                 if platform.system() == "Windows":
-                    subprocess.run(['explorer', '/select,', str(file_path)])
+                    subprocess.run(["explorer", "/select,", str(file_path)])
                 elif platform.system() == "Darwin":  # macOS
-                    subprocess.run(['open', '-R', str(file_path)])
+                    subprocess.run(["open", "-R", str(file_path)])
                 else:  # Linux
-                    subprocess.run(['xdg-open', str(file_path.parent)])
+                    subprocess.run(["xdg-open", str(file_path.parent)])
             else:
                 FramelessMessageBox.warning(self, "File Not Found", f"File not found: {file_path}")
         except Exception as e:
@@ -478,9 +491,9 @@ class HistoryDialog(FramelessDialog):
             self,
             "Confirm Delete",
             "Are you sure you want to delete this history entry?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
-        
+
         if reply == QMessageBox.StandardButton.Yes:
             try:
                 if self.history_manager.delete_entry(entry_id):
@@ -498,9 +511,9 @@ class HistoryDialog(FramelessDialog):
             self,
             "Export History to CSV",
             str(Path.home() / "Downloads" / "download_history.csv"),
-            "CSV Files (*.csv)"
+            "CSV Files (*.csv)",
         )
-        
+
         if file_path:
             try:
                 self.history_manager.export_to_csv(file_path)
@@ -515,9 +528,9 @@ class HistoryDialog(FramelessDialog):
             self,
             "Export History to JSON",
             str(Path.home() / "Downloads" / "download_history.json"),
-            "JSON Files (*.json)"
+            "JSON Files (*.json)",
         )
-        
+
         if file_path:
             try:
                 self.history_manager.export_to_json(file_path)
@@ -532,9 +545,9 @@ class HistoryDialog(FramelessDialog):
             self,
             "Confirm Clear",
             "Are you sure you want to clear entries older than 30 days?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
         )
-        
+
         if reply == QMessageBox.StandardButton.Yes:
             try:
                 count = self.history_manager.clear_old_entries(30)
@@ -551,9 +564,9 @@ class HistoryDialog(FramelessDialog):
             "Confirm Clear All",
             "Are you sure you want to clear ALL history entries? This cannot be undone.",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No
+            QMessageBox.StandardButton.No,
         )
-        
+
         if reply == QMessageBox.StandardButton.Yes:
             try:
                 count = self.history_manager.clear_all()

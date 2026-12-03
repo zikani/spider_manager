@@ -62,6 +62,7 @@ class _InstallerWorker(QThread):
 
     def run(self) -> None:
         try:
+
             def _cb(pct: int, title: str, detail: str) -> None:
                 self.progress.emit(pct, title, detail)
 
@@ -114,9 +115,7 @@ class InstallerWizardDialog(FramelessDialog):
         self.launch_requested: bool = False
 
         title_text = (
-            f"Uninstall {APP_NAME}"
-            if mode == "uninstall"
-            else f"{APP_NAME} Setup & Integration"
+            f"Uninstall {APP_NAME}" if mode == "uninstall" else f"{APP_NAME} Setup & Integration"
         )
         self.setWindowTitle(title_text)
         self.setMinimumSize(620, 500)
@@ -220,18 +219,12 @@ class InstallerWizardDialog(FramelessDialog):
 
         self.mode_group = QButtonGroup(self)
 
-        self.radio_install = QRadioButton(
-            "Install or Repair Spider Manager (recommended)"
-        )
+        self.radio_install = QRadioButton("Install or Repair Spider Manager (recommended)")
         self.radio_install.setToolTip(
             "Install standalone runtime/launcher, desktop entries, protocols, and browser host"
         )
-        self.radio_modify = QRadioButton(
-            "Modify System Integrations & Browser Bridge"
-        )
-        self.radio_uninstall = QRadioButton(
-            "Uninstall Spider Manager from this computer"
-        )
+        self.radio_modify = QRadioButton("Modify System Integrations & Browser Bridge")
+        self.radio_uninstall = QRadioButton("Uninstall Spider Manager from this computer")
 
         for idx, rb in enumerate((self.radio_install, self.radio_modify, self.radio_uninstall)):
             self.mode_group.addButton(rb, idx)
@@ -271,11 +264,15 @@ class InstallerWizardDialog(FramelessDialog):
         comp_label.setStyleSheet("font-weight: 600; margin-top: 6px;")
         vbox.addWidget(comp_label)
 
-        self.chk_menu = QCheckBox("Create Application / Start Menu entry (includes Uninstall shortcut)")
+        self.chk_menu = QCheckBox(
+            "Create Application / Start Menu entry (includes Uninstall shortcut)"
+        )
         self.chk_menu.setChecked(True)
         self.chk_desktop = QCheckBox("Create Desktop shortcut")
         self.chk_desktop.setChecked(True)
-        self.chk_protocols = QCheckBox("Register magnet: URI and .torrent / .spider file associations")
+        self.chk_protocols = QCheckBox(
+            "Register magnet: URI and .torrent / .spider file associations"
+        )
         self.chk_protocols.setChecked(True)
         self.chk_browser_host = QCheckBox(
             "Install Browser Extension Native Messaging Host (Chrome, Edge, Brave, Firefox)"
@@ -285,7 +282,9 @@ class InstallerWizardDialog(FramelessDialog):
         self.chk_path.setChecked(True)
         self.chk_autostart = QCheckBox("Launch Spider Manager automatically on system login")
         self.chk_autostart.setChecked(self._status.autostart)
-        self.chk_copy_runtime = QCheckBox("Install persistent executable / AppImage copy into destination folder")
+        self.chk_copy_runtime = QCheckBox(
+            "Install persistent executable / AppImage copy into destination folder"
+        )
         self.chk_copy_runtime.setChecked(True)
 
         for chk in (
@@ -307,9 +306,7 @@ class InstallerWizardDialog(FramelessDialog):
         vbox = QVBoxLayout(page)
         vbox.setSpacing(10)
 
-        warn = QLabel(
-            f"The following {APP_NAME} components will be uninstalled and cleaned up:"
-        )
+        warn = QLabel(f"The following {APP_NAME} components will be uninstalled and cleaned up:")
         warn.setWordWrap(True)
         warn.setStyleSheet("font-weight: 600; color: #f78166;")
         vbox.addWidget(warn)
@@ -424,7 +421,9 @@ class InstallerWizardDialog(FramelessDialog):
                 f"Location: {self._status.install_dir}\nActive integrations: {badge_str}"
             )
         else:
-            self.status_headline.setText(f"Not Installed (running in {self._installer._detect_runtime_mode()} mode)")
+            self.status_headline.setText(
+                f"Not Installed (running in {self._installer._detect_runtime_mode()} mode)"
+            )
             self.status_headline.setStyleSheet("font-weight: 600; font-size: 13px; color: #58a6ff;")
             self.status_details.setText(
                 f"Default destination: {self._installer.default_install_dir()}\n{APP_DESCRIPTION}"
@@ -531,14 +530,16 @@ class InstallerWizardDialog(FramelessDialog):
             probe = probe.parent
         try:
             usage = shutil.disk_usage(probe)
-            gb = usage.free / (1024 ** 3)
+            gb = usage.free / (1024**3)
             self.space_hint.setText(f"Available disk space: {gb:.1f} GB")
         except Exception:
             self.space_hint.setText("")
 
     def _build_install_options(self) -> InstallOptions:
         return InstallOptions(
-            install_dir=Path(self.install_dir_edit.text().strip() or str(self._installer.default_install_dir())),
+            install_dir=Path(
+                self.install_dir_edit.text().strip() or str(self._installer.default_install_dir())
+            ),
             create_desktop_shortcut=self.chk_desktop.isChecked(),
             create_menu_entry=self.chk_menu.isChecked(),
             register_protocols=self.chk_protocols.isChecked(),

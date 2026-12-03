@@ -1,81 +1,48 @@
 ---
-description: Build Spider Manager for Windows
+description: Build Spider Manager with Nuitka and Inno Setup
 ---
 
 # Build Workflow
 
-This workflow guides you through building Spider Manager for Windows.
+This workflow guides you through building Spider Manager native binaries and installers.
 
 ## Prerequisites
 
 - Python 3.11+ installed
-- PyInstaller installed: `pip install pyinstaller`
-- NSIS (Nullsoft Scriptable Install System) installed for installer creation
-- All dependencies installed: `pip install -r requirements.txt`
+- Dependencies installed: `pip install -r requirements.txt`
+- Nuitka installed: `pip install nuitka ordered-set zstandard Pillow`
+- Windows: Inno Setup 6 (`ISCC.exe`) installed for `.exe` installer packaging
+- Linux: `patchelf`, `ccache`, `dpkg`, `libfuse2`
 
 ## Steps
 
-1. **Clean previous builds**
+1. **Clean & run Nuitka + platform packager**
    ```bash
-   // turbo
-   rmdir /s /q build dist 2>nul || true
+   python scripts/deploy.py --package --clean
+   ```
+   On Windows, you can also run:
+   ```bash
+   python scripts/build_windows.py
    ```
 
-2. **Install/update dependencies**
+2. **Preview build commands without executing**
    ```bash
-   pip install -r requirements.txt --upgrade
-   pip install pyinstaller
+   python scripts/deploy.py --platform windows --package --dry-run
    ```
 
-3. **Generate resources**
+3. **Outputs in `dist/`**
+   - Windows: `SpiderManager-v<version>-Windows-x86_64-Setup.exe` (via `scripts/SpiderManager.iss`) and `SpiderManager-v<version>-Windows-x86_64-Portable.zip`
+   - macOS: `SpiderManager-v<version>-macOS-<arch>.dmg`
+   - Linux: `SpiderManager-v<version>-Linux-<arch>.tar.xz`, `.deb`, and `.AppImage`
+
+4. **Test the GUI Installer & Uninstaller**
    ```bash
-   python scripts/convert_svg_to_ico.py
-   pyrcc6 resources/icons/icons.qrc -o resources/icons/icons_rc.py
+   python main.py --install
+   python main.py --uninstall
    ```
-
-4. **Build executable with PyInstaller**
-   ```bash
-   pyinstaller spider_manager.spec --clean
-   ```
-   This creates the executable in the `dist/` directory.
-
-5. **Verify the build**
-   - Check that `dist/Spider Manager/` directory exists
-   - Verify `Spider Manager.exe` is present
-   - Run the executable to test basic functionality
-
-6. **Create installer with NSIS**
-   ```bash
-   "C:\Program Files (x86)\NSIS\makensis.exe" installer.nsi
-   ```
-   This creates the installer in the project root.
-
-7. **Test the installer**
-   - Run the generated installer
-   - Install to a test location
-   - Verify the application launches correctly
-   - Test key features (downloads, settings, etc.)
-
-8. **Package for distribution**
-   - The final installer is ready in the project root
-   - Name format: `SpiderManager-Setup-X.Y.Z.exe`
 
 ## Troubleshooting
 
-**Build fails with missing module errors:**
-- Add missing modules to `hiddenimports` in `spider_manager.spec`
-- Re-run PyInstaller
-
-**UI resources not loading:**
-- Ensure icons were generated with pyrcc6
-- Check that resources are included in the spec file
-
-**Installer fails to build:**
-- Verify NSIS is installed and in PATH
-- Check installer.nsi for correct paths
-- Ensure all files referenced in installer.nsi exist
-
-**Executable crashes on launch:**
-- Check console output for errors
-- Verify all dependencies are bundled
-- Test with `--debug` flag in PyInstaller spec
+- **Missing Inno Setup compiler on Windows:** Ensure `ISCC.exe` (Inno Setup 6) is installed under `C:\Program Files (x86)\Inno Setup 6\ISCC.exe` or on `PATH`.
+- **Missing modules in standalone build:** Add the module name to `INCLUDE_PACKAGES` in `scripts/deploy.py`.
+- **Linux desktop entry issues:** Verify with `python main.py --install` or `sh scripts/install.sh`.

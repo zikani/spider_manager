@@ -121,7 +121,9 @@ class BatchDownloadDialog(FramelessDialog):
                     basic = parse_magnet_uri_basic(url)
                     info_hash = basic.get("info_hash", "")
                     trackers = list(basic.get("tr", []))
-                    t_name = basic.get("dn") or (f"magnet_{info_hash[:12]}" if info_hash else "torrent_download")
+                    t_name = basic.get("dn") or (
+                        f"magnet_{info_hash[:12]}" if info_hash else "torrent_download"
+                    )
                 else:
                     extracted = extract_filename(url)
                     if extracted.lower().endswith(".torrent") and len(extracted) > 8:

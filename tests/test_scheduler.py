@@ -61,4 +61,3 @@ def test_window_boundaries_touch():
         end_hhmm="17:00",
         now=datetime(2026, 5, 2, 17, 0),
     )
-

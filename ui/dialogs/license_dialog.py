@@ -28,55 +28,55 @@ class LicenseDialog(FramelessDialog):
 
     def _setup_ui(self):
         layout = self.body_layout
-        
+
         header = QLabel(f"{APP_NAME} License Information")
         header.setObjectName("dialogHeader")
         header.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(header)
-        
+
         self.tab_widget = QTabWidget()
         self._create_tabs()
         layout.addWidget(self.tab_widget)
-        
+
         button_layout = QHBoxLayout()
-        
+
         copy_btn = QPushButton("Copy License")
         copy_btn.clicked.connect(self._copy_license)
-        
+
         download_btn = QPushButton("Download License")
         download_btn.clicked.connect(self._download_license)
-        
+
         close_btn = QPushButton("Close")
         close_btn.setObjectName("primary")
         close_btn.clicked.connect(self.accept)
-        
+
         button_layout.addWidget(copy_btn)
         button_layout.addWidget(download_btn)
         button_layout.addStretch()
         button_layout.addWidget(close_btn)
-        
+
         layout.addLayout(button_layout)
 
     def _create_tabs(self):
         mit_license = self._create_mit_license_tab()
         self.tab_widget.addTab(mit_license, "MIT License")
-        
+
         third_party = self._create_third_party_tab()
         self.tab_widget.addTab(third_party, "Third Party Licenses")
-        
+
         usage_terms = self._create_usage_terms_tab()
         self.tab_widget.addTab(usage_terms, "Usage Terms")
-        
+
         privacy = self._create_privacy_tab()
         self.tab_widget.addTab(privacy, "Privacy Policy")
 
     def _create_mit_license_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        
+
         content = QTextEdit()
         content.setReadOnly(True)
         content.setHtml(f"""
@@ -116,7 +116,7 @@ class LicenseDialog(FramelessDialog):
         <p>If you use {APP_NAME} or its code in your own projects, please keep the
         copyright notice and license text intact.</p>
         """)
-        
+
         scroll.setWidget(content)
         layout.addWidget(scroll)
         return widget
@@ -124,10 +124,10 @@ class LicenseDialog(FramelessDialog):
     def _create_third_party_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        
+
         content = QTextEdit()
         content.setReadOnly(True)
         content.setHtml("""
@@ -187,7 +187,7 @@ class LicenseDialog(FramelessDialog):
         <p>Source code for all third-party dependencies can be found in the
         application's dependencies or on their respective websites.</p>
         """)
-        
+
         scroll.setWidget(content)
         layout.addWidget(scroll)
         return widget
@@ -195,10 +195,10 @@ class LicenseDialog(FramelessDialog):
     def _create_usage_terms_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        
+
         content = QTextEdit()
         content.setReadOnly(True)
         content.setHtml(f"""
@@ -258,7 +258,7 @@ class LicenseDialog(FramelessDialog):
         <p>We reserve the right to modify these terms at any time. Continued use of
         {APP_NAME} constitutes acceptance of any changes.</p>
         """)
-        
+
         scroll.setWidget(content)
         layout.addWidget(scroll)
         return widget
@@ -266,10 +266,10 @@ class LicenseDialog(FramelessDialog):
     def _create_privacy_tab(self):
         widget = QWidget()
         layout = QVBoxLayout(widget)
-        
+
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        
+
         content = QTextEdit()
         content.setReadOnly(True)
         content.setHtml(f"""
@@ -350,7 +350,7 @@ class LicenseDialog(FramelessDialog):
         <p>If you have questions about this privacy policy, please contact us at:
         privacy@spidermanager.com</p>
         """)
-        
+
         scroll.setWidget(content)
         layout.addWidget(scroll)
         return widget
@@ -380,11 +380,12 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE."""
-        
+
         from PyQt6.QtWidgets import QApplication
+
         clipboard = QApplication.clipboard()
         clipboard.setText(license_text)
-        
+
         FramelessMessageBox.information(self, "License Copied", "License text copied to clipboard.")
 
     def _download_license(self):

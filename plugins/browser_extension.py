@@ -20,15 +20,22 @@ except ImportError:
     win32file = None
     pywintypes = None
 
-from plugins.plugin_base import SpiderPlugin, PluginResult, PluginContext, PluginCapability, PluginError
+from plugins.plugin_base import (
+    SpiderPlugin,
+    PluginResult,
+    PluginContext,
+    PluginCapability,
+    PluginError,
+)
 from utils.logger import get_logger
 
 log = get_logger(__name__)
 
+
 class BrowserExtensionPlugin(SpiderPlugin):
     HOST_NAME = "com.spidermanager.bridge"
     IPC_PORT = 19999
-    PIPE_NAME = r'\\.\pipe\spider_manager_ipc'
+    PIPE_NAME = r"\\.\pipe\spider_manager_ipc"
 
     @property
     def name(self) -> str:
@@ -54,18 +61,19 @@ class BrowserExtensionPlugin(SpiderPlugin):
         if not url:
             return False
         from core.protocol_handler import is_torrent_or_magnet_url
+
         if is_torrent_or_magnet_url(url):
             return True
         url_lower = url.strip().lower()
-        return url_lower.startswith(('http://', 'https://', 'ftp://', 'ftps://'))
+        return url_lower.startswith(("http://", "https://", "ftp://", "ftps://"))
 
     async def process(self, url: str, ctx: PluginContext) -> PluginResult:
         raise PluginError("BrowserExtensionPlugin does not support direct processing.")
 
     @staticmethod
     def send_message(message: dict):
-        encoded_message = json.dumps(message).encode('utf-8')
-        sys.stdout.buffer.write(struct.pack('I', len(encoded_message)))
+        encoded_message = json.dumps(message).encode("utf-8")
+        sys.stdout.buffer.write(struct.pack("I", len(encoded_message)))
         sys.stdout.buffer.write(encoded_message)
         sys.stdout.buffer.flush()
 
@@ -74,11 +82,11 @@ class BrowserExtensionPlugin(SpiderPlugin):
         text_length_bytes = sys.stdin.buffer.read(4)
         if not text_length_bytes:
             return None
-        text_length = struct.unpack('I', text_length_bytes)[0]
+        text_length = struct.unpack("I", text_length_bytes)[0]
         message_bytes = sys.stdin.buffer.read(text_length)
         if not message_bytes:
             return None
-        return json.loads(message_bytes.decode('utf-8'))
+        return json.loads(message_bytes.decode("utf-8"))
 
     @classmethod
     def run_as_host(cls):
@@ -88,7 +96,7 @@ class BrowserExtensionPlugin(SpiderPlugin):
         sys.stderr = open(os.path.join(log_dir, "host.log"), "a")
         sys.stderr.write(f"\n=== Native Host Started at {time.time()} ===\n")
         sys.stderr.flush()
-        
+
         try:
             while True:
                 message = cls.read_message()
@@ -96,27 +104,33 @@ class BrowserExtensionPlugin(SpiderPlugin):
                     sys.stderr.write("No more messages, exiting\n")
                     sys.stderr.flush()
                     break
-                
+
                 sys.stderr.write(f"Received from browser: {message}\n")
                 sys.stderr.flush()
-                
+
                 try:
                     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
                         s.settimeout(2.0)
-                        s.connect(('127.0.0.1', cls.IPC_PORT))
-                        s.sendall(json.dumps(message).encode('utf-8'))
+                        s.connect(("127.0.0.1", cls.IPC_PORT))
+                        s.sendall(json.dumps(message).encode("utf-8"))
                         sys.stderr.write(f"Successfully forwarded to app on port {cls.IPC_PORT}\n")
                 except ConnectionRefusedError:
-                    sys.stderr.write(f"ERROR: Connection refused - Spider Manager not running on port {cls.IPC_PORT}\n")
-                    sys.stderr.write("Please start Spider Manager application to enable download interception.\n")
+                    sys.stderr.write(
+                        f"ERROR: Connection refused - Spider Manager not running on port {cls.IPC_PORT}\n"
+                    )
+                    sys.stderr.write(
+                        "Please start Spider Manager application to enable download interception.\n"
+                    )
                 except socket.timeout:
                     sys.stderr.write(f"ERROR: Connection timeout to port {cls.IPC_PORT}\n")
                     sys.stderr.write("Spider Manager may be busy or not responding.\n")
                 except OSError as e:
-                    sys.stderr.write(f"ERROR: Network error connecting to port {cls.IPC_PORT}: {e}\n")
+                    sys.stderr.write(
+                        f"ERROR: Network error connecting to port {cls.IPC_PORT}: {e}\n"
+                    )
                 except Exception as e:
                     sys.stderr.write(f"ERROR: Unexpected socket error: {e}\n")
-                
+
                 sys.stderr.flush()
                 cls.send_message({"status": "received", "url": message.get("url")})
         except Exception as e:
@@ -126,15 +140,17 @@ class BrowserExtensionPlugin(SpiderPlugin):
             sys.stderr.write("=== Native Host Stopped ===\n")
             sys.stderr.flush()
 
+
 class ExtensionIPCHandler:
     """Server inside the main app to receive messages from the native host."""
+
     def __init__(self, queue_manager, dialog_callback=None):
         self.queue_manager = queue_manager
         self.server = None
         self.dialog_callback = dialog_callback
         self.detected_streams = {}
         self.running = False
-    
+
     @staticmethod
     def is_streaming_url(url: str) -> bool:
         """Detect if URL is a streaming media URL (HLS, DASH, etc.)."""
@@ -142,22 +158,23 @@ class ExtensionIPCHandler:
             return False
         url_lower = url.lower()
         streaming_indicators = [
-            '.m3u8', '.m3u',
-            '.mpd',
-            '.f4m',
-            'blob:',
-            'manifest',
-            'master.m3u8',
-            'playlist.m3u8',
-            'googlevideo.com',
-            'videoplayback',
+            ".m3u8",
+            ".m3u",
+            ".mpd",
+            ".f4m",
+            "blob:",
+            "manifest",
+            "master.m3u8",
+            "playlist.m3u8",
+            "googlevideo.com",
+            "videoplayback",
         ]
         return any(indicator in url_lower for indicator in streaming_indicators)
 
     async def start(self):
         try:
             self.server = await asyncio.start_server(
-                self.handle_client, '127.0.0.1', BrowserExtensionPlugin.IPC_PORT
+                self.handle_client, "127.0.0.1", BrowserExtensionPlugin.IPC_PORT
             )
             self.running = True
             log.info(f"Extension IPC Server started on port {BrowserExtensionPlugin.IPC_PORT}")
@@ -186,7 +203,7 @@ class ExtensionIPCHandler:
                 return
 
             try:
-                message = json.loads(data.decode('utf-8'))
+                message = json.loads(data.decode("utf-8"))
                 log.debug(f"Received message from extension: {message}")
             except json.JSONDecodeError as e:
                 log.error(f"Invalid JSON received from extension: {e}")
@@ -226,7 +243,11 @@ class ExtensionIPCHandler:
                 await self._send_response(writer, {"ok": True})
                 return
 
-            if msg_type in ("DOWNLOAD", "DOWNLOAD_HIGH") or message.get("action") == "download" or "url" in message:
+            if (
+                msg_type in ("DOWNLOAD", "DOWNLOAD_HIGH")
+                or message.get("action") == "download"
+                or "url" in message
+            ):
                 url = message.get("url")
 
                 if url and url.startswith("blob:"):
@@ -242,7 +263,7 @@ class ExtensionIPCHandler:
                 if not url or not isinstance(url, str):
                     log.error(f"Invalid URL received from extension: {url}")
                     return
-                
+
                 # Decode HTML entities (e.g., &amp; -> &) and clean whitespace/quotes
                 from core.protocol_handler import (
                     is_torrent_or_magnet_url,
@@ -251,6 +272,7 @@ class ExtensionIPCHandler:
                     _extract_bare_magnet_uri,
                 )
                 import html
+
                 url = _clean_raw_source(html.unescape(url))
 
                 from_hash = _extract_bare_magnet_uri(url)
@@ -260,7 +282,7 @@ class ExtensionIPCHandler:
                 # Accept HTTP, HTTPS, FTP, FTPS, magnet, torrent URLs, local/file:// .torrent files, and bare info-hashes
                 url_lower = url.lower()
                 is_torrent_source = is_torrent_or_magnet_url(url)
-                valid_schemes = ('http://', 'https://', 'ftp://', 'ftps://', 'magnet:', 'torrent:')
+                valid_schemes = ("http://", "https://", "ftp://", "ftps://", "magnet:", "torrent:")
                 if not (url_lower.startswith(valid_schemes) or is_torrent_source):
                     log.error(f"Invalid URL scheme received from extension: {url}")
                     return
@@ -270,7 +292,7 @@ class ExtensionIPCHandler:
                 from plugins.torrent_plugin import parse_magnet_uri_basic
 
                 # Normalize HTTP/HTTPS/torrent/magnet URLs; allow FTP/FTPS through without HTTP-only rejection
-                if url_lower.startswith(('http://', 'https://')):
+                if url_lower.startswith(("http://", "https://")):
                     if not is_valid_url(url):
                         log.error(f"URL validation failed: {url}")
                         return
@@ -301,7 +323,9 @@ class ExtensionIPCHandler:
                 magnet_meta = parse_magnet_uri_basic(url) if url_lower.startswith("magnet:") else {}
 
                 filename = message.get("filename") or ""
-                if (not filename or filename in ("download", "torrent_download")) and magnet_meta.get("dn"):
+                if (
+                    not filename or filename in ("download", "torrent_download")
+                ) and magnet_meta.get("dn"):
                     filename = magnet_meta["dn"]
                 if not filename:
                     filename = (
@@ -313,23 +337,32 @@ class ExtensionIPCHandler:
                     stream_type = "magnet" if url_lower.startswith("magnet:") else "torrent"
                 if is_torrent and (not download_mode or download_mode == "direct"):
                     download_mode = "torrent"
-                
+
                 headers = {}
                 if cookie_string:
                     headers["Cookie"] = cookie_string
                 if referrer:
                     headers["Referer"] = referrer
-                
+
                 request_headers = message.get("requestHeaders", {})
                 if request_headers:
                     important_headers = [
-                        "user-agent", "accept", "accept-language", "accept-encoding",
-                        "authorization", "x-requested-with", "origin", "sec-fetch-*"
+                        "user-agent",
+                        "accept",
+                        "accept-language",
+                        "accept-encoding",
+                        "authorization",
+                        "x-requested-with",
+                        "origin",
+                        "sec-fetch-*",
                     ]
                     for key, value in request_headers.items():
-                        if any(pattern in key.lower() for pattern in important_headers) or key.lower() not in headers:
+                        if (
+                            any(pattern in key.lower() for pattern in important_headers)
+                            or key.lower() not in headers
+                        ):
                             headers[key] = value
-                
+
                 response_headers = message.get("responseHeaders", {})
                 if response_headers:
                     auth_headers = ["www-authenticate", "set-cookie", "authorization"]
@@ -344,14 +377,21 @@ class ExtensionIPCHandler:
                 manifest_url = message.get("manifestUrl") or message.get("streamManifestUrl") or ""
                 if not manifest_url and isinstance(hls_info, dict):
                     manifest_url = hls_info.get("url") or ""
-                if not manifest_url and isinstance(video_info, dict) and video_info.get("type") == "dash":
+                if (
+                    not manifest_url
+                    and isinstance(video_info, dict)
+                    and video_info.get("type") == "dash"
+                ):
                     manifest_url = video_info.get("url") or ""
 
                 use_ytdlp = (
-                    fallback_ytdlp or
-                    download_mode in ("blob", "ytdlp") or
-                    stream_type in ("blob",) or
-                    (stream_type in ("hls", "dash") and download_mode in ("stream_hls", "stream_dash", "ytdlp"))
+                    fallback_ytdlp
+                    or download_mode in ("blob", "ytdlp")
+                    or stream_type in ("blob",)
+                    or (
+                        stream_type in ("hls", "dash")
+                        and download_mode in ("stream_hls", "stream_dash", "ytdlp")
+                    )
                 )
 
                 source_user_agent = str(
@@ -382,7 +422,9 @@ class ExtensionIPCHandler:
                     "priority": priority,
                     "use_ytdlp": use_ytdlp,
                     "selected_quality": message.get("selectedQuality") or "",
-                    "selected_format_id": message.get("selectedFormatId") or message.get("formatId") or "",
+                    "selected_format_id": message.get("selectedFormatId")
+                    or message.get("formatId")
+                    or "",
                     "stream_manifest_url": manifest_url,
                     "page_title": message.get("pageTitle") or "",
                     "magnet_meta": magnet_meta,
@@ -392,19 +434,27 @@ class ExtensionIPCHandler:
                     download_info["hls_info"] = hls_info
                     download_info["is_streaming"] = True
                     self.detected_streams[url] = {"type": "hls", "info": hls_info}
-                    log.info(f"HLS stream detected with {len(hls_info.get('variants', []))} variants")
-                    for variant in hls_info.get('variants', []):
-                        log.debug(f"  Variant: {variant.get('resolution', 'unknown')} @ {variant.get('bandwidthMbps', 'N/A')} Mbps")
+                    log.info(
+                        f"HLS stream detected with {len(hls_info.get('variants', []))} variants"
+                    )
+                    for variant in hls_info.get("variants", []):
+                        log.debug(
+                            f"  Variant: {variant.get('resolution', 'unknown')} @ {variant.get('bandwidthMbps', 'N/A')} Mbps"
+                        )
 
                 if video_info:
                     download_info["video_info"] = video_info
-                    platform = video_info.get('platform', 'unknown')
-                    video_stream_type = video_info.get('type', 'unknown')
+                    platform = video_info.get("platform", "unknown")
+                    video_stream_type = video_info.get("type", "unknown")
                     download_info["is_streaming"] = True
                     self.detected_streams[url] = {"type": video_stream_type, "info": video_info}
-                    log.info(f"Video stream detected on platform: {platform}, type: {video_stream_type}")
-                    if 'qualities' in video_info:
-                        log.info(f"  Available qualities: {[q.get('label') for q in video_info['qualities']]}")
+                    log.info(
+                        f"Video stream detected on platform: {platform}, type: {video_stream_type}"
+                    )
+                    if "qualities" in video_info:
+                        log.info(
+                            f"  Available qualities: {[q.get('label') for q in video_info['qualities']]}"
+                        )
 
                 if self.dialog_callback:
                     log.info(f"Triggering download dialog for: {filename} (priority: {priority})")
@@ -425,12 +475,16 @@ class ExtensionIPCHandler:
                             filename=filename,
                             save_path=get_download_directory(),
                             referrer=referrer,
-                            headers=headers
+                            headers=headers,
                         )
                         task.source_user_agent = source_user_agent
                         await self.queue_manager.add(task)
-                        log.info(f"Download added from browser (no dialog): {url} -> {filename} (priority: {priority})")
-                        log.debug(f"Captured headers: {len(headers)} request headers, {len(response_headers)} response headers")
+                        log.info(
+                            f"Download added from browser (no dialog): {url} -> {filename} (priority: {priority})"
+                        )
+                        log.debug(
+                            f"Captured headers: {len(headers)} request headers, {len(response_headers)} response headers"
+                        )
                     except Exception as e:
                         log.error(f"Failed to create download task: {e}")
 
@@ -439,7 +493,7 @@ class ExtensionIPCHandler:
             else:
                 log.warning(f"Unknown message format from extension: {message}")
                 await self._send_response(writer, {"error": "unknown_message_type"})
-                
+
         except Exception as e:
             log.error(f"Error handling extension IPC client: {e}")
         finally:
@@ -451,11 +505,10 @@ class ExtensionIPCHandler:
             except Exception as e:
                 log.debug(f"Error closing client connection: {e}")
 
-
     async def _send_response(self, writer, response: dict):
         """Send a JSON response to the extension."""
         try:
-            data = json.dumps(response).encode('utf-8')
+            data = json.dumps(response).encode("utf-8")
             writer.write(data)
             await writer.drain()
         except Exception as e:
@@ -474,56 +527,64 @@ class ExtensionIPCHandler:
             if stream_type == "hls" and "variants" in info:
                 qualities = []
                 for v in info.get("variants", []):
-                    qualities.append({
-                        "url": v.get("url", url),
-                        "resolution": v.get("resolution", "Source"),
-                        "bandwidthMbps": v.get("bandwidthMbps"),
-                        "label": v.get("label", v.get("resolution", "Source")),
-                        "codec": v.get("codec", "Unknown"),
-                        "fps": v.get("fps", "N/A"),
-                        "type": "HLS",
-                        "segmentCount": v.get("segmentCount"),
-                        "totalDuration": v.get("totalDuration"),
-                    })
+                    qualities.append(
+                        {
+                            "url": v.get("url", url),
+                            "resolution": v.get("resolution", "Source"),
+                            "bandwidthMbps": v.get("bandwidthMbps"),
+                            "label": v.get("label", v.get("resolution", "Source")),
+                            "codec": v.get("codec", "Unknown"),
+                            "fps": v.get("fps", "N/A"),
+                            "type": "HLS",
+                            "segmentCount": v.get("segmentCount"),
+                            "totalDuration": v.get("totalDuration"),
+                        }
+                    )
                 return {"qualities": qualities, "url": url}
 
             elif stream_type == "dash" and "variants" in info:
                 qualities = []
                 for v in info.get("variants", []):
-                    qualities.append({
-                        "url": v.get("url", url),
-                        "resolution": v.get("resolution", "unknown"),
-                        "bandwidthMbps": v.get("bandwidthMbps"),
-                        "label": v.get("label", v.get("resolution", "unknown")),
-                        "codec": v.get("codec", "Unknown"),
-                        "fps": v.get("fps", "N/A"),
-                        "type": v.get("type", "DASH"),
-                        "lang": v.get("lang", ""),
-                    })
+                    qualities.append(
+                        {
+                            "url": v.get("url", url),
+                            "resolution": v.get("resolution", "unknown"),
+                            "bandwidthMbps": v.get("bandwidthMbps"),
+                            "label": v.get("label", v.get("resolution", "unknown")),
+                            "codec": v.get("codec", "Unknown"),
+                            "fps": v.get("fps", "N/A"),
+                            "type": v.get("type", "DASH"),
+                            "lang": v.get("lang", ""),
+                        }
+                    )
                 return {"qualities": qualities, "url": url}
 
             elif stream_type == "adaptive" and "qualities" in info:
                 qualities = []
                 for q in info.get("qualities", []):
-                    qualities.append({
-                        "url": url,
-                        "resolution": q.get("resolution"),
-                        "label": q.get("label"),
-                        "itag": q.get("itag"),
-                        "fps": "N/A",
-                        "codec": "H.264+AAC",
-                        "type": "YouTube",
-                    })
+                    qualities.append(
+                        {
+                            "url": url,
+                            "resolution": q.get("resolution"),
+                            "label": q.get("label"),
+                            "itag": q.get("itag"),
+                            "fps": "N/A",
+                            "codec": "H.264+AAC",
+                            "type": "YouTube",
+                        }
+                    )
                 return {"qualities": qualities, "url": url}
 
         return {
-            "qualities": [{
-                "url": url,
-                "label": "Original",
-                "resolution": "Source",
-                "type": "Direct Download",
-            }],
-            "url": url
+            "qualities": [
+                {
+                    "url": url,
+                    "label": "Original",
+                    "resolution": "Source",
+                    "type": "Direct Download",
+                }
+            ],
+            "url": url,
         }
 
     def _handle_get_queue_status(self) -> dict:
@@ -531,20 +592,26 @@ class ExtensionIPCHandler:
         try:
             queue = []
             for task in self.queue_manager.get_all_tasks():
-                queue.append({
-                    "id": task.id,
-                    "url": task.url,
-                    "filename": task.filename,
-                    "status": task.state.value,
-                    "priority": "normal",
-                    "attempts": 0,
-                    "timestamp": int(task.created_at.timestamp() * 1000) if task.created_at else 0,
-                })
+                queue.append(
+                    {
+                        "id": task.id,
+                        "url": task.url,
+                        "filename": task.filename,
+                        "status": task.state.value,
+                        "priority": "normal",
+                        "attempts": 0,
+                        "timestamp": (
+                            int(task.created_at.timestamp() * 1000) if task.created_at else 0
+                        ),
+                    }
+                )
 
             return {
                 "queue": queue,
                 "history": [],
-                "queueLength": len([t for t in self.queue_manager.get_all_tasks() if t.state.value == "queued"]),
+                "queueLength": len(
+                    [t for t in self.queue_manager.get_all_tasks() if t.state.value == "queued"]
+                ),
                 "running": True,
             }
         except Exception as e:

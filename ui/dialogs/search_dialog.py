@@ -30,7 +30,7 @@ from PyQt6.QtWidgets import (
     QTabWidget,
     QWidget,
     QMessageBox,
-    QScrollArea
+    QScrollArea,
 )
 
 from utils.icon_manager import icons
@@ -55,11 +55,11 @@ class SearchDialog(FramelessDialog):
         self.history_manager = HistoryManager()
         self.search_engine = SearchEngine(self.history_manager)
         self.current_results: List[HistoryEntry] = []
-        
+
         self.setWindowTitle("Advanced Search")
         self.setMinimumSize(960, 680)
         self.resize(1140, 780)
-        
+
         self._setup_ui()
 
     def _setup_ui(self):
@@ -69,42 +69,51 @@ class SearchDialog(FramelessDialog):
 
         # Create tab widget for simple vs advanced search
         self.tab_widget = QTabWidget()
-        
+
         # Simple search tab
         simple_tab = self._create_simple_search_tab()
         self.tab_widget.addTab(simple_tab, "Quick Search")
-        
+
         # Advanced search tab
         advanced_tab = self._create_advanced_search_tab()
         self.tab_widget.addTab(advanced_tab, "Advanced Search")
-        
+
         # Saved searches tab
         saved_tab = self._create_saved_searches_tab()
         self.tab_widget.addTab(saved_tab, "Saved Searches")
-        
+
         layout.addWidget(self.tab_widget)
 
         # Results section
         results_group = QGroupBox("Search Results")
         results_layout = QVBoxLayout()
-        
+
         # Results count label
         self.results_count_label = QLabel("No results")
         results_layout.addWidget(self.results_count_label)
-        
+
         # Results table
         self.results_table = QTableWidget()
         self.results_table.setColumnCount(10)
-        self.results_table.setHorizontalHeaderLabels([
-            "Filename", "Size", "Progress", "Speed", "State",
-            "Category", "Date", "Tags", "Actions"
-        ])
-        
+        self.results_table.setHorizontalHeaderLabels(
+            [
+                "Filename",
+                "Size",
+                "Progress",
+                "Speed",
+                "State",
+                "Category",
+                "Date",
+                "Tags",
+                "Actions",
+            ]
+        )
+
         # Configure table
         self.results_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.results_table.setAlternatingRowColors(True)
         self.results_table.setSortingEnabled(True)
-        
+
         # Set column widths
         header = self.results_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Filename
@@ -116,7 +125,7 @@ class SearchDialog(FramelessDialog):
         header.setSectionResizeMode(6, QHeaderView.ResizeMode.ResizeToContents)  # Date
         header.setSectionResizeMode(7, QHeaderView.ResizeMode.ResizeToContents)  # Tags
         header.setSectionResizeMode(8, QHeaderView.ResizeMode.ResizeToContents)  # Actions
-        
+
         results_layout.addWidget(self.results_table)
         results_group.setLayout(results_layout)
         layout.addWidget(results_group)
@@ -147,20 +156,20 @@ class SearchDialog(FramelessDialog):
         # Quick search input
         search_layout = QHBoxLayout()
         search_layout.addWidget(QLabel("Search:"))
-        
+
         self.quick_search_input = QLineEdit()
         self.quick_search_input.setPlaceholderText("Enter filename, URL, or tag...")
         self.quick_search_input.setFixedHeight(32)
         self.quick_search_input.textChanged.connect(self._on_quick_search_changed)
         search_layout.addWidget(self.quick_search_input)
-        
+
         # Search button
         search_btn = QPushButton("Search")
         search_btn.setObjectName("primary")
         search_btn.setFixedWidth(90)
         search_btn.clicked.connect(self._perform_quick_search)
         search_layout.addWidget(search_btn)
-        
+
         layout.addLayout(search_layout)
 
         # Suggestions
@@ -188,76 +197,76 @@ class SearchDialog(FramelessDialog):
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setWidget(widget)
-        
+
         layout = QVBoxLayout(widget)
         layout.setSpacing(15)
 
         # Basic filters
         basic_group = QGroupBox("Basic Filters")
         basic_layout = QFormLayout()
-        
+
         # Filename
         self.filename_input = QLineEdit()
         self.filename_input.setPlaceholderText("Enter filename (supports wildcards)")
         basic_layout.addRow("Filename:", self.filename_input)
-        
+
         # URL
         self.url_input = QLineEdit()
         self.url_input.setPlaceholderText("Enter URL (supports wildcards)")
         basic_layout.addRow("URL:", self.url_input)
-        
+
         # Category
         self.category_input = QComboBox()
         self.category_input.setEditable(True)
         self.category_input.addItem("All Categories")
         self._populate_categories()
         basic_layout.addRow("Category:", self.category_input)
-        
+
         # State
         self.state_combo = QComboBox()
         self.state_combo.addItems(["All States", "completed", "error", "cancelled", "paused"])
         basic_layout.addRow("State:", self.state_combo)
-        
+
         basic_group.setLayout(basic_layout)
         layout.addWidget(basic_group)
 
         # Tag filters
         tags_group = QGroupBox("Tag Filters")
         tags_layout = QVBoxLayout()
-        
+
         tags_input_layout = QHBoxLayout()
         tags_input_layout.addWidget(QLabel("Tags (comma-separated):"))
         self.tags_input = QLineEdit()
         self.tags_input.setPlaceholderText("tag1, tag2, tag3")
         tags_input_layout.addWidget(self.tags_input)
         tags_layout.addLayout(tags_input_layout)
-        
+
         tags_layout.addWidget(QLabel("Note: All specified tags must match"))
-        
+
         tags_group.setLayout(tags_layout)
         layout.addWidget(tags_group)
 
         # Date filters
         date_group = QGroupBox("Date Range")
         date_layout = QFormLayout()
-        
+
         self.date_from = QDateEdit()
         self.date_from.setCalendarPopup(True)
         self.date_from.setDate(QDate.currentDate().addDays(-30))
         date_layout.addRow("From:", self.date_from)
-        
+
         self.date_to = QDateEdit()
         self.date_to.setCalendarPopup(True)
         self.date_to.setDate(QDate.currentDate())
         date_layout.addRow("To:", self.date_to)
-        
+
         date_group.setLayout(date_layout)
         layout.addWidget(date_group)
 
         # Size filters
         size_group = QGroupBox("Size Range")
         size_layout = QFormLayout()
-        
+
         size_min_layout = QHBoxLayout()
         size_min_layout.addWidget(QLabel("Min:"))
         self.size_min_input = QSpinBox()
@@ -266,7 +275,7 @@ class SearchDialog(FramelessDialog):
         self.size_min_input.setValue(0)
         size_min_layout.addWidget(self.size_min_input)
         size_layout.addRow("Minimum Size:", size_min_layout)
-        
+
         size_max_layout = QHBoxLayout()
         size_max_layout.addWidget(QLabel("Max:"))
         self.size_max_input = QSpinBox()
@@ -275,14 +284,14 @@ class SearchDialog(FramelessDialog):
         self.size_max_input.setValue(1024)  # 1GB default
         size_max_layout.addWidget(self.size_max_input)
         size_layout.addRow("Maximum Size:", size_max_layout)
-        
+
         size_group.setLayout(size_layout)
         layout.addWidget(size_group)
 
         # Speed filters
         speed_group = QGroupBox("Speed Range")
         speed_layout = QFormLayout()
-        
+
         speed_min_layout = QHBoxLayout()
         speed_min_layout.addWidget(QLabel("Min:"))
         self.speed_min_input = QDoubleSpinBox()
@@ -291,7 +300,7 @@ class SearchDialog(FramelessDialog):
         self.speed_min_input.setValue(0)
         speed_min_layout.addWidget(self.speed_min_input)
         speed_layout.addRow("Minimum Speed:", speed_min_layout)
-        
+
         speed_max_layout = QHBoxLayout()
         speed_max_layout.addWidget(QLabel("Max:"))
         self.speed_max_input = QDoubleSpinBox()
@@ -300,7 +309,7 @@ class SearchDialog(FramelessDialog):
         self.speed_max_input.setValue(100)
         speed_max_layout.addWidget(self.speed_max_input)
         speed_layout.addRow("Maximum Speed:", speed_max_layout)
-        
+
         speed_group.setLayout(speed_layout)
         layout.addWidget(speed_group)
 
@@ -329,17 +338,17 @@ class SearchDialog(FramelessDialog):
         self.saved_searches_table = QTableWidget()
         self.saved_searches_table.setColumnCount(3)
         self.saved_searches_table.setHorizontalHeaderLabels(["Name", "Criteria", "Actions"])
-        
+
         # Configure table
         self.saved_searches_table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
         self.saved_searches_table.setAlternatingRowColors(True)
-        
+
         # Set column widths
         header = self.saved_searches_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Name
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # Criteria
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)  # Actions
-        
+
         layout.addWidget(self.saved_searches_table)
 
         # Load saved searches button
@@ -387,16 +396,16 @@ class SearchDialog(FramelessDialog):
         if not query:
             FramelessMessageBox.warning(self, "Warning", "Please enter a search query")
             return
-        
+
         try:
             self.current_results = self.search_engine.quick_search(query, limit=500)
             self._populate_results()
             self._update_results_count()
-            
+
             # Add to recent searches
             self.search_engine.add_recent_search(query)
             self._update_recent_searches()
-            
+
         except Exception as e:
             log.error("Failed to perform quick search: %s", e)
             FramelessMessageBox.critical(self, "Error", f"Search failed: {e}")
@@ -408,16 +417,16 @@ class SearchDialog(FramelessDialog):
             category = ""
             if self.category_input.currentText() != "All Categories":
                 category = self.category_input.currentText()
-            
+
             # Get state
             state = ""
             if self.state_combo.currentText() != "All States":
                 state = self.state_combo.currentText()
-            
+
             # Get tags
             tags_str = self.tags_input.text().strip()
             tags = [t.strip() for t in tags_str.split(",") if t.strip()] if tags_str else []
-            
+
             # Get date range
             date_from = None
             date_to = None
@@ -425,15 +434,31 @@ class SearchDialog(FramelessDialog):
                 date_from = self.date_from.date().toPyDate()
             if self.date_to.date().isValid():
                 date_to = self.date_to.date().toPyDate()
-            
+
             # Get size range (convert MB to bytes)
-            size_min = self.size_min_input.value() * 1024 * 1024 if self.size_min_input.value() > 0 else None
-            size_max = self.size_max_input.value() * 1024 * 1024 if self.size_max_input.value() > 0 else None
-            
+            size_min = (
+                self.size_min_input.value() * 1024 * 1024
+                if self.size_min_input.value() > 0
+                else None
+            )
+            size_max = (
+                self.size_max_input.value() * 1024 * 1024
+                if self.size_max_input.value() > 0
+                else None
+            )
+
             # Get speed range (convert MB/s to bytes/s)
-            speed_min = self.speed_min_input.value() * 1024 * 1024 if self.speed_min_input.value() > 0 else None
-            speed_max = self.speed_max_input.value() * 1024 * 1024 if self.speed_max_input.value() > 0 else None
-            
+            speed_min = (
+                self.speed_min_input.value() * 1024 * 1024
+                if self.speed_min_input.value() > 0
+                else None
+            )
+            speed_max = (
+                self.speed_max_input.value() * 1024 * 1024
+                if self.speed_max_input.value() > 0
+                else None
+            )
+
             # Perform search
             self.current_results = self.search_engine.advanced_search(
                 filename=self.filename_input.text().strip(),
@@ -445,12 +470,12 @@ class SearchDialog(FramelessDialog):
                 date_to=date_to,
                 size_min=size_min,
                 size_max=size_max,
-                limit=500
+                limit=500,
             )
-            
+
             self._populate_results()
             self._update_results_count()
-            
+
         except Exception as e:
             log.error("Failed to perform advanced search: %s", e)
             FramelessMessageBox.critical(self, "Error", f"Search failed: {e}")
@@ -472,64 +497,64 @@ class SearchDialog(FramelessDialog):
     def _populate_results(self):
         """Populate results table."""
         self.results_table.setRowCount(len(self.current_results))
-        
+
         for row, entry in enumerate(self.current_results):
             # Filename
             filename_item = QTableWidgetItem(entry.filename)
             filename_item.setData(Qt.ItemDataRole.ToolTipRole, entry.url)
             filename_item.setData(Qt.ItemDataRole.UserRole, entry.id)
             self.results_table.setItem(row, 0, filename_item)
-            
+
             # Size
             size_item = QTableWidgetItem(entry.size_str)
             size_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.results_table.setItem(row, 1, size_item)
-            
+
             # Progress
             progress = entry.progress
             progress_item = QTableWidgetItem(f"{progress:.1f}%")
             progress_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            
+
             if entry.is_completed:
                 progress_item.setForeground(Qt.GlobalColor.green)
             elif entry.is_failed:
                 progress_item.setForeground(Qt.GlobalColor.red)
-            
+
             self.results_table.setItem(row, 2, progress_item)
-            
+
             # Speed
             speed_item = QTableWidgetItem(format_speed(entry.speed))
             speed_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.results_table.setItem(row, 3, speed_item)
-            
+
             # State
             state_item = QTableWidgetItem(entry.state.capitalize())
             state_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
-            
+
             if entry.is_completed:
                 state_item.setForeground(Qt.GlobalColor.green)
             elif entry.is_failed:
                 state_item.setForeground(Qt.GlobalColor.red)
             elif entry.is_cancelled:
                 state_item.setForeground(Qt.GlobalColor.gray)
-            
+
             self.results_table.setItem(row, 4, state_item)
-            
+
             # Category
             category_item = QTableWidgetItem(entry.category)
             category_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.results_table.setItem(row, 5, category_item)
-            
+
             # Date
             date_item = QTableWidgetItem(entry.date_str)
             date_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.results_table.setItem(row, 6, date_item)
-            
+
             # Tags
             tags_str = ", ".join(entry.tags) if entry.tags else "-"
             tags_item = QTableWidgetItem(tags_str)
             self.results_table.setItem(row, 7, tags_item)
-            
+
             # Actions button
             actions_btn = QPushButton("View")
             actions_btn.setFixedWidth(60)
@@ -558,11 +583,9 @@ class SearchDialog(FramelessDialog):
     def _save_current_search(self):
         """Save current search criteria."""
         name, ok = FramelessInputDialog.get_text(
-            self,
-            "Save Search",
-            "Enter a name for this search:"
+            self, "Save Search", "Enter a name for this search:"
         )
-        
+
         if ok and name.strip():
             try:
                 # Determine which tab is active
@@ -572,24 +595,32 @@ class SearchDialog(FramelessDialog):
                     category = ""
                     if self.category_input.currentText() != "All Categories":
                         category = self.category_input.currentText()
-                    
+
                     state = ""
                     if self.state_combo.currentText() != "All States":
                         state = self.state_combo.currentText()
-                    
+
                     tags_str = self.tags_input.text().strip()
                     tags = [t.strip() for t in tags_str.split(",") if t.strip()] if tags_str else []
-                    
+
                     date_from = None
                     date_to = None
                     if self.date_from.date().isValid():
                         date_from = self.date_from.date().toPyDate()
                     if self.date_to.date().isValid():
                         date_to = self.date_to.date().toPyDate()
-                    
-                    size_min = self.size_min_input.value() * 1024 * 1024 if self.size_min_input.value() > 0 else None
-                    size_max = self.size_max_input.value() * 1024 * 1024 if self.size_max_input.value() > 0 else None
-                    
+
+                    size_min = (
+                        self.size_min_input.value() * 1024 * 1024
+                        if self.size_min_input.value() > 0
+                        else None
+                    )
+                    size_max = (
+                        self.size_max_input.value() * 1024 * 1024
+                        if self.size_max_input.value() > 0
+                        else None
+                    )
+
                     criteria = SearchCriteria(
                         filename=self.filename_input.text().strip(),
                         url=self.url_input.text().strip(),
@@ -599,13 +630,13 @@ class SearchDialog(FramelessDialog):
                         date_from=date_from,
                         date_to=date_to,
                         size_min=size_min,
-                        size_max=size_max
+                        size_max=size_max,
                     )
-                
+
                 self.search_engine.save_search(name.strip(), criteria)
                 self._refresh_saved_searches()
                 FramelessMessageBox.information(self, "Success", "Search saved successfully")
-                
+
             except Exception as e:
                 log.error("Failed to save search: %s", e)
                 FramelessMessageBox.critical(self, "Error", f"Failed to save search: {e}")
@@ -614,19 +645,19 @@ class SearchDialog(FramelessDialog):
         """Refresh saved searches table."""
         saved_searches = self.search_engine.get_saved_searches()
         self.saved_searches_table.setRowCount(len(saved_searches))
-        
+
         for row, name in enumerate(saved_searches):
             criteria = self.search_engine.load_search(name)
-            
+
             # Name
             name_item = QTableWidgetItem(name)
             self.saved_searches_table.setItem(row, 0, name_item)
-            
+
             # Criteria summary
             criteria_summary = self._get_criteria_summary(criteria)
             criteria_item = QTableWidgetItem(criteria_summary)
             self.saved_searches_table.setItem(row, 1, criteria_item)
-            
+
             # Actions button
             load_btn = QPushButton("Load")
             load_btn.setFixedWidth(50)
@@ -636,7 +667,7 @@ class SearchDialog(FramelessDialog):
     def _get_criteria_summary(self, criteria: SearchCriteria) -> str:
         """Get a summary of search criteria."""
         parts = []
-        
+
         if criteria.query:
             parts.append(f"Query: {criteria.query}")
         if criteria.filename:
@@ -649,7 +680,7 @@ class SearchDialog(FramelessDialog):
             parts.append(f"State: {criteria.state}")
         if criteria.tags:
             parts.append(f"Tags: {', '.join(criteria.tags)}")
-        
+
         return "; ".join(parts) if parts else "Empty criteria"
 
     def _load_selected_search(self):
@@ -673,29 +704,37 @@ class SearchDialog(FramelessDialog):
                 self.tab_widget.setCurrentIndex(1)  # Advanced search tab
                 self.filename_input.setText(criteria.filename or "")
                 self.url_input.setText(criteria.url or "")
-                
+
                 if criteria.category:
                     index = self.category_input.findText(criteria.category)
                     if index >= 0:
                         self.category_input.setCurrentIndex(index)
-                
+
                 if criteria.state:
                     index = self.state_combo.findText(criteria.state)
                     if index >= 0:
                         self.state_combo.setCurrentIndex(index)
-                
+
                 self.tags_input.setText(", ".join(criteria.tags) if criteria.tags else "")
-                
+
                 if criteria.date_from:
-                    self.date_from.setDate(QDate.fromString(criteria.date_from.strftime("%Y-%m-%d"), Qt.DateFormat.ISODate))
+                    self.date_from.setDate(
+                        QDate.fromString(
+                            criteria.date_from.strftime("%Y-%m-%d"), Qt.DateFormat.ISODate
+                        )
+                    )
                 if criteria.date_to:
-                    self.date_to.setDate(QDate.fromString(criteria.date_to.strftime("%Y-%m-%d"), Qt.DateFormat.ISODate))
-                
+                    self.date_to.setDate(
+                        QDate.fromString(
+                            criteria.date_to.strftime("%Y-%m-%d"), Qt.DateFormat.ISODate
+                        )
+                    )
+
                 if criteria.size_min:
                     self.size_min_input.setValue(criteria.size_min // (1024 * 1024))
                 if criteria.size_max:
                     self.size_max_input.setValue(criteria.size_max // (1024 * 1024))
-                
+
                 self._perform_advanced_search()
 
     def _delete_selected_search(self):
@@ -708,9 +747,9 @@ class SearchDialog(FramelessDialog):
                     self,
                     "Confirm Delete",
                     f"Are you sure you want to delete the saved search '{name_item.text()}'?",
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 )
-                
+
                 if reply == QMessageBox.StandardButton.Yes:
                     if self.search_engine.delete_saved_search(name_item.text()):
                         self._refresh_saved_searches()

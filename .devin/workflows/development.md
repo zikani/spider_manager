@@ -34,9 +34,9 @@ This workflow guides you through setting up the development environment for Spid
    pip install pytest pytest-cov pytest-asyncio pytest-mock black mypy
    ```
 
-4. **Install development tools**
+4. **Install packaging tools (optional)**
    ```bash
-   pip install pyinstaller  # For building executables
+   pip install nuitka ordered-set zstandard Pillow  # For native builds via scripts/deploy.py
    ```
 
 5. **Generate UI resources**
@@ -157,6 +157,6 @@ spider_manager/
 - Check for async test issues with `--asyncio-mode=auto`
 
 **Build issues:**
-- Ensure PyInstaller is installed
-- Check spec file paths are correct
-- Verify all resources are included
+- Ensure Nuitka (`ordered-set`, `zstandard`) and Inno Setup 6 (`ISCC.exe`) are installed
+- Check `scripts/deploy.py` and `scripts/SpiderManager.iss` paths
+- Verify all resources and extension files are included

@@ -10,7 +10,10 @@ import humanize
 
 _ILLEGAL_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 _RESERVED_BASENAMES = {
-    "CON", "PRN", "AUX", "NUL",
+    "CON",
+    "PRN",
+    "AUX",
+    "NUL",
     *(f"COM{i}" for i in range(1, 10)),
     *(f"LPT{i}" for i in range(1, 10)),
 }
@@ -41,7 +44,11 @@ def sanitize_filename(name: str, max_length: int = 200) -> str:
     if len(cleaned) > max_length:
         if dot and len(ext) < max_length - 1:
             keep = max_length - len(ext) - 1
-            cleaned = (stem[:keep] if not base_for_check.startswith("_") else ("_" + stem)[:keep]) + "." + ext
+            cleaned = (
+                (stem[:keep] if not base_for_check.startswith("_") else ("_" + stem)[:keep])
+                + "."
+                + ext
+            )
         else:
             cleaned = cleaned[:max_length]
 
@@ -103,4 +110,3 @@ def format_speed(bytes_per_sec: float | int) -> str:
     if bps <= 0:
         return "0 B/s"
     return f"{humanize.naturalsize(int(bps), binary=True)}/s"
-

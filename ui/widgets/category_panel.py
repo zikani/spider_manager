@@ -59,7 +59,9 @@ class CategoryItem(QFrame):
 
             accent = QColor("#58a6ff") if dark else QColor("#0969da")
             painter.setBrush(accent)
-            painter.drawRoundedRect(QRectF(rect.left(), rect.top() + 5, 3, rect.height() - 10), 1.5, 1.5)
+            painter.drawRoundedRect(
+                QRectF(rect.left(), rect.top() + 5, 3, rect.height() - 10), 1.5, 1.5
+            )
         elif self.hovered:
             hover_bg = QColor(255, 255, 255, 16) if dark else QColor(15, 23, 42, 12)
             painter.setBrush(hover_bg)
@@ -124,14 +126,24 @@ class CategoryPanel(QWidget):
             layout.addWidget(label)
 
         add_section("CATEGORIES")
-        self.all_dl = CategoryItem(icons.get_icon(Icons.VIEW_LIST), "All Downloads", 0, active=True, filter_id="all")
+        self.all_dl = CategoryItem(
+            icons.get_icon(Icons.VIEW_LIST), "All Downloads", 0, active=True, filter_id="all"
+        )
         self._wire_item(self.all_dl)
         layout.addWidget(self.all_dl)
 
-        self.item_downloading = CategoryItem(icons.get_icon(Icons.PLAY), "Downloading", 0, filter_id="downloading")
-        self.item_paused = CategoryItem(icons.get_icon(Icons.PAUSE), "Paused", 0, filter_id="paused")
-        self.item_completed = CategoryItem(icons.get_icon(Icons.STATUS_COMPLETE), "Completed", 0, filter_id="completed")
-        self.item_failed = CategoryItem(icons.get_icon(Icons.STATUS_ERROR), "Failed", 0, filter_id="failed")
+        self.item_downloading = CategoryItem(
+            icons.get_icon(Icons.PLAY), "Downloading", 0, filter_id="downloading"
+        )
+        self.item_paused = CategoryItem(
+            icons.get_icon(Icons.PAUSE), "Paused", 0, filter_id="paused"
+        )
+        self.item_completed = CategoryItem(
+            icons.get_icon(Icons.STATUS_COMPLETE), "Completed", 0, filter_id="completed"
+        )
+        self.item_failed = CategoryItem(
+            icons.get_icon(Icons.STATUS_ERROR), "Failed", 0, filter_id="failed"
+        )
         self.category_items = [
             self.all_dl,
             self.item_downloading,
@@ -213,7 +225,9 @@ class CategoryPanel(QWidget):
                 "letter-spacing: 0.8px; padding: 10px 16px 4px; background: transparent;"
             )
         for d in self._dividers:
-            d.setStyleSheet(f"background-color: {div_col}; margin: 6px 14px; height: 1px; border: none;")
+            d.setStyleSheet(
+                f"background-color: {div_col}; margin: 6px 14px; height: 1px; border: none;"
+            )
 
         self.speed_box.setStyleSheet(
             f"#speedBox {{ background-color: {card_bg}; border: 1px solid {card_border}; "
@@ -247,15 +261,11 @@ class CategoryPanel(QWidget):
         tasks = self._queue.tasks_snapshot()
         n_all = len(tasks)
         n_dl = sum(
-            1
-            for t in tasks
-            if t.state in (DownloadState.DOWNLOADING, DownloadState.MERGING)
+            1 for t in tasks if t.state in (DownloadState.DOWNLOADING, DownloadState.MERGING)
         )
         n_ps = sum(1 for t in tasks if t.state == DownloadState.PAUSED)
         n_ok = sum(1 for t in tasks if t.state == DownloadState.COMPLETED)
-        n_fail = sum(
-            1 for t in tasks if t.state in (DownloadState.ERROR, DownloadState.CANCELLED)
-        )
+        n_fail = sum(1 for t in tasks if t.state in (DownloadState.ERROR, DownloadState.CANCELLED))
 
         self.all_dl.set_count(n_all)
         self.item_downloading.set_count(n_dl)

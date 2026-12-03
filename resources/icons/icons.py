@@ -1,8 +1,11 @@
 """Auto-generated icon constants for Spider Download Manager."""
+
 from enum import Enum
+
 
 class Icons(str, Enum):
     """Paths to SVG icon files (relative to icons/ directory)."""
+
     DOWNLOAD = "transfer/download.svg"
     UPLOAD = "transfer/upload.svg"
     DOWNLOAD_QUEUE = "transfer/download_queue.svg"

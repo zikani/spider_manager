@@ -3,28 +3,25 @@ Tests for the plugin system.
 Tests plugin capability flags, error handling, stream processing, and download mode detection.
 """
 
-import asyncio
-import subprocess
-from unittest.mock import AsyncMock, MagicMock, patch, Mock
-from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+from urllib.parse import urljoin
 
 import pytest
 
+from plugins.browser_extension import BrowserExtensionPlugin
 from plugins.plugin_base import (
-    SpiderPlugin,
-    PluginResult,
-    PluginContext,
-    PluginCapability,
-    PluginError,
-    PluginDependencyMissing,
-    PluginStreamError,
     DownloadMode,
     MediaFormat,
+    PluginCapability,
+    PluginContext,
+    PluginDependencyMissing,
+    PluginError,
+    PluginResult,
+    PluginStreamError,
     StreamSegment,
 )
 from plugins.yt_dlp_plugin import YtDlpPlugin
-from plugins.browser_extension import BrowserExtensionPlugin
-
 
 
 class TestPluginBase:
@@ -47,45 +44,52 @@ class TestPluginBase:
             url="http://example.com/file.bin",
             filename="file.bin",
             download_mode=DownloadMode.DIRECT,
-            total_size=1000,
-            content_type="application/octet-stream",
+            size=1000,
+            title="Test File",
         )
-        assert result.total_size == 1000
-        assert result.content_type == "application/octet-stream"
+        assert result.size == 1000
+        assert result.title == "Test File"
 
     def test_plugin_context_basic(self):
         """Test basic PluginContext creation."""
         ctx = PluginContext(
-            save_path="/tmp",
+            output_dir="/tmp",
             preferred_quality="720p",
-            preferred_format="mp4",
+            preferred_ext="mp4",
         )
-        assert ctx.save_path == "/tmp"
+        assert ctx.output_dir == "/tmp"
         assert ctx.preferred_quality == "720p"
-        assert ctx.preferred_format == "mp4"
+        assert ctx.preferred_ext == "mp4"
 
     def test_plugin_capability_flags(self):
         """Test PluginCapability flags."""
-        assert PluginCapability.NONE == 0
-        assert PluginCapability.URL_HANDLING == 1
-        assert PluginCapability.STREAM_EXTRACTION == 2
-        assert PluginCapability.METADATA_EXTRACTION == 4
+        assert PluginCapability.NONE.value == 0
+        assert PluginCapability.DIRECT_DOWNLOAD in (
+            PluginCapability.DIRECT_DOWNLOAD | PluginCapability.RESUMABLE
+        )
+        assert PluginCapability.STREAMING != PluginCapability.NONE
 
     def test_download_mode_enum(self):
         """Test DownloadMode enum values."""
-        assert DownloadMode.DIRECT == "direct"
-        assert DownloadMode.STREAM_HLS == "stream_hls"
-        assert DownloadMode.STREAM_DASH == "stream_dash"
-        assert DownloadMode.YTDLP == "ytdlp"
-        assert DownloadMode.BLOB == "blob"
+        assert DownloadMode.DIRECT.value == "direct"
+        assert DownloadMode.STREAM_HLS.value == "stream_hls"
+        assert DownloadMode.STREAM_DASH.value == "stream_dash"
+        assert DownloadMode.YTDLP.value == "ytdlp"
+        assert DownloadMode.BLOB.value == "blob"
+        assert DownloadMode.TORRENT.value == "torrent"
 
-    def test_media_format_enum(self):
-        """Test MediaFormat enum values."""
-        assert MediaFormat.VIDEO == "video"
-        assert MediaFormat.AUDIO == "audio"
-        assert MediaFormat.IMAGE == "image"
-        assert MediaFormat.DOCUMENT == "document"
-
+    def test_media_format_dataclass(self):
+        """Test MediaFormat descriptor behavior."""
+        fmt = MediaFormat(
+            format_id="137",
+            label="1080p MP4",
+            ext="mp4",
+            width=1920,
+            height=1080,
+            is_hls=True,
+        )
+        assert fmt.resolution == "1920×1080"
+        assert fmt.is_streaming is True
 
 
 class TestPluginErrors:
@@ -110,7 +114,6 @@ class TestPluginErrors:
         assert isinstance(error, PluginError)
 
 
-
 class TestStreamSegment:
     """Test StreamSegment dataclass."""
 
@@ -131,11 +134,11 @@ class TestStreamSegment:
             url="http://example.com/segment0.ts",
             index=0,
             duration_sec=10.0,
-            key_url="http://example.com/key.bin",
-            key_iv="0123456789abcdef0123456789abcdef",
+            encryption_key_url="http://example.com/key.bin",
+            encryption_iv="0123456789abcdef0123456789abcdef",
         )
-        assert segment.key_url == "http://example.com/key.bin"
-        assert segment.key_iv == "0123456789abcdef0123456789abcdef"
+        assert segment.encryption_key_url == "http://example.com/key.bin"
+        assert segment.encryption_iv == "0123456789abcdef0123456789abcdef"
 
     def test_stream_segment_with_byterange(self):
         """Test StreamSegment with byte range."""
@@ -143,101 +146,112 @@ class TestStreamSegment:
             url="http://example.com/segment0.ts",
             index=0,
             duration_sec=10.0,
-            byterange_start=0,
-            byterange_length=1024,
+            byterange=(0, 1024),
         )
-        assert segment.byterange_start == 0
-        assert segment.byterange_length == 1024
+        assert segment.byterange == (0, 1024)
 
 
-
-class TestYTDLPPlugin:
+class TestYtDlpPlugin:
     """Test yt-dlp plugin functionality."""
 
     def test_plugin_initialization(self):
-        """Test YTDLPPlugin initialization."""
-        plugin = YTDLPPlugin()
+        """Test YtDlpPlugin initialization."""
+        plugin = YtDlpPlugin()
         assert plugin.name == "yt-dlp"
         assert "yt-dlp" in plugin.description.lower()
 
     def test_can_handle_youtube_urls(self):
         """Test that plugin can handle YouTube URLs."""
-        plugin = YTDLPPlugin()
-        
+        plugin = YtDlpPlugin()
         youtube_urls = [
             "https://www.youtube.com/watch?v=abc123",
             "https://youtu.be/abc123",
             "https://m.youtube.com/watch?v=abc123",
         ]
-        
         for url in youtube_urls:
             assert plugin.can_handle(url) is True
 
     def test_can_handle_vimeo_urls(self):
         """Test that plugin can handle Vimeo URLs."""
-        plugin = YTDLPPlugin()
-        
+        plugin = YtDlpPlugin()
         vimeo_urls = [
             "https://vimeo.com/123456789",
             "https://player.vimeo.com/video/123456789",
         ]
-        
         for url in vimeo_urls:
             assert plugin.can_handle(url) is True
 
     def test_cannot_handle_direct_downloads(self):
         """Test that plugin rejects direct download URLs."""
-        plugin = YTDLPPlugin()
-        
-        direct_urls = [
-            "http://example.com/file.zip",
-            "https://example.com/file.mp4",
-        ]
-        
-        for url in direct_urls:
-            assert plugin.can_handle(url) is False
+        plugin = YtDlpPlugin()
+        assert plugin.can_handle("http://example.com/file.zip") is False
+        assert plugin.can_handle("http://example.com/archive.tar.gz") is False
 
     def test_can_handle_twitch_urls(self):
         """Test that plugin can handle Twitch URLs."""
-        plugin = YTDLPPlugin()
-        
+        plugin = YtDlpPlugin()
         twitch_urls = [
             "https://www.twitch.tv/videos/123456",
             "https://clips.twitch.tv/clip123",
         ]
-        
         for url in twitch_urls:
             assert plugin.can_handle(url) is True
 
     @pytest.mark.asyncio
-    async def test_process_with_mock_subprocess(self):
-        """Test process with mocked yt-dlp subprocess."""
-        plugin = YTDLPPlugin()
-        
+    async def test_process_with_mock_ytdlp(self):
+        """Test process with mocked yt_dlp YoutubeDL extractor."""
+        plugin = YtDlpPlugin()
+        plugin._cache.clear()
         ctx = PluginContext(
-            save_path="/tmp",
+            output_dir="/tmp",
             preferred_quality="720p",
-            preferred_format="mp4",
+            preferred_ext="mp4",
         )
-        
-        mock_process = MagicMock()
-        mock_process.stdout.readline = MagicMock(
-            side_effect=[
-                b'{"downloaded_bytes": 500, "total_bytes": 1000}\n',
-                b'{"downloaded_bytes": 1000, "total_bytes": 1000}\n',
-                b"",
-            ]
-        )
-        mock_process.wait = AsyncMock(return_value=0)
-        
-        with patch("asyncio.create_subprocess_exec", return_value=mock_process):
-            with patch.object(plugin, "_run_ytdlp", return_value=mock_process):
-                assert plugin.can_handle("https://youtube.com/watch?v=abc")
+
+        fake_info = {
+            "id": "abc123",
+            "title": "Sample Video",
+            "ext": "mp4",
+            "url": "https://cdn.example.com/video.mp4",
+            "filesize": 1000,
+            "protocol": "https",
+            "formats": [
+                {
+                    "format_id": "22",
+                    "ext": "mp4",
+                    "url": "https://cdn.example.com/video.mp4",
+                    "width": 1280,
+                    "height": 720,
+                    "vcodec": "avc1",
+                    "acodec": "mp4a",
+                    "filesize": 1000,
+                    "protocol": "https",
+                }
+            ],
+        }
+
+        class FakeYDL:
+            def __init__(self, opts):
+                self.opts = opts
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=False):
+                return fake_info
+
+        with patch("yt_dlp.YoutubeDL", FakeYDL):
+            result = await plugin.process("https://www.youtube.com/watch?v=abc123", ctx)
+
+        assert result.url == "https://cdn.example.com/video.mp4"
+        assert result.filename.endswith(".mp4")
 
     def test_domain_allowlist(self):
-        """Test that domain allowlist is comprehensive."""
-        plugin = YTDLPPlugin()
-        
+        """Test that domain allowlist works as expected."""
+        plugin = YtDlpPlugin()
         test_domains = [
             ("youtube.com", True),
             ("vimeo.com", True),
@@ -245,26 +259,28 @@ class TestYTDLPPlugin:
             ("twitter.com", True),
             ("example.com", False),
         ]
-        
         for domain, expected in test_domains:
             url = f"https://{domain}/video"
-            result = plugin.can_handle(url)
-            assert result == expected, f"Failed for {domain}"
-
+            assert plugin.can_handle(url) == expected, f"Failed for {domain}"
 
 
 class TestBrowserExtensionPluginAdvanced:
     """Advanced tests for browser extension plugin."""
 
-    def test_plugin_does_not_handle_direct_urls(self):
-        """Test that browser extension plugin doesn't handle direct URLs."""
+    def test_plugin_handles_web_and_rejects_invalid_schemes(self):
+        """Test BrowserExtensionPlugin scheme handling."""
         plugin = BrowserExtensionPlugin()
-        
-        assert plugin.can_handle("http://example.com/file.zip") is False
-        assert plugin.can_handle("https://example.com/file.mp4") is False
+        assert plugin.can_handle("http://example.com/file.zip") is True
+        assert plugin.can_handle("https://example.com/file.mp4") is True
+        assert (
+            plugin.can_handle("magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567")
+            is True
+        )
+        assert plugin.can_handle("") is False
+        assert plugin.can_handle("javascript:alert(1)") is False
 
     def test_plugin_priority(self):
-        """Test that browser extension plugin has appropriate priority."""
+        """Test that browser extension plugin has fallback priority 10."""
         plugin = BrowserExtensionPlugin()
         assert plugin.priority == 10
 
@@ -279,37 +295,36 @@ class TestBrowserExtensionPluginAdvanced:
 
     def test_pipe_name_constant(self):
         """Test pipe name constant."""
-        assert BrowserExtensionPlugin.PIPE_NAME == r'\\.\pipe\spider_manager_ipc'
+        assert BrowserExtensionPlugin.PIPE_NAME == r"\\.\pipe\spider_manager_ipc"
 
     def test_host_name_constant(self):
         """Test host name constant."""
         assert BrowserExtensionPlugin.HOST_NAME == "com.spidermanager.bridge"
 
 
-
 class TestPluginContextAdvanced:
     """Test advanced PluginContext functionality."""
 
-    def test_context_with_cookies(self):
-        """Test PluginContext with cookies."""
+    def test_context_with_cookie_string(self):
+        """Test PluginContext with user_cookie."""
         ctx = PluginContext(
-            save_path="/tmp",
-            cookies={"session": "abc123"},
+            output_dir="/tmp",
+            user_cookie="session=abc123",
         )
-        assert ctx.cookies == {"session": "abc123"}
+        assert ctx.user_cookie == "session=abc123"
 
-    def test_context_with_headers(self):
-        """Test PluginContext with custom headers."""
+    def test_context_with_extra(self):
+        """Test PluginContext with extra metadata."""
         ctx = PluginContext(
-            save_path="/tmp",
-            headers={"User-Agent": "Custom"},
+            output_dir="/tmp",
+            extra={"headers": {"User-Agent": "Custom"}},
         )
-        assert ctx.headers == {"User-Agent": "Custom"}
+        assert ctx.extra["headers"] == {"User-Agent": "Custom"}
 
     def test_context_with_proxy(self):
         """Test PluginContext with proxy."""
         ctx = PluginContext(
-            save_path="/tmp",
+            output_dir="/tmp",
             proxy="http://proxy.example.com:8080",
         )
         assert ctx.proxy == "http://proxy.example.com:8080"
@@ -317,13 +332,10 @@ class TestPluginContextAdvanced:
     def test_context_with_subtitles(self):
         """Test PluginContext with subtitle options."""
         ctx = PluginContext(
-            save_path="/tmp",
-            download_subtitles=True,
-            subtitle_languages=["en", "es"],
+            output_dir="/tmp",
+            embed_subs=True,
         )
-        assert ctx.download_subtitles is True
-        assert ctx.subtitle_languages == ["en", "es"]
-
+        assert ctx.embed_subs is True
 
 
 class TestPluginResultAdvanced:
@@ -335,14 +347,12 @@ class TestPluginResultAdvanced:
             StreamSegment(url="seg0.ts", index=0, duration_sec=10.0),
             StreamSegment(url="seg1.ts", index=1, duration_sec=10.0),
         ]
-        
         result = PluginResult(
             url="http://example.com/stream.m3u8",
             filename="stream.mp4",
             download_mode=DownloadMode.STREAM_HLS,
             stream_segments=segments,
         )
-        
         assert len(result.stream_segments) == 2
         assert result.stream_segments[0].index == 0
 
@@ -354,68 +364,54 @@ class TestPluginResultAdvanced:
             download_mode=DownloadMode.YTDLP,
             thumbnail_url="http://example.com/thumb.jpg",
         )
-        
         assert result.thumbnail_url == "http://example.com/thumb.jpg"
 
-    def test_result_with_chapters(self):
-        """Test PluginResult with chapter information."""
-        result = PluginResult(
-            url="http://example.com/video.mp4",
-            filename="video.mp4",
-            download_mode=DownloadMode.YTDLP,
-            chapters=[
-                {"title": "Intro", "start_time": 0},
-                {"title": "Main", "start_time": 30},
-            ],
+    def test_result_with_formats(self):
+        """Test PluginResult with MediaFormat metadata."""
+        fmt = MediaFormat(
+            format_id="137",
+            label="1080p MP4",
+            ext="mp4",
+            width=1920,
+            height=1080,
+            fps=30.0,
         )
-        
-        assert len(result.chapters) == 2
-        assert result.chapters[0]["title"] == "Intro"
-
-    def test_result_with_metadata(self):
-        """Test PluginResult with video metadata."""
         result = PluginResult(
             url="http://example.com/video.mp4",
             filename="video.mp4",
             download_mode=DownloadMode.YTDLP,
             duration_sec=300,
-            width=1920,
-            height=1080,
-            fps=30,
+            chosen_format=fmt,
+            all_formats=[fmt],
         )
-        
         assert result.duration_sec == 300
-        assert result.width == 1920
-        assert result.height == 1080
-        assert result.fps == 30
-
+        assert result.chosen_format.width == 1920
+        assert result.chosen_format.height == 1080
+        assert result.chosen_format.fps == 30.0
 
 
 class TestDownloadModeDetection:
     """Test download mode detection from URLs."""
 
     def test_detect_hls_mode(self):
-        """Test HLS mode detection from .m3u8 URL."""
-        url = "http://example.com/stream.m3u8"
-        assert ".m3u8" in url
+        """Test HLS mode inference from .m3u8 URL."""
+        res = PluginResult(url="http://example.com/stream.m3u8", filename="stream.mp4")
+        assert res.download_mode == DownloadMode.STREAM_HLS
 
     def test_detect_dash_mode(self):
-        """Test DASH mode detection from .mpd URL."""
-        url = "http://example.com/stream.mpd"
-        assert ".mpd" in url
+        """Test DASH mode inference from .mpd URL."""
+        res = PluginResult(url="http://example.com/stream.mpd", filename="stream.mp4")
+        assert res.download_mode == DownloadMode.STREAM_DASH
 
     def test_detect_blob_mode(self):
-        """Test blob mode detection from blob: URL."""
-        url = "blob:https://example.com/abc123"
-        assert url.startswith("blob:")
+        """Test blob mode inference from blob: URL."""
+        res = PluginResult(url="blob:https://example.com/abc123", filename="video.mp4")
+        assert res.download_mode == DownloadMode.BLOB
 
     def test_detect_direct_mode(self):
-        """Test direct mode detection from regular URL."""
-        url = "http://example.com/file.mp4"
-        assert not url.startswith("blob:")
-        assert ".m3u8" not in url
-        assert ".mpd" not in url
-
+        """Test direct mode inference from regular URL."""
+        res = PluginResult(url="http://example.com/file.mp4", filename="file.mp4")
+        assert res.download_mode == DownloadMode.DIRECT
 
 
 class TestPluginIntegration:
@@ -425,38 +421,50 @@ class TestPluginIntegration:
     async def test_plugin_result_to_download_task(self):
         """Test converting PluginResult to DownloadTask."""
         from core.download_engine import DownloadTask
-        
+
         result = PluginResult(
             url="http://example.com/file.bin",
             filename="file.bin",
             download_mode=DownloadMode.DIRECT,
-            total_size=1000,
+            size=1000,
         )
-        
         task = DownloadTask(
             id="test-1",
             url=result.url,
             filename=result.filename,
             save_path="/tmp",
-            total_size=result.total_size,
-            download_mode=result.download_mode,
+            total_size=result.size,
+            download_mode=result.download_mode.value,
         )
-        
         assert task.url == result.url
         assert task.filename == result.filename
-        assert task.download_mode == result.download_mode
+        assert task.download_mode == "direct"
 
     @pytest.mark.asyncio
     async def test_plugin_error_propagation(self):
         """Test that plugin errors are properly propagated."""
-        plugin = YTDLPPlugin()
-        
-        ctx = PluginContext(save_path="/tmp")
-        
-        with patch("asyncio.create_subprocess_exec", side_effect=FileNotFoundError):
-            with pytest.raises((PluginDependencyMissing, Exception)):
-                await plugin.process("https://youtube.com/watch?v=abc", ctx)
+        import yt_dlp
 
+        plugin = YtDlpPlugin()
+        plugin._cache.clear()
+        ctx = PluginContext(output_dir="/tmp")
+
+        class FailingYDL:
+            def __init__(self, opts):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def extract_info(self, url, download=False):
+                raise yt_dlp.utils.DownloadError("boom")
+
+        with patch("yt_dlp.YoutubeDL", FailingYDL):
+            with pytest.raises(PluginError):
+                await plugin.process("https://youtube.com/watch?v=abc", ctx)
 
 
 class TestPluginCapabilities:
@@ -464,22 +472,22 @@ class TestPluginCapabilities:
 
     def test_capability_combination(self):
         """Test combining multiple capabilities."""
-        combined = PluginCapability.URL_HANDLING | PluginCapability.STREAM_EXTRACTION
-        assert combined == 3
+        combined = PluginCapability.DIRECT_DOWNLOAD | PluginCapability.STREAMING
+        assert PluginCapability.DIRECT_DOWNLOAD in combined
+        assert PluginCapability.STREAMING in combined
 
     def test_capability_none(self):
         """Test NONE capability."""
-        assert PluginCapability.NONE == 0
+        assert PluginCapability.NONE.value == 0
 
     def test_capability_all(self):
-        """Test combining all capabilities."""
+        """Test combining multiple stream/meta capabilities."""
         all_caps = (
-            PluginCapability.URL_HANDLING |
-            PluginCapability.STREAM_EXTRACTION |
-            PluginCapability.METADATA_EXTRACTION
+            PluginCapability.RESUMABLE | PluginCapability.STREAMING | PluginCapability.METADATA_ONLY
         )
-        assert all_caps == 7
-
+        assert PluginCapability.RESUMABLE in all_caps
+        assert PluginCapability.STREAMING in all_caps
+        assert PluginCapability.METADATA_ONLY in all_caps
 
 
 class TestStreamProcessing:
@@ -489,11 +497,7 @@ class TestStreamProcessing:
         """Test that stream segment URLs are resolved correctly."""
         base_url = "http://example.com/"
         relative_url = "segment0.ts"
-        
-        from urllib.parse import urljoin
-        absolute_url = urljoin(base_url, relative_url)
-        
-        assert absolute_url == "http://example.com/segment0.ts"
+        assert urljoin(base_url, relative_url) == "http://example.com/segment0.ts"
 
     def test_stream_segment_duration_validation(self):
         """Test stream segment duration validation."""
@@ -502,9 +506,7 @@ class TestStreamProcessing:
             index=0,
             duration_sec=10.5,
         )
-        
-        assert segment.duration_sec > 0
-        assert segment.duration_sec < 3600
+        assert 0 < segment.duration_sec < 3600
 
     def test_stream_segment_index_ordering(self):
         """Test that stream segments maintain index order."""
@@ -513,10 +515,8 @@ class TestStreamProcessing:
             StreamSegment(url="seg1.ts", index=1, duration_sec=10.0),
             StreamSegment(url="seg2.ts", index=2, duration_sec=10.0),
         ]
-        
         for i, seg in enumerate(segments):
             assert seg.index == i
-
 
 
 class TestPluginMetadata:
@@ -524,22 +524,19 @@ class TestPluginMetadata:
 
     def test_plugin_name_property(self):
         """Test that plugins have name property."""
-        ytdlp = YTDLPPlugin()
+        ytdlp = YtDlpPlugin()
         browser = BrowserExtensionPlugin()
-        
         assert ytdlp.name == "yt-dlp"
         assert browser.name == "browser-extension"
 
     def test_plugin_description_property(self):
         """Test that plugins have description property."""
-        ytdlp = YTDLPPlugin()
+        ytdlp = YtDlpPlugin()
         browser = BrowserExtensionPlugin()
-        
         assert len(ytdlp.description) > 0
         assert len(browser.description) > 0
 
     def test_plugin_version_property(self):
         """Test that plugins have version property."""
-        ytdlp = YTDLPPlugin()
-        
+        ytdlp = YtDlpPlugin()
         assert hasattr(ytdlp, "version")
