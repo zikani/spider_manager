@@ -1286,9 +1286,14 @@ class YtDlpPlugin(SpiderPlugin):
           • Audio-only extraction
           • Age-gated content  (requires cookies)
         """
+        stream_type = _detect_stream_type(url)
+        is_streaming_url = bool(stream_type)
+
         try:
             import yt_dlp
         except ImportError:
+            if is_streaming_url:
+                return await self._handle_raw_stream(url, stream_type, ctx)
             raise PluginDependencyMissing("yt-dlp")
 
         if url.startswith("blob:"):
@@ -1299,9 +1304,6 @@ class YtDlpPlugin(SpiderPlugin):
                 stream_type="blob",
                 title="Blob stream (requires browser capture)",
             )
-
-        stream_type = _detect_stream_type(url)
-        is_streaming_url = bool(stream_type)
 
         cached = self._cache_get(url)
         if cached is not None:
@@ -1415,12 +1417,14 @@ class YtDlpPlugin(SpiderPlugin):
             formats = await self._parse_hls_formats(url, ctx)
             best = self.select_format(formats, ctx) if formats else None
             chosen_url = best.manifest_url if (best and best.manifest_url) else url
+            duration_sec = float(getattr(best, "_duration_sec", 0.0) or 0.0) if best else 0.0
             return PluginResult(
                 url=chosen_url,
                 filename=filename,
                 download_mode=DownloadMode.STREAM_HLS,
                 stream_manifest_url=url,
                 stream_type="hls",
+                duration_sec=duration_sec,
                 all_formats=formats,
                 chosen_format=best,
                 headers={"User-Agent": ctx.user_agent} if ctx.user_agent else {},
@@ -1448,8 +1452,9 @@ class YtDlpPlugin(SpiderPlugin):
         )
 
     async def _parse_hls_formats(self, manifest_url: str, ctx: PluginContext) -> list[MediaFormat]:
-        """Parse an HLS master playlist and return available variants as MediaFormat list."""
+        """Parse an HLS master/media playlist via `m3u8` (with regex fallback) as MediaFormat list."""
         import re
+        from urllib.parse import urljoin
 
         def _fetch() -> str:
             req_headers = (
@@ -1478,11 +1483,82 @@ class YtDlpPlugin(SpiderPlugin):
             log.warning("[yt-dlp] HLS manifest fetch failed: %s", exc)
             return []
 
+        try:
+            import m3u8  # type: ignore[import-untyped]
+
+            playlist = m3u8.loads(text, uri=manifest_url)
+            formats: list[MediaFormat] = []
+            for pl in getattr(playlist, "playlists", []) or []:
+                uri = getattr(pl, "uri", "") or ""
+                if not uri:
+                    continue
+                variant_url = getattr(pl, "absolute_uri", None) or (
+                    uri if uri.startswith("http") else urljoin(manifest_url, uri)
+                )
+                si = getattr(pl, "stream_info", None)
+                bw = int(getattr(si, "bandwidth", 0) or getattr(si, "average_bandwidth", 0) or 0)
+                res = getattr(si, "resolution", None)
+                w, h = (
+                    (int(res[0] or 0), int(res[1] or 0))
+                    if isinstance(res, (tuple, list)) and len(res) == 2
+                    else (0, 0)
+                )
+                fps = float(getattr(si, "frame_rate", 0.0) or 0.0)
+                raw_codec = getattr(si, "codecs", None) or ""
+                vcodec = raw_codec.split(",")[0].split(".")[0] if raw_codec else ""
+                acodec = (
+                    raw_codec.split(",")[1].split(".")[0] if raw_codec and "," in raw_codec else ""
+                )
+                label_parts = []
+                if h:
+                    label_parts.append(f"{h}p")
+                    if fps >= 50:
+                        label_parts.append(f"{int(fps)}fps")
+                elif bw:
+                    label_parts.append(f"{bw // 1000} kbps")
+                label_parts.append("HLS")
+
+                formats.append(
+                    MediaFormat(
+                        format_id=f"hls_{h or bw or len(formats)}",
+                        label=" ".join(label_parts),
+                        ext="mp4",
+                        width=w,
+                        height=h,
+                        fps=fps,
+                        is_hls=True,
+                        is_fragmented=True,
+                        manifest_url=variant_url,
+                        bandwidth_bps=bw,
+                        vcodec=vcodec,
+                        acodec=acodec,
+                    )
+                )
+
+            if formats:
+                formats.sort(key=lambda f: (f.height, f.bandwidth_bps), reverse=True)
+                return formats
+
+            segments = getattr(playlist, "segments", []) or []
+            if segments:
+                total_dur = sum(float(getattr(s, "duration", 0.0) or 0.0) for s in segments)
+                fmt = MediaFormat(
+                    format_id="hls_default",
+                    label="HLS Stream",
+                    ext="mp4",
+                    is_hls=True,
+                    is_fragmented=True,
+                    manifest_url=manifest_url,
+                    segment_count=len(segments),
+                )
+                setattr(fmt, "_duration_sec", total_dur)
+                return [fmt]
+        except Exception as exc:
+            log.debug("[yt-dlp] m3u8 format parse fallback to regex: %s", exc)
+
         lines = [l.strip() for l in text.splitlines() if l.strip()]
         formats = []
-        current = {}
-
-        from urllib.parse import urljoin
+        current: dict[str, Any] = {}
 
         for line in lines:
             if line.startswith("#EXT-X-STREAM-INF:"):

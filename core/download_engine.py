@@ -84,6 +84,14 @@ from utils.network_utils import current_proxy
 from utils.url_parser import extract_filename
 
 try:
+    import m3u8  # type: ignore[import-untyped]
+
+    M3U8_AVAILABLE = True
+except ImportError:
+    m3u8 = None  # type: ignore[assignment]
+    M3U8_AVAILABLE = False
+
+try:
     from plugins.wreq_client import (
         WREQ_AVAILABLE,
         WreqPermanentError,
@@ -144,6 +152,10 @@ class StreamSegment:
     key_iv: str = ""
     byterange_start: int = 0
     byterange_length: int = 0
+    media_sequence: int = 0
+    init_url: str = ""
+    init_byterange_start: int = 0
+    init_byterange_length: int = 0
 
 
 @dataclass
@@ -496,27 +508,101 @@ def _verify_checksum(file_path: str, expected: str) -> None:
     log.info("Checksum OK (%s) for %s", algo, os.path.basename(file_path))
 
 
+def _parse_hls_byterange(spec: str | None, next_offset: int) -> tuple[int, int, int]:
+    """Parse HLS EXT-X-BYTERANGE ('length@offset' or 'length') -> (start, length, next_offset)."""
+    if not spec:
+        return 0, 0, next_offset
+    parts = str(spec).strip().split("@", 1)
+    try:
+        length = int(parts[0])
+        offset = int(parts[1]) if len(parts) > 1 and parts[1] != "" else next_offset
+    except ValueError:
+        return 0, 0, next_offset
+    return offset, length, offset + length
+
+
 def _parse_hls_master(text: str, base_url: str) -> list[dict]:
     """
-    Parse an HLS master playlist and return variants sorted best-first.
-    Each entry: {url, bandwidth, resolution, codecs}
+    Parse an HLS master playlist using the `m3u8` library (with regex fallback)
+    and return variants sorted best-first.
+    Each entry: {url, bandwidth, resolution, width, height, fps, codecs, audio_group, audio_url}
     """
     variants: list[dict] = []
+
+    if M3U8_AVAILABLE and m3u8 is not None:
+        try:
+            playlist = m3u8.loads(text, uri=base_url)
+            audio_groups: dict[str, str] = {}
+            for media in getattr(playlist, "media", []) or []:
+                if (getattr(media, "type", "") or "").upper() != "AUDIO":
+                    continue
+                uri = getattr(media, "uri", None)
+                group_id = getattr(media, "group_id", "") or ""
+                if not uri or not group_id:
+                    continue
+                resolved = getattr(media, "absolute_uri", None) or (
+                    uri if uri.startswith("http") else urljoin(base_url, uri)
+                )
+                is_default = (getattr(media, "default", "") or "").upper() == "YES"
+                if group_id not in audio_groups or is_default:
+                    audio_groups[group_id] = resolved
+
+            for pl in getattr(playlist, "playlists", []) or []:
+                si = getattr(pl, "stream_info", None)
+                uri = getattr(pl, "uri", "") or ""
+                if not uri:
+                    continue
+                url = getattr(pl, "absolute_uri", None) or (
+                    uri if uri.startswith("http") else urljoin(base_url, uri)
+                )
+                entry: dict = {"url": url}
+                bw = int(getattr(si, "bandwidth", 0) or getattr(si, "average_bandwidth", 0) or 0)
+                if bw:
+                    entry["bandwidth"] = bw
+                res = getattr(si, "resolution", None)
+                if isinstance(res, (tuple, list)) and len(res) == 2:
+                    w, h = int(res[0] or 0), int(res[1] or 0)
+                    if w:
+                        entry["width"] = w
+                    if h:
+                        entry["height"] = h
+                        entry["resolution"] = f"{h}p"
+                codecs = getattr(si, "codecs", None)
+                if codecs:
+                    entry["codecs"] = codecs
+                fps = getattr(si, "frame_rate", None)
+                if fps:
+                    entry["fps"] = float(fps)
+                audio_group = getattr(si, "audio", None) or ""
+                if audio_group:
+                    entry["audio_group"] = audio_group
+                    if audio_group in audio_groups:
+                        entry["audio_url"] = audio_groups[audio_group]
+                variants.append(entry)
+
+            if variants:
+                variants.sort(key=lambda v: v.get("bandwidth", 0), reverse=True)
+                return variants[:MAX_HLS_VARIANTS]
+        except Exception as exc:
+            log.debug("[HLS] m3u8 master parse fallback to regex: %s", exc)
+
     current: dict = {}
     lines = [l.strip() for l in text.splitlines() if l.strip()]
 
     for line in lines:
         if line.startswith("#EXT-X-STREAM-INF:"):
             current = {}
-            bw = re.search(r"BANDWIDTH=(\d+)", line)
-            if bw:
-                current["bandwidth"] = int(bw.group(1))
-            res = re.search(r"RESOLUTION=(\d+)x(\d+)", line)
-            if res:
-                current["resolution"] = f"{res.group(2)}p"
-            cod = re.search(r'CODECS="([^"]+)"', line)
-            if cod:
-                current["codecs"] = cod.group(1)
+            bw_m = re.search(r"BANDWIDTH=(\d+)", line)
+            if bw_m:
+                current["bandwidth"] = int(bw_m.group(1))
+            res_m = re.search(r"RESOLUTION=(\d+)x(\d+)", line)
+            if res_m:
+                current["width"] = int(res_m.group(1))
+                current["height"] = int(res_m.group(2))
+                current["resolution"] = f"{res_m.group(2)}p"
+            cod_m = re.search(r'CODECS="([^"]+)"', line)
+            if cod_m:
+                current["codecs"] = cod_m.group(1)
         elif current and not line.startswith("#"):
             current["url"] = line if line.startswith("http") else urljoin(base_url, line)
             variants.append(current)
@@ -564,21 +650,116 @@ def _select_stream_variant(variants: list[dict], preferred_quality: str = "") ->
 
 def _parse_hls_media(text: str, base_url: str) -> list[dict]:
     """
-    Parse an HLS media playlist (.m3u8).
-    Returns list of segment dicts: {url, duration, key_url, key_iv, byterange_start, byterange_length}
+    Parse an HLS media playlist (.m3u8) using the `m3u8` library (with regex fallback).
+    Returns list of segment dicts:
+      {url, duration, media_sequence, key_method, key_url, key_iv,
+       byterange_start, byterange_length, init_url, init_byterange_start, init_byterange_length}
     """
     segments: list[dict] = []
+
+    if M3U8_AVAILABLE and m3u8 is not None:
+        try:
+            playlist = m3u8.loads(text, uri=base_url)
+            raw_segments = getattr(playlist, "segments", []) or []
+            if raw_segments:
+                base_seq = int(getattr(playlist, "media_sequence", 0) or 0)
+                next_offset = 0
+                init_next_offset = 0
+                for idx, seg in enumerate(raw_segments):
+                    seg_uri = getattr(seg, "uri", "") or ""
+                    if not seg_uri:
+                        continue
+                    seg_url = getattr(seg, "absolute_uri", None) or (
+                        seg_uri if seg_uri.startswith("http") else urljoin(base_url, seg_uri)
+                    )
+                    key_method = ""
+                    key_url = ""
+                    key_iv = ""
+                    seg_key = getattr(seg, "key", None)
+                    if seg_key is not None:
+                        method = (getattr(seg_key, "method", "") or "").upper()
+                        if method and method != "NONE":
+                            key_method = method
+                            k_uri = getattr(seg_key, "uri", None) or ""
+                            if k_uri:
+                                key_url = getattr(seg_key, "absolute_uri", None) or (
+                                    k_uri if k_uri.startswith("http") else urljoin(base_url, k_uri)
+                                )
+                            raw_iv = getattr(seg_key, "iv", None) or ""
+                            if raw_iv.lower().startswith("0x"):
+                                raw_iv = raw_iv[2:]
+                            key_iv = raw_iv
+
+                    br_start, br_len, next_offset = _parse_hls_byterange(
+                        getattr(seg, "byterange", None), next_offset
+                    )
+
+                    init_url = ""
+                    init_start = 0
+                    init_len = 0
+                    init_sec = getattr(seg, "init_section", None)
+                    if init_sec is not None and getattr(init_sec, "uri", None):
+                        i_uri = init_sec.uri
+                        init_url = getattr(init_sec, "absolute_uri", None) or (
+                            i_uri if i_uri.startswith("http") else urljoin(base_url, i_uri)
+                        )
+                        init_start, init_len, init_next_offset = _parse_hls_byterange(
+                            getattr(init_sec, "byterange", None), init_next_offset
+                        )
+
+                    entry: dict = {
+                        "url": seg_url,
+                        "duration": float(getattr(seg, "duration", 0.0) or 0.0),
+                        "media_sequence": base_seq + idx,
+                        "key_method": key_method,
+                        "key_url": key_url,
+                        "key_iv": key_iv,
+                        "init_url": init_url,
+                        "init_byterange_start": init_start,
+                        "init_byterange_length": init_len,
+                    }
+                    if br_len > 0:
+                        entry["byterange_start"] = br_start
+                        entry["byterange_length"] = br_len
+                    segments.append(entry)
+
+                if segments:
+                    return segments
+        except Exception as exc:
+            log.debug("[HLS] m3u8 media parse fallback to regex: %s", exc)
+
     current: dict = {}
     key_url = ""
     key_iv = ""
+    key_method = ""
+    init_url = ""
+    init_start = 0
+    init_len = 0
     next_offset = 0
+    media_seq = 0
+    seg_idx = 0
 
     for line in text.splitlines():
         line = line.strip()
         if not line:
             continue
 
-        if line.startswith("#EXTINF:"):
+        if line.startswith("#EXT-X-MEDIA-SEQUENCE:"):
+            try:
+                media_seq = int(line.split(":", 1)[1].strip())
+            except ValueError:
+                pass
+
+        elif line.startswith("#EXT-X-MAP:"):
+            m_uri = re.search(r'URI="([^"]+)"', line)
+            if m_uri:
+                raw_map = m_uri.group(1)
+                init_url = raw_map if raw_map.startswith("http") else urljoin(base_url, raw_map)
+            m_br = re.search(r'BYTERANGE="([^"]+)"', line)
+            if m_br:
+                init_start, init_len, _ = _parse_hls_byterange(m_br.group(1), 0)
+
+        elif line.startswith("#EXTINF:"):
             dur_str = line.split(":", 1)[1].rstrip(",").split(",")[0]
             try:
                 current["duration"] = float(dur_str) if dur_str else 0.0
@@ -589,31 +770,36 @@ def _parse_hls_media(text: str, base_url: str) -> list[dict]:
             method_m = re.search(r"METHOD=([A-Za-z0-9-]+)", line)
             method = method_m.group(1).upper() if method_m else ""
             if method == "NONE":
+                key_method = ""
                 key_url = ""
                 key_iv = ""
             else:
+                key_method = method
                 m = re.search(r'URI="([^"]+)"', line)
                 if m:
                     raw = m.group(1)
                     key_url = raw if raw.startswith("http") else urljoin(base_url, raw)
-                iv_m = re.search(r"IV=0x([0-9a-fA-F]+)", line)
+                iv_m = re.search(r"IV=0[xX]([0-9a-fA-F]+)", line)
                 key_iv = iv_m.group(1) if iv_m else ""
 
         elif line.startswith("#EXT-X-BYTERANGE:"):
-            parts = line.split(":", 1)[1].split("@")
-            length = int(parts[0])
-            offset = int(parts[1]) if len(parts) > 1 else next_offset
-            current["byterange_length"] = length
-            current["byterange_start"] = offset
-            next_offset = offset + length
+            br_start, br_len, next_offset = _parse_hls_byterange(line.split(":", 1)[1], next_offset)
+            current["byterange_length"] = br_len
+            current["byterange_start"] = br_start
 
         elif not line.startswith("#"):
             seg_url = line if line.startswith("http") else urljoin(base_url, line)
             current["url"] = seg_url
+            current["media_sequence"] = media_seq + seg_idx
+            current["key_method"] = key_method
             current["key_url"] = key_url
             current["key_iv"] = key_iv
+            current["init_url"] = init_url
+            current["init_byterange_start"] = init_start
+            current["init_byterange_length"] = init_len
             segments.append(current)
             current = {}
+            seg_idx += 1
 
     return segments
 
@@ -687,10 +873,24 @@ async def _fetch_aes_key(
     key_url: str,
     proxy: str | None,
     headers: dict | None = None,
+    key_cache: dict[str, bytes] | None = None,
 ) -> bytes:
-    async with session.get(key_url, headers=headers or {}, proxy=proxy) as resp:
-        resp.raise_for_status()
-        return await resp.read()
+    if key_cache is not None and key_url in key_cache:
+        return key_cache[key_url]
+    try:
+        async with session.get(key_url, headers=headers or {}, proxy=proxy) as resp:
+            resp.raise_for_status()
+            key_bytes = await resp.read()
+    except Exception:
+        if WREQ_AVAILABLE:
+            key_bytes = await wreq_fetch_bytes(
+                key_url, headers=headers or {}, proxy=proxy, timeout=HLS_SEGMENT_TIMEOUT
+            )
+        else:
+            raise
+    if key_cache is not None:
+        key_cache[key_url] = key_bytes
+    return key_bytes
 
 
 async def _decrypt_segment(
@@ -701,10 +901,13 @@ async def _decrypt_segment(
     proxy: str | None,
     seg_index: int,
     headers: dict | None = None,
+    key_cache: dict[str, bytes] | None = None,
+    media_sequence: int | None = None,
 ) -> bytes:
     """AES-128-CBC decrypt an HLS segment using cryptography or pycryptodome(x)."""
-    key = await _fetch_aes_key(session, key_url, proxy, headers=headers)
-    iv = bytes.fromhex(key_iv.zfill(32)) if key_iv else seg_index.to_bytes(16, "big")
+    key = await _fetch_aes_key(session, key_url, proxy, headers=headers, key_cache=key_cache)
+    seq_for_iv = seg_index if media_sequence is None else media_sequence
+    iv = bytes.fromhex(key_iv.zfill(32)) if key_iv else seq_for_iv.to_bytes(16, "big")
 
     try:
         from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
@@ -965,6 +1168,13 @@ class DownloadEngine:
         if mode == "direct" and is_torrent_or_magnet_url(task.url):
             mode = "torrent"
             task.download_mode = "torrent"
+        elif mode == "direct" and (
+            task.stream_type == "hls" or (urlparse(task.url).path or "").lower().endswith(".m3u8")
+        ):
+            mode = "stream_hls"
+            task.download_mode = "stream_hls"
+            if not task.stream_manifest_url:
+                task.stream_manifest_url = task.url
 
         coro = {
             "direct": self._run_direct,
@@ -1412,14 +1622,120 @@ class DownloadEngine:
             log.error("[direct] Merge failed for %s: %s", task.filename, e)
             raise
 
+    async def _fetch_hls_init_bytes(
+        self,
+        session: aiohttp.ClientSession,
+        init_url: str,
+        start: int,
+        length: int,
+        headers: dict,
+        proxy: str | None,
+        init_cache: dict[tuple[str, int, int], bytes],
+    ) -> bytes:
+        cache_key = (init_url, start, length)
+        if cache_key in init_cache:
+            return init_cache[cache_key]
+        req_headers = dict(headers)
+        if length > 0:
+            req_headers["Range"] = f"bytes={start}-{start + length - 1}"
+        timeout = aiohttp.ClientTimeout(sock_read=HLS_SEGMENT_TIMEOUT)
+        try:
+            async with session.get(
+                init_url, headers=req_headers, proxy=proxy, timeout=timeout
+            ) as resp:
+                resp.raise_for_status()
+                data = await resp.read()
+        except Exception:
+            if WREQ_AVAILABLE:
+                data = await wreq_fetch_bytes(
+                    init_url, headers=req_headers, proxy=proxy, timeout=HLS_SEGMENT_TIMEOUT
+                )
+            else:
+                raise
+        init_cache[cache_key] = data
+        return data
+
+    async def _mux_hls_segments(
+        self,
+        session: aiohttp.ClientSession,
+        task: DownloadTask,
+        segments: list[StreamSegment],
+        out_path: str,
+        media_url: str,
+        proxy: str | None,
+        init_cache: dict[tuple[str, int, int], bytes],
+    ) -> None:
+        """Assemble downloaded HLS segments (MPEG-TS or fMP4 with EXT-X-MAP) into out_path."""
+        seg_paths = [s.temp_path for s in segments if os.path.exists(s.temp_path)]
+        if not seg_paths:
+            raise RuntimeError("No HLS segment files to merge")
+
+        has_init = any(s.init_url for s in segments)
+        if has_init:
+            combined_tmp = f"{out_path}.fmp4_combined.mp4"
+            try:
+                last_init_key: tuple[str, int, int] | None = None
+                async with aiofiles.open(combined_tmp, "wb") as out_f:
+                    for seg in segments:
+                        if not os.path.exists(seg.temp_path):
+                            continue
+                        if seg.init_url:
+                            ikey = (
+                                seg.init_url,
+                                seg.init_byterange_start,
+                                seg.init_byterange_length,
+                            )
+                            if ikey != last_init_key:
+                                init_bytes = await self._fetch_hls_init_bytes(
+                                    session,
+                                    seg.init_url,
+                                    seg.init_byterange_start,
+                                    seg.init_byterange_length,
+                                    task.headers,
+                                    proxy,
+                                    init_cache,
+                                )
+                                await out_f.write(init_bytes)
+                                last_init_key = ikey
+                        async with aiofiles.open(seg.temp_path, "rb") as in_f:
+                            await out_f.write(await in_f.read())
+                try:
+                    await _ffmpeg_run(
+                        [
+                            "-y",
+                            "-i",
+                            combined_tmp,
+                            "-c",
+                            "copy",
+                            "-movflags",
+                            "+faststart",
+                            out_path,
+                        ],
+                        description=f"remux-fmp4→{os.path.basename(out_path)}",
+                    )
+                except Exception as ffmpeg_err:
+                    log.warning(
+                        "[HLS] fMP4 ffmpeg remux failed (%s) — keeping combined MP4", ffmpeg_err
+                    )
+                    shutil.move(combined_tmp, out_path)
+            finally:
+                _safe_remove(combined_tmp)
+            return
+
+        try:
+            await ffmpeg_concat_segments(seg_paths, out_path, task.filename)
+        except Exception as ffmpeg_err:
+            log.warning("[HLS] ffmpeg concat failed (%s) — trying direct ffmpeg remux", ffmpeg_err)
+            await ffmpeg_remux_url(media_url, out_path, task.headers, proxy=proxy)
+
     async def _run_hls(self, task: DownloadTask):
         """
-        Full HLS download pipeline:
-          1. Fetch master playlist → select best variant
-          2. Fetch media playlist → build StreamSegment list
-          3. Download all segments in parallel (with concurrency cap)
+        Full HLS download pipeline powered by `m3u8`:
+          1. Fetch master playlist → select best variant (+ paired EXT-X-MEDIA audio if present)
+          2. Fetch media playlist(s) → build StreamSegment list (AES-128, byteranges, fMP4 EXT-X-MAP)
+          3. Download all segments in parallel (with concurrency cap + AES key caching)
           4. Decrypt AES-128 segments if encrypted
-          5. ffmpeg concat → .mp4
+          5. Mux via ffmpeg concat / fMP4 remux / A+V merge → .mp4
         """
         session = await self._get_session()
         proxy = current_proxy()
@@ -1429,38 +1745,41 @@ class DownloadEngine:
         task.started_at = task.started_at or time.time()
 
         speed_task = asyncio.create_task(self._speed_loop(task))
+        audio_segments: list[StreamSegment] = []
 
         try:
             manifest_text = await self._fetch_text(session, manifest, task.headers, proxy)
 
             media_url = manifest
-            if "#EXT-X-STREAM-INF" in manifest_text:
-                if "#EXT-X-MEDIA:TYPE=AUDIO" in manifest_text and "URI=" in manifest_text:
-                    log.info(
-                        "[HLS] Detected separate audio tracks in master playlist — delegating to yt-dlp"
-                    )
-                    speed_task.cancel()
+            audio_url = ""
+            for _ in range(2):
+                is_master = "#EXT-X-STREAM-INF" in manifest_text
+                if not is_master and M3U8_AVAILABLE and m3u8 is not None:
                     try:
-                        await speed_task
-                    except asyncio.CancelledError:
+                        is_master = bool(
+                            getattr(m3u8.loads(manifest_text, uri=media_url), "is_variant", False)
+                        )
+                    except Exception:
                         pass
-                    await self._run_ytdlp(task)
-                    return
-
-                variants = _parse_hls_master(manifest_text, manifest)
+                if not is_master:
+                    break
+                variants = _parse_hls_master(manifest_text, media_url)
                 if not variants:
                     raise RuntimeError("HLS master playlist has no variants")
                 chosen = _select_stream_variant(variants, task.preferred_quality)
                 media_url = chosen["url"]
+                if chosen.get("audio_url") and not audio_url:
+                    audio_url = chosen["audio_url"]
                 log.info(
-                    "[HLS] Selected variant: %s (bandwidth=%s)",
+                    "[HLS] Selected variant: %s (bandwidth=%s%s)",
                     chosen.get("resolution", "?"),
                     chosen.get("bandwidth", "?"),
+                    ", separate-audio" if audio_url else "",
                 )
                 manifest_text = await self._fetch_text(session, media_url, task.headers, proxy)
 
-            if "#EXT-X-MAP:" in manifest_text or "METHOD=SAMPLE-AES" in manifest_text.upper():
-                log.info("[HLS] Detected fMP4/SAMPLE-AES playlist — delegating to yt-dlp/ffmpeg")
+            if "METHOD=SAMPLE-AES" in manifest_text.upper():
+                log.info("[HLS] Detected SAMPLE-AES DRM playlist — delegating to yt-dlp")
                 speed_task.cancel()
                 try:
                     await speed_task
@@ -1482,19 +1801,64 @@ class DownloadEngine:
                         url=s["url"],
                         index=i,
                         duration_sec=s.get("duration", 0.0),
-                        temp_path=os.path.join(temp_dir, f"{task.id}_hls_{i:05d}.ts"),
+                        temp_path=os.path.join(
+                            temp_dir,
+                            f"{task.id}_hls_{i:05d}.{'m4s' if s.get('init_url') else 'ts'}",
+                        ),
                         key_url=s.get("key_url", ""),
                         key_iv=s.get("key_iv", ""),
                         byterange_start=s.get("byterange_start", 0),
                         byterange_length=s.get("byterange_length", 0),
+                        media_sequence=s.get("media_sequence", i),
+                        init_url=s.get("init_url", ""),
+                        init_byterange_start=s.get("init_byterange_start", 0),
+                        init_byterange_length=s.get("init_byterange_length", 0),
                     )
                     for i, s in enumerate(raw_segs)
                 ]
 
-            pending = [s for s in task.stream_segments if not s.complete]
+            if audio_url:
+                audio_manifest_text = await self._fetch_text(
+                    session, audio_url, task.headers, proxy
+                )
+                if "METHOD=SAMPLE-AES" in audio_manifest_text.upper():
+                    audio_url = ""
+                else:
+                    raw_audio_segs = _parse_hls_media(audio_manifest_text, audio_url)
+                    if raw_audio_segs:
+                        audio_segments = [
+                            StreamSegment(
+                                url=s["url"],
+                                index=i,
+                                duration_sec=s.get("duration", 0.0),
+                                temp_path=os.path.join(
+                                    temp_dir,
+                                    f"{task.id}_hls_audio_{i:05d}.{'m4s' if s.get('init_url') else 'ts'}",
+                                ),
+                                key_url=s.get("key_url", ""),
+                                key_iv=s.get("key_iv", ""),
+                                byterange_start=s.get("byterange_start", 0),
+                                byterange_length=s.get("byterange_length", 0),
+                                media_sequence=s.get("media_sequence", i),
+                                init_url=s.get("init_url", ""),
+                                init_byterange_start=s.get("init_byterange_start", 0),
+                                init_byterange_length=s.get("init_byterange_length", 0),
+                            )
+                            for i, s in enumerate(raw_audio_segs)
+                        ]
+
+            key_cache: dict[str, bytes] = {}
+            init_cache: dict[tuple[str, int, int], bytes] = {}
+
+            pending = [s for s in task.stream_segments if not s.complete] + [
+                s for s in audio_segments if not s.complete
+            ]
             max_workers = min(getattr(task, "_max_concurrent_fragments", 4), len(pending))
             await self._bounded_gather(
-                [self._download_hls_segment(session, task, s, proxy) for s in pending],
+                [
+                    self._download_hls_segment(session, task, s, proxy, key_cache=key_cache)
+                    for s in pending
+                ],
                 concurrency=max(1, max_workers),
             )
 
@@ -1504,22 +1868,31 @@ class DownloadEngine:
             task.state = DownloadState.MERGING
             task._fire_state()
 
-            seg_paths = [s.temp_path for s in task.stream_segments if os.path.exists(s.temp_path)]
-            if not seg_paths:
-                raise RuntimeError("No HLS segment files to merge")
-
             os.makedirs(task.save_path, exist_ok=True)
             out_path = task.full_path
 
-            try:
-                await ffmpeg_concat_segments(seg_paths, out_path, task.filename)
-            except Exception as ffmpeg_err:
-                log.warning(
-                    "[HLS] ffmpeg concat failed (%s) — trying direct ffmpeg remux", ffmpeg_err
+            if audio_segments:
+                video_tmp = os.path.join(temp_dir, f"{task.id}_hls_video_mux.mp4")
+                audio_tmp = os.path.join(temp_dir, f"{task.id}_hls_audio_mux.m4a")
+                try:
+                    await self._mux_hls_segments(
+                        session, task, task.stream_segments, video_tmp, media_url, proxy, init_cache
+                    )
+                    await self._mux_hls_segments(
+                        session, task, audio_segments, audio_tmp, audio_url, proxy, init_cache
+                    )
+                    await ffmpeg_merge_av_tracks(video_tmp, audio_tmp, out_path)
+                finally:
+                    _safe_remove(video_tmp)
+                    _safe_remove(audio_tmp)
+            else:
+                await self._mux_hls_segments(
+                    session, task, task.stream_segments, out_path, media_url, proxy, init_cache
                 )
-                await ffmpeg_remux_url(media_url, out_path, task.headers, proxy=proxy)
 
             for s in task.stream_segments:
+                _safe_remove(s.temp_path)
+            for s in audio_segments:
                 _safe_remove(s.temp_path)
 
             if task.expected_checksum and os.path.exists(out_path):
@@ -1539,6 +1912,8 @@ class DownloadEngine:
             log.warning("[HLS] Native HLS pipeline failed (%s) — falling back to yt-dlp", e)
             for s in task.stream_segments:
                 _safe_remove(s.temp_path)
+            for s in audio_segments:
+                _safe_remove(s.temp_path)
             task.stream_segments.clear()
             await self._run_ytdlp(task)
         finally:
@@ -1554,6 +1929,7 @@ class DownloadEngine:
         task: DownloadTask,
         seg: StreamSegment,
         proxy: str | None,
+        key_cache: dict[str, bytes] | None = None,
     ):
         """Download + optionally decrypt one HLS segment."""
         if seg.complete:
@@ -1585,6 +1961,8 @@ class DownloadEngine:
                         proxy,
                         seg.index,
                         headers=task.headers,
+                        key_cache=key_cache,
+                        media_sequence=seg.media_sequence,
                     )
 
                 os.makedirs(os.path.dirname(seg.temp_path) or ".", exist_ok=True)
@@ -1614,6 +1992,8 @@ class DownloadEngine:
                                     proxy,
                                     seg.index,
                                     headers=task.headers,
+                                    key_cache=key_cache,
+                                    media_sequence=seg.media_sequence,
                                 )
                             os.makedirs(os.path.dirname(seg.temp_path) or ".", exist_ok=True)
                             async with aiofiles.open(seg.temp_path, "wb") as f:

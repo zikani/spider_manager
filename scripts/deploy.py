@@ -40,6 +40,7 @@ INCLUDE_PACKAGES = [
     "utils",
     "resources",
     "yt_dlp",
+    "m3u8",
     "wreq",
     "aiohttp",
     "aiofiles",

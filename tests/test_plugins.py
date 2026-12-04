@@ -540,3 +540,48 @@ class TestPluginMetadata:
         """Test that plugins have version property."""
         ytdlp = YtDlpPlugin()
         assert hasattr(ytdlp, "version")
+
+
+class TestM3U8PluginParsing:
+    """Test m3u8 library integration in YtDlpPlugin."""
+
+    @pytest.mark.asyncio
+    async def test_parse_hls_formats_master_and_media_m3u8(self, monkeypatch):
+        ytdlp = YtDlpPlugin()
+        ctx = PluginContext()
+
+        master_text = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360,CODECS="avc1.4d401e,mp4a.40.2"
+360p/index.m3u8
+#EXT-X-STREAM-INF:BANDWIDTH=3200000,RESOLUTION=1920x1080,FRAME-RATE=60.0,CODECS="avc1.64002a,mp4a.40.2"
+1080p/index.m3u8
+"""
+
+        async def fake_run_master(fn, *args, **kwargs):
+            return master_text
+
+        monkeypatch.setattr(ytdlp, "_run", fake_run_master)
+        formats = await ytdlp._parse_hls_formats("https://cdn.example.com/live/master.m3u8", ctx)
+        assert len(formats) == 2
+        assert formats[0].height == 1080
+        assert formats[0].fps == 60.0
+        assert formats[0].manifest_url == "https://cdn.example.com/live/1080p/index.m3u8"
+        assert formats[1].height == 360
+
+        media_text = """#EXTM3U
+#EXTINF:5.5,
+seg0.ts
+#EXTINF:4.5,
+seg1.ts
+#EXT-X-ENDLIST
+"""
+
+        async def fake_run_media(fn, *args, **kwargs):
+            return media_text
+
+        monkeypatch.setattr(ytdlp, "_run", fake_run_media)
+        res = await ytdlp._handle_raw_stream("https://cdn.example.com/live/stream.m3u8", "hls", ctx)
+        assert res.download_mode == DownloadMode.STREAM_HLS
+        assert res.duration_sec == pytest.approx(10.0)
+        assert len(res.all_formats) == 1
+        assert res.all_formats[0].segment_count == 2

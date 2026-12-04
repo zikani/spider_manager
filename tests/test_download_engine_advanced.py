@@ -171,6 +171,129 @@ segment0.ts
         assert segments[0]["byterange_start"] == 0
         assert segments[0]["byterange_length"] == 1024
 
+    def test_parse_hls_master_with_m3u8_audio_group(self):
+        """Test m3u8 master playlist parsing with EXT-X-MEDIA audio group & metadata."""
+        from core.download_engine import M3U8_AVAILABLE
+
+        assert M3U8_AVAILABLE is True
+        text = """#EXTM3U
+#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aac",NAME="English",DEFAULT=YES,URI="audio_en.m3u8"
+#EXT-X-STREAM-INF:BANDWIDTH=2500000,RESOLUTION=1280x720,FRAME-RATE=60.0,CODECS="avc1.64001f,mp4a.40.2",AUDIO="aac"
+video_720p.m3u8
+"""
+        variants = _parse_hls_master(text, "https://cdn.example.com/hls/master.m3u8")
+        assert len(variants) == 1
+        v = variants[0]
+        assert v["url"] == "https://cdn.example.com/hls/video_720p.m3u8"
+        assert v["audio_url"] == "https://cdn.example.com/hls/audio_en.m3u8"
+        assert v["width"] == 1280
+        assert v["height"] == 720
+        assert v["fps"] == 60.0
+
+    def test_parse_hls_media_fmp4_map_and_key_none(self):
+        """Test m3u8 media playlist parsing with EXT-X-MAP, MEDIA-SEQUENCE, implicit byterange, and KEY METHOD=NONE."""
+        text = """#EXTM3U
+#EXT-X-MEDIA-SEQUENCE:42
+#EXT-X-MAP:URI="init.mp4",BYTERANGE="600@0"
+#EXT-X-KEY:METHOD=AES-128,URI="key.bin"
+#EXTINF:6.0,
+#EXT-X-BYTERANGE:1000@600
+part0.m4s
+#EXT-X-KEY:METHOD=NONE
+#EXTINF:6.0,
+#EXT-X-BYTERANGE:500
+part1.m4s
+"""
+        segments = _parse_hls_media(text, "https://cdn.example.com/hls/media.m3u8")
+        assert len(segments) == 2
+        assert segments[0]["media_sequence"] == 42
+        assert segments[0]["init_url"] == "https://cdn.example.com/hls/init.mp4"
+        assert segments[0]["init_byterange_start"] == 0
+        assert segments[0]["init_byterange_length"] == 600
+        assert segments[0]["key_url"] == "https://cdn.example.com/hls/key.bin"
+        assert segments[0]["byterange_start"] == 600
+        assert segments[0]["byterange_length"] == 1000
+
+        assert segments[1]["media_sequence"] == 43
+        assert segments[1]["key_url"] == ""
+        assert segments[1]["byterange_start"] == 1600
+        assert segments[1]["byterange_length"] == 500
+
+    @pytest.mark.asyncio
+    async def test_run_hls_fmp4_m3u8_pipeline(self, tmp_path, monkeypatch):
+        """Test full _run_hls execution for an fMP4 m3u8 playlist with mocked network + ffmpeg."""
+        import core.download_engine as de
+
+        master_m3u8 = """#EXTM3U
+#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720
+media.m3u8
+"""
+        media_m3u8 = """#EXTM3U
+#EXT-X-MAP:URI="init.mp4"
+#EXTINF:5.0,
+seg0.m4s
+#EXTINF:5.0,
+seg1.m4s
+#EXT-X-ENDLIST
+"""
+        payloads = {
+            "https://cdn.example.com/master.m3u8": master_m3u8.encode(),
+            "https://cdn.example.com/media.m3u8": media_m3u8.encode(),
+            "https://cdn.example.com/init.mp4": b"INIT",
+            "https://cdn.example.com/seg0.m4s": b"SEG0",
+            "https://cdn.example.com/seg1.m4s": b"SEG1",
+        }
+
+        class FakeResp:
+            def __init__(self, body: bytes):
+                self._body = body
+
+            def raise_for_status(self):
+                return None
+
+            async def read(self) -> bytes:
+                return self._body
+
+            async def text(self) -> str:
+                return self._body.decode("utf-8")
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *args):
+                return False
+
+        class FakeSession:
+            def get(self, url, **_kwargs):
+                return FakeResp(payloads[url])
+
+        async def fake_ffmpeg_run(args, description=""):
+            # Copy combined input file to final output path
+            in_path = args[args.index("-i") + 1]
+            out_path = args[-1]
+            with open(in_path, "rb") as src, open(out_path, "wb") as dst:
+                dst.write(src.read())
+
+        monkeypatch.setattr(de, "_ffmpeg_run", fake_ffmpeg_run)
+
+        engine = DownloadEngine()
+        monkeypatch.setattr(engine, "_get_session", AsyncMock(return_value=FakeSession()))
+
+        task = DownloadTask(
+            id="hls1",
+            url="https://cdn.example.com/master.m3u8",
+            filename="stream.mp4",
+            save_path=str(tmp_path),
+            download_mode="direct",
+        )
+        await engine.start(task)
+
+        assert task.download_mode == "stream_hls"
+        assert task.state == DownloadState.COMPLETED
+        out_file = tmp_path / "stream.mp4"
+        assert out_file.is_file()
+        assert out_file.read_bytes() == b"INITSEG0SEG1"
+
 
 class TestDownloadTaskProperties:
     """Test DownloadTask property calculations."""

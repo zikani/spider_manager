@@ -16,6 +16,7 @@ dependencies = [
     "aiohttp>=3.9.0",
     "aiofiles>=23.2.1",
     "yt-dlp>=2024.1.0",
+    "m3u8>=4.0.0",
     "pyperclip>=1.8.2",
     "psutil>=5.9.0",
     "humanize>=4.9.0",
