@@ -41,15 +41,48 @@ DEFAULT_DHT_ROUTERS = (
     ("dht.aelitis.com", 6881),
 )
 
-_LT_STATE_LABELS = {
-    0: "Checking files",
-    1: "Downloading metadata",
-    2: "Downloading",
-    3: "Finished",
-    4: "Seeding",
-    5: "Allocating",
-    6: "Checking resume data",
+_DEFAULT_LT_STATE_LABELS = {
+    0: "Queued for checking",
+    1: "Checking files",
+    2: "Downloading metadata",
+    3: "Downloading",
+    4: "Finished",
+    5: "Seeding",
+    6: "Allocating",
+    7: "Checking resume data",
 }
+
+
+def _lt_state_info(lt) -> tuple[dict[int, str], set[int]]:
+    """Return (state_code->label, finished_state_codes) using libtorrent's runtime enum."""
+    states = getattr(getattr(lt, "torrent_status", None), "states", None)
+    if states is None:
+        return dict(_DEFAULT_LT_STATE_LABELS), {4, 5}
+
+    labels: dict[int, str] = {}
+    finished_codes: set[int] = set()
+    state_map = (
+        ("queued_for_checking", "Queued for checking"),
+        ("checking_files", "Checking files"),
+        ("downloading_metadata", "Downloading metadata"),
+        ("downloading", "Downloading"),
+        ("finished", "Finished"),
+        ("seeding", "Seeding"),
+        ("allocating", "Allocating"),
+        ("checking_resume_data", "Checking resume data"),
+    )
+    for attr, text in state_map:
+        enum_val = getattr(states, attr, None)
+        if enum_val is not None:
+            try:
+                code = int(enum_val)
+                labels[code] = text
+                if attr in ("finished", "seeding"):
+                    finished_codes.add(code)
+            except Exception:
+                pass
+
+    return (labels or dict(_DEFAULT_LT_STATE_LABELS)), (finished_codes or {4, 5})
 
 
 def parse_magnet_uri_basic(magnet_url: str) -> dict:
@@ -277,7 +310,6 @@ class TorrentPlugin(SpiderPlugin):
         """Return a shared, DHT-bootstrapped libtorrent session."""
         with self._session_lock:
             if TorrentPlugin._shared_session is None:
-                session = lt.session()
                 bootstrap_nodes = ",".join(f"{host}:{port}" for host, port in DEFAULT_DHT_ROUTERS)
                 settings = {
                     "listen_interfaces": "0.0.0.0:6881,0.0.0.0:0",
@@ -285,23 +317,51 @@ class TorrentPlugin(SpiderPlugin):
                     "enable_lsd": True,
                     "enable_upnp": True,
                     "enable_natpmp": True,
+                    "enable_ip_notifier": False,
                     "dht_bootstrap_nodes": bootstrap_nodes,
                 }
                 if options:
                     settings["connections_limit"] = max(1, int(options.max_connections))
-                    settings["upload_slots_limit"] = max(1, int(options.max_upload_slots))
+                    settings["unchoke_slots_limit"] = max(1, int(options.max_upload_slots))
+
+                settings_applied = False
                 try:
-                    session.apply_settings(settings)
-                except Exception as exc:
-                    log.debug("[Torrent] Failed applying some session settings: %s", exc)
-                for host, port in DEFAULT_DHT_ROUTERS:
+                    session = lt.session(settings)
+                    settings_applied = True
+                except Exception:
+                    session = lt.session()
                     try:
-                        session.add_dht_router(host, port)
-                    except Exception:
-                        pass
-                if hasattr(session, "start_dht"):
+                        session.apply_settings(settings)
+                        settings_applied = True
+                    except Exception as exc:
+                        log.debug("[Torrent] Failed applying some session settings: %s", exc)
+                        # Retry without optional keys that older libtorrent builds may reject
+                        minimal = {
+                            k: v
+                            for k, v in settings.items()
+                            if k in ("listen_interfaces", "enable_dht", "dht_bootstrap_nodes")
+                        }
+                        try:
+                            session.apply_settings(minimal)
+                            settings_applied = True
+                        except Exception:
+                            pass
+
+                if not settings_applied:
+                    for host, port in DEFAULT_DHT_ROUTERS:
+                        try:
+                            session.add_dht_router(host, port)
+                        except Exception:
+                            pass
+                    if hasattr(session, "start_dht"):
+                        try:
+                            session.start_dht()
+                        except Exception:
+                            pass
+
+                if hasattr(session, "is_paused") and session.is_paused():
                     try:
-                        session.start_dht()
+                        session.resume()
                     except Exception:
                         pass
                 TorrentPlugin._shared_session = session
@@ -312,7 +372,7 @@ class TorrentPlugin(SpiderPlugin):
                         session.apply_settings(
                             {
                                 "connections_limit": max(1, int(options.max_connections)),
-                                "upload_slots_limit": max(1, int(options.max_upload_slots)),
+                                "unchoke_slots_limit": max(1, int(options.max_upload_slots)),
                             }
                         )
                     except Exception:
@@ -420,6 +480,21 @@ class TorrentPlugin(SpiderPlugin):
                 except Exception:
                     pass
 
+    @staticmethod
+    def _find_existing_handle(session, info_hashes=None):
+        """Return an already-loaded valid handle matching info_hashes, if any."""
+        if info_hashes is None or not hasattr(session, "find_torrent"):
+            return None
+        try:
+            best = info_hashes.get_best() if hasattr(info_hashes, "get_best") else info_hashes
+            if best:
+                h = session.find_torrent(best)
+                if h is not None and h.is_valid():
+                    return h
+        except Exception:
+            pass
+        return None
+
     async def _add_torrent_source(
         self,
         lt,
@@ -432,10 +507,15 @@ class TorrentPlugin(SpiderPlugin):
         norm = self._normalize_source(url)
         paused_flag = getattr(getattr(lt, "torrent_flags", None), "paused", None)
         auto_flag = getattr(getattr(lt, "torrent_flags", None), "auto_managed", None)
+        selected_files = ctx.extra.get("selected_files") if ctx and ctx.extra else None
 
         if norm.lower().startswith("magnet:"):
             try:
                 params = lt.parse_magnet_uri(norm)
+                existing = self._find_existing_handle(session, getattr(params, "info_hashes", None))
+                if existing is not None:
+                    self._ensure_handle_active(lt, existing)
+                    return existing
                 params.save_path = save_path
                 if paused_flag is not None and hasattr(params, "flags"):
                     params.flags &= ~paused_flag
@@ -449,10 +529,28 @@ class TorrentPlugin(SpiderPlugin):
 
         torrent_data = await self._fetch_torrent_bytes(norm, ctx)
         torrent_info = _torrent_info_from_bytes(lt, torrent_data)
+        info_hashes = (
+            torrent_info.info_hashes()
+            if hasattr(torrent_info, "info_hashes")
+            else torrent_info.info_hash()
+        )
+        existing = self._find_existing_handle(session, info_hashes)
+        if existing is not None:
+            if selected_files is not None and hasattr(existing, "prioritize_files"):
+                num_files = torrent_info.files().num_files()
+                selected_set = {int(idx) for idx in selected_files}
+                existing.prioritize_files([4 if i in selected_set else 0 for i in range(num_files)])
+            self._ensure_handle_active(lt, existing)
+            return existing
+
         try:
             atp = lt.add_torrent_params()
             atp.ti = torrent_info
             atp.save_path = save_path
+            if selected_files is not None and hasattr(atp, "file_priorities"):
+                num_files = torrent_info.files().num_files()
+                selected_set = {int(idx) for idx in selected_files}
+                atp.file_priorities = [4 if i in selected_set else 0 for i in range(num_files)]
             if paused_flag is not None and hasattr(atp, "flags"):
                 atp.flags &= ~paused_flag
             if auto_flag is not None and hasattr(atp, "flags"):
@@ -790,12 +888,17 @@ class TorrentPlugin(SpiderPlugin):
                             )
                         metadata_announced = True
 
+                state_labels, finished_codes = _lt_state_info(lt)
                 state_code = int(status.state)
                 if getattr(status, "paused", False):
                     state_label = "Paused"
                 else:
-                    state_label = _LT_STATE_LABELS.get(state_code, "Downloading")
-                is_finished = bool(status.is_seeding or state_code in (3, 4))
+                    state_label = state_labels.get(state_code, "Downloading")
+                is_finished = bool(
+                    getattr(status, "is_seeding", False)
+                    or getattr(status, "is_finished", False)
+                    or state_code in finished_codes
+                )
 
                 all_dl = max(int(status.all_time_download), int(status.total_wanted_done))
                 all_ul = int(status.all_time_upload)
@@ -877,8 +980,28 @@ class TorrentPlugin(SpiderPlugin):
             except Exception:
                 pass
 
+    @staticmethod
+    def shutdown_session():
+        """Cleanly pause/clear and release the shared libtorrent session."""
+        with TorrentPlugin._session_lock:
+            session = TorrentPlugin._shared_session
+            TorrentPlugin._shared_session = None
+        if session is not None:
+            try:
+                session.pause()
+            except Exception:
+                pass
+            try:
+                for h in list(session.get_torrents()):
+                    try:
+                        session.remove_torrent(h)
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+
     def _prioritize_first_last(self, handle):
-        """Prioritize first and last pieces of each file for fast media preview."""
+        """Prioritize first and last pieces of each active file for fast media preview."""
         try:
             ti = (
                 handle.torrent_file()
@@ -891,7 +1014,14 @@ class TorrentPlugin(SpiderPlugin):
             if piece_len <= 0 or num_pieces <= 0:
                 return
 
+            try:
+                file_prios = list(handle.get_file_priorities())
+            except Exception:
+                file_prios = []
+
             for i in range(file_storage.num_files()):
+                if i < len(file_prios) and int(file_prios[i]) == 0:
+                    continue
                 file_size = file_storage.file_size(i)
                 offset = file_storage.file_offset(i) if hasattr(file_storage, "file_offset") else 0
                 if file_size <= 0:

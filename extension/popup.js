@@ -401,10 +401,20 @@ document.getElementById("refresh-media").addEventListener("click", () => {
 
 function submitManualUrl() {
     const input = document.getElementById("manual-url-input");
-    const raw = (input?.value || "").trim();
+    let raw = (input?.value || "").trim();
     if (!raw) {
         showToast("Enter a magnet link, .torrent URL, or media URL", true);
         return;
+    }
+    if (/^[0-9a-f]{40}$/i.test(raw)) {
+        raw = `magnet:?xt=urn:btih:${raw.toLowerCase()}`;
+    } else if (/^(?:[A-Z2-7]{32}|[a-z2-7]{32})$/.test(raw)) {
+        raw = `magnet:?xt=urn:btih:${raw.toUpperCase()}`;
+    } else {
+        const urnMatch = raw.match(/^(?:urn:)?(btih|btmh):([0-9a-zA-Z]{32,64})$/i);
+        if (urnMatch) {
+            raw = `magnet:?xt=urn:${urnMatch[1].toLowerCase()}:${urnMatch[2]}`;
+        }
     }
     const low = raw.toLowerCase();
     const pathOnly = low.split("?")[0].split("#")[0];

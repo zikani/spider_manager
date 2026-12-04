@@ -179,6 +179,9 @@ def test_deploy_nuitka_and_inno_setup_spec(tmp_path, monkeypatch):
     assert "--noinclude-unittest-mode=nofollow" in win_cmd
     assert "--nofollow-import-to=unittest" in win_cmd
     assert "--nofollow-import-to=certifi.tests" in win_cmd
+    assert "--nofollow-import-to=yt_dlp.extractor.lazy_extractors" in win_cmd
+    assert "--low-memory" in win_cmd
+    assert "--jobs=2" in win_cmd
     assert "--include-package=certifi" not in win_cmd
     assert "--include-package-data=certifi" in win_cmd
     assert "--plugin-enable=pyqt6" in win_cmd

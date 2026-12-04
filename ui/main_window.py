@@ -8,6 +8,7 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QEvent, QTimer, QUrl, pyqtSlot, QSize, pyqtSignal
 from PyQt6.QtGui import QAction, QDesktopServices, QIcon
 from PyQt6.QtWidgets import (
+    QFileDialog,
     QMainWindow,
     QHBoxLayout,
     QWidget,
@@ -294,6 +295,11 @@ class SpiderMainWindow(QMainWindow):
         act_batch.setShortcut("Ctrl+B")
         act_batch.triggered.connect(self._open_batch)
         file_menu.addAction(act_batch)
+
+        act_open_torrent = QAction(icons.get_icon(Icons.LINK), "Open .torrent File...", self)
+        act_open_torrent.setShortcut("Ctrl+Shift+O")
+        act_open_torrent.triggered.connect(self._open_torrent_file)
+        file_menu.addAction(act_open_torrent)
 
         file_menu.addSeparator()
 
@@ -820,6 +826,18 @@ class SpiderMainWindow(QMainWindow):
         if isinstance(initial_url, bool):
             initial_url = ""
         asyncio.create_task(self._handle_new_download(initial_url, detached=detached))
+
+    def _open_torrent_file(self):
+        from config.settings import get_download_directory
+
+        fpath, _ = QFileDialog.getOpenFileName(
+            self,
+            "Open .torrent File",
+            get_download_directory(),
+            "Torrent Files (*.torrent);;All Files (*)",
+        )
+        if fpath:
+            self._open_add_download(fpath)
 
     async def _handle_new_download(self, url: str, detached: bool = False):
         dlg_parent = None if detached else self

@@ -69,6 +69,7 @@ NOFOLLOW_MODULES = (
     "aiosqlite.tests",
     "aiohttp.pytest_plugin",
     "aiohttp.test_utils",
+    "yt_dlp.extractor.lazy_extractors",
 )
 
 
@@ -167,6 +168,7 @@ def build_nuitka_command(
     output_dir: Path | None = None,
     root: Path = ROOT_DIR,
     python_exe: str | None = None,
+    jobs: int | None = None,
 ) -> list[str]:
     """Construct Ghost-Downloader-3 style Nuitka command line arguments."""
     plat = (target_platform or platform.system()).lower()
@@ -212,8 +214,11 @@ def build_nuitka_command(
 
     if plat == "windows":
         win_ver = _windows_numeric_version(version)
+        win_jobs = jobs if jobs is not None else 2
         cmd.extend(
             [
+                "--low-memory",
+                f"--jobs={win_jobs}",
                 "--windows-console-mode=disable",
                 "--windows-company-name=Spider Manager Team",
                 f"--windows-product-name={APP_NAME}",
@@ -245,6 +250,9 @@ def build_nuitka_command(
                 cmd.append(f"--linux-icon={png_path}")
             elif svg_path.is_file():
                 cmd.append(f"--linux-icon={svg_path}")
+
+    if plat != "windows" and jobs is not None:
+        cmd.append(f"--jobs={jobs}")
 
     cmd.append(str(root / "main.py"))
     return cmd
@@ -464,6 +472,12 @@ def deploy(argv: list[str] | None = None) -> int:
         "--clean", action="store_true", help="Clean dist/build artifacts before building"
     )
     parser.add_argument(
+        "--jobs",
+        type=int,
+        default=None,
+        help="Max parallel C compiler jobs passed to Nuitka (defaults to 2 on Windows)",
+    )
+    parser.add_argument(
         "--dry-run", action="store_true", help="Print build/package commands without executing"
     )
     args = parser.parse_args(argv)
@@ -485,6 +499,7 @@ def deploy(argv: list[str] | None = None) -> int:
         version=args.version,
         output_dir=dist_dir,
         root=ROOT_DIR,
+        jobs=args.jobs,
     )
     print("[deploy] Nuitka command:", " ".join(nuitka_cmd))
     if not args.dry_run:

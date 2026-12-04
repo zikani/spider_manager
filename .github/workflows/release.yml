@@ -60,6 +60,8 @@ jobs:
 
       - name: Initialize MSVC x64 toolchain
         uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
 
       - name: Ensure Inno Setup 6 is installed
         shell: pwsh

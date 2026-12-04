@@ -16,7 +16,7 @@ log = get_logger(__name__)
 
 _WIN_DRIVE_RE = re.compile(r"^[a-zA-Z]:[\\/]")
 _HEX_INFOHASH_RE = re.compile(r"^[0-9a-fA-F]{40}$")
-_B32_INFOHASH_RE = re.compile(r"^[A-Z2-7]{32}$")
+_B32_INFOHASH_RE = re.compile(r"^(?:[A-Z2-7]{32}|[a-z2-7]{32})$")
 _URN_BTIH_RE = re.compile(r"^(?:urn:)?(btih|btmh):([0-9a-zA-Z]{32,64})$", re.IGNORECASE)
 
 
@@ -80,9 +80,14 @@ def _is_local_torrent_path(u: str) -> bool:
     expanded = os.path.expanduser(clean_path)
     if os.path.isfile(expanded):
         return True
-    # Bare filename like "ubuntu.torrent" with no scheme and no slash
-    if not scheme and "/" not in clean_path and "\\" not in clean_path:
-        return True
+    # Relative local path (bare filename like "ubuntu.torrent", Windows relative "sub\\a.torrent",
+    # or POSIX relative "downloads/ubuntu.torrent" whose first segment has no dot like a hostname)
+    if not scheme:
+        if "\\" in clean_path or "/" not in clean_path:
+            return True
+        first_seg = clean_path.split("/", 1)[0]
+        if "." not in first_seg:
+            return True
     return False
 
 

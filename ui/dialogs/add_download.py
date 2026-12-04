@@ -60,6 +60,14 @@ class AddDownloadDialog(FramelessDialog):
         if self._initial_url:
             self._detect_timer.start(150)
 
+    def done(self, result: int):
+        self._detect_timer.stop()
+        super().done(result)
+
+    def closeEvent(self, event):
+        self._detect_timer.stop()
+        super().closeEvent(event)
+
     def _build(self):
         layout = self.body_layout
         layout.addWidget(QLabel("URL / Magnet / .torrent File"))

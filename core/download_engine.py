@@ -821,14 +821,16 @@ class DownloadEngine:
           size, filename, resumable, content_type, url, accepts_ranges
         """
         # Validate protocol using protocol registry
+        from core.protocol_handler import is_torrent_or_magnet_url, normalize_url
+
         protocol = self._protocol_registry.detect_protocol(url)
-        if protocol in ("magnet", "torrent"):
-            from core.protocol_handler import normalize_url
+        is_torrent_source = is_torrent_or_magnet_url(url)
+        if protocol in ("magnet", "torrent") or is_torrent_source:
             from plugins.torrent_plugin import TorrentPlugin, parse_magnet_uri_basic
             from plugins.plugin_base import PluginContext
 
             norm = normalize_url(url)
-            if protocol == "magnet":
+            if protocol == "magnet" or norm.lower().startswith("magnet:"):
                 basic = parse_magnet_uri_basic(norm)
                 fname = basic.get("dn") or (
                     f"magnet_{basic['info_hash'][:12]}"
@@ -856,17 +858,21 @@ class DownloadEngine:
             if headers:
                 ctx.extra["headers"] = dict(headers)
             meta = await t_plugin.get_metadata(norm, ctx)
-            fname = meta.get("name") or extract_filename(norm) or "torrent_download"
-            return {
-                "size": int(meta.get("size") or 0),
-                "filename": sanitize_filename(fname),
-                "resumable": True,
-                "content_type": "application/x-bittorrent",
-                "url": norm,
-                "accepts_ranges": False,
-                "is_torrent": True,
-                "torrent_info": meta,
-            }
+            has_meta = bool(
+                meta and (meta.get("name") or meta.get("files") or meta.get("info_hash"))
+            )
+            if has_meta or not norm.lower().startswith(("http://", "https://")):
+                fname = meta.get("name") or extract_filename(norm) or "torrent_download"
+                return {
+                    "size": int(meta.get("size") or 0),
+                    "filename": sanitize_filename(fname),
+                    "resumable": True,
+                    "content_type": "application/x-bittorrent",
+                    "url": norm,
+                    "accepts_ranges": False,
+                    "is_torrent": True,
+                    "torrent_info": meta,
+                }
 
         if not self._protocol_registry.is_protocol_supported(protocol):
             raise UnsupportedProtocolError(f"Protocol '{protocol}' is not supported")
@@ -921,19 +927,28 @@ class DownloadEngine:
 
     @staticmethod
     def _parse_probe_response(resp: aiohttp.ClientResponse, final_url: str) -> dict:
+        from core.protocol_handler import is_torrent_or_magnet_url
+
         raw_filename = extract_filename(final_url, dict(resp.headers))
         filename = sanitize_filename(raw_filename)
         cr = resp.headers.get("Content-Range", "")
         crm = re.search(r"/(\d+)$", cr)
         size = int(crm.group(1)) if crm else int(resp.headers.get("Content-Length", 0) or 0)
+        content_type = resp.headers.get("Content-Type", "")
+        is_torrent = (
+            "bittorrent" in content_type.lower()
+            or filename.lower().endswith(".torrent")
+            or is_torrent_or_magnet_url(final_url)
+        )
         return {
             "size": size,
             "filename": filename,
             "resumable": "bytes" in resp.headers.get("Accept-Ranges", ""),
-            "content_type": resp.headers.get("Content-Type", ""),
+            "content_type": content_type,
             "url": final_url,
             "accepts_ranges": resp.status in (200, 206)
             and "bytes" in resp.headers.get("Accept-Ranges", ""),
+            "is_torrent": is_torrent,
         }
 
     async def start(self, task: DownloadTask):
@@ -944,6 +959,13 @@ class DownloadEngine:
         if task.state in (DownloadState.COMPLETED, DownloadState.DOWNLOADING):
             return
 
+        from core.protocol_handler import is_torrent_or_magnet_url
+
+        mode = task.download_mode
+        if mode == "direct" and is_torrent_or_magnet_url(task.url):
+            mode = "torrent"
+            task.download_mode = "torrent"
+
         coro = {
             "direct": self._run_direct,
             "stream_hls": self._run_hls,
@@ -952,7 +974,7 @@ class DownloadEngine:
             "ytdlp_split": self._run_ytdlp_split,
             "blob": self._run_blob,
             "torrent": self._run_torrent,
-        }.get(task.download_mode, self._run_direct)(task)
+        }.get(mode, self._run_direct)(task)
 
         t = asyncio.create_task(coro)
         self._active[task.id] = (t, task)
