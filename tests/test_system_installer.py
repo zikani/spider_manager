@@ -176,6 +176,7 @@ def test_deploy_nuitka_and_inno_setup_spec(tmp_path, monkeypatch):
     assert "nuitka" in win_cmd
     assert "--standalone" in win_cmd
     assert "--lto=no" in win_cmd
+    assert "--python-flag=no_docstrings" in win_cmd
     assert "--noinclude-unittest-mode=nofollow" in win_cmd
     assert "--nofollow-import-to=unittest" in win_cmd
     assert "--nofollow-import-to=certifi.tests" in win_cmd

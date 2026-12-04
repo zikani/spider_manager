@@ -186,6 +186,7 @@ def build_nuitka_command(
         "--onefile" if onefile else "--standalone",
         "--assume-yes-for-downloads",
         "--lto=no",
+        "--python-flag=no_docstrings",
         "--noinclude-unittest-mode=nofollow",
         "--noinclude-pytest-mode=nofollow",
         "--noinclude-setuptools-mode=nofollow",
