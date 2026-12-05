@@ -20,12 +20,21 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DISPLAY_NUM = os.environ.get("VNC_DISPLAY", ":99")
 SCREEN_GEOMETRY = os.environ.get("VNC_GEOMETRY", "1280x800x24")
 VNC_PORT = int(os.environ.get("VNC_PORT", "5900"))
-WEB_PORT = int(
-    os.environ.get("VNC_WEB_PORT")
-    or os.environ.get("PORT")
-    or os.environ.get("DEFAULT_APP_PORT")
-    or "3000"
-)
+
+
+def _resolve_web_port() -> int:
+    for key in ("VNC_WEB_PORT", "DEFAULT_APP_PORT"):
+        val = os.environ.get(key)
+        if val:
+            return int(val)
+    port_val = os.environ.get("PORT")
+    nginx_port = os.environ.get("NGINX_PORT")
+    if port_val and port_val != nginx_port:
+        return int(port_val)
+    return 3000
+
+
+WEB_PORT = _resolve_web_port()
 NOVNC_DIR = Path("/usr/share/novnc")
 
 
