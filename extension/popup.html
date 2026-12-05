@@ -243,6 +243,57 @@
       border-color: #3fb950;
     }
 
+    .quality-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      margin-top: 7px;
+    }
+
+    .quality-chip {
+      flex: 0 0 auto;
+      padding: 3px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      border-radius: 4px;
+      background: #21262d;
+      color: #e6edf3;
+      border: 1px solid #30363d;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 0.15s, border-color 0.15s, transform 0.15s;
+    }
+
+    .quality-chip:hover {
+      background: #1f6feb;
+      border-color: #388bfd;
+      color: #ffffff;
+      box-shadow: none;
+    }
+
+    .quality-chip.active {
+      background: #132e21;
+      border-color: #3fb950;
+      color: #7ee787;
+    }
+
+    .quality-chip.is-audio {
+      border-color: #78350f;
+      color: #fde68a;
+    }
+
+    .media-res-badge {
+      background: #132e21;
+      border: 1px solid #2ea043;
+      color: #7ee787;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+    }
+
     .media-item {
       display: flex;
       flex-direction: column;
@@ -475,8 +526,10 @@
         <select id="page-quality-select" class="quality-select">
           <option value="best">Best Available (Auto)</option>
           <option value="2160p">2160p (4K)</option>
+          <option value="1440p">1440p (2K)</option>
           <option value="1080p">1080p (Full HD)</option>
           <option value="720p">720p (HD)</option>
+          <option value="540p">540p (qHD)</option>
           <option value="480p">480p (SD)</option>
           <option value="360p">360p</option>
           <option value="audio">Audio Only</option>

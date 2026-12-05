@@ -21,6 +21,8 @@
 const overlayButtons = [];          // { button, video, cleanup }
 let   pageTitle      = "";
 const blobManifestMap = new Map();  // blob: URL → real manifest URL (from MSE intercept)
+let   floatingButton = null;
+let   floatingButtonTimeout = null;
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 const SPIDER_STYLE_ID  = "spider-overlay-styles";
@@ -156,69 +158,43 @@ function detectStreamingLinks() {
     };
 })();
 
-(function patchFetchAndXHR() {
-    // ── Patch fetch ──
-    const origFetch = window.fetch;
-    window.fetch = async function (...args) {
-        const url  = typeof args[0] === "string" ? args[0] : (args[0]?.url || "");
-        const type = detectStreamType(url);
-        if (type === "hls" || type === "dash") {
-            const blobUrl = window.__spider_last_blob_url;
-            if (blobUrl) blobManifestMap.set(blobUrl, url);
-            // Notify background about the discovered manifest
-            try {
-                chrome.runtime.sendMessage({
-                    type:       "STREAM_MANIFEST_DETECTED",
-                    manifestUrl: url,
-                    blobUrl:     blobUrl || "",
-                    streamType:  type,
-                    pageUrl:     window.location.href,
-                });
-                
-                // For hanime.tv, also create floating button immediately
-                if (window.location.hostname.includes("hanime.tv")) {
-                    console.log("[Spider] Hanime.tv HLS manifest detected via fetch:", url);
-                    // Remove existing floating button if any
-                    if (floatingButton && floatingButton.parentNode) {
-                        floatingButton.remove();
-                    }
-                    createFloatingDownloadButton(url, type);
-                }
-            } catch {}
-        }
-        return origFetch.apply(this, args);
-    };
+// ─── Bridge from MAIN-world page_hook.js ─────────────────────────────────────
+window.addEventListener("message", event => {
+    if (event.source !== window) return;
+    const data = event.data;
+    if (!data || data.__spiderExtension !== true || data.source !== "spider-page-hook") return;
 
-    // ── Patch XHR ──
-    const origOpen = XMLHttpRequest.prototype.open;
-    XMLHttpRequest.prototype.open = function (method, url, ...rest) {
-        const type = detectStreamType(String(url || ""));
-        if (type === "hls" || type === "dash") {
-            const blobUrl = window.__spider_last_blob_url;
-            if (blobUrl) blobManifestMap.set(blobUrl, String(url));
-            try {
-                chrome.runtime.sendMessage({
-                    type:       "STREAM_MANIFEST_DETECTED",
-                    manifestUrl: String(url),
-                    blobUrl:     blobUrl || "",
-                    streamType:  type,
-                    pageUrl:     window.location.href,
-                });
-                
-                // For hanime.tv, also create floating button immediately
-                if (window.location.hostname.includes("hanime.tv")) {
-                    console.log("[Spider] Hanime.tv HLS manifest detected via XHR:", url);
-                    // Remove existing floating button if any
-                    if (floatingButton && floatingButton.parentNode) {
-                        floatingButton.remove();
-                    }
-                    createFloatingDownloadButton(String(url), type);
-                }
-            } catch {}
+    try {
+        if (data.type === "STREAM_MANIFEST_DETECTED" && data.manifestUrl) {
+            if (data.blobUrl) blobManifestMap.set(data.blobUrl, data.manifestUrl);
+            chrome.runtime.sendMessage({
+                type:         "STREAM_MANIFEST_DETECTED",
+                manifestUrl:  data.manifestUrl,
+                manifestText: data.manifestText || "",
+                blobUrl:      data.blobUrl || "",
+                streamType:   data.streamType || detectStreamType(data.manifestUrl),
+                contentType:  data.contentType || "",
+                pageUrl:      data.pageUrl || window.location.href,
+                pageTitle:    extractPageTitle() || document.title || "",
+            }).catch(() => {});
+
+            if (window.location.hostname.includes("hanime.tv")) {
+                createFloatingDownloadButton(data.manifestUrl, data.streamType || "hls");
+            }
+        } else if (data.type === "MEDIA_URL_DETECTED" && data.mediaUrl) {
+            chrome.runtime.sendMessage({
+                type:          "MEDIA_URL_DETECTED",
+                mediaUrl:      data.mediaUrl,
+                contentType:   data.contentType || "",
+                contentLength: data.contentLength || 0,
+                blobUrl:       data.blobUrl || "",
+                streamType:    detectStreamType(data.mediaUrl),
+                pageUrl:       data.pageUrl || window.location.href,
+                pageTitle:     extractPageTitle() || document.title || "",
+            }).catch(() => {});
         }
-        return origOpen.call(this, method, url, ...rest);
-    };
-})();
+    } catch {}
+});
 
 // ─── Platform-specific title extraction ───────────────────────────────────────
 function extractPageTitle() {
@@ -728,7 +704,9 @@ function downloadBestQuality(video) {
     const urlForQualities = src || window.location.href;
 
     try {
-        chrome.runtime.sendMessage({ type: "GET_QUALITIES", url: urlForQualities }, response => {
+        chrome.runtime.sendMessage(
+            { type: "GET_QUALITIES", url: urlForQualities, pageUrl: window.location.href },
+            response => {
             if (chrome.runtime.lastError || !response?.qualities?.length) {
                 downloadUrl(src || blobUrl, null, detectStreamType(src || blobUrl || ""));
                 return;
@@ -796,7 +774,9 @@ async function showQualityDropdown(video, buttonEl, streamType, onClose) {
 
     // Fetch quality list
     try {
-        chrome.runtime.sendMessage({ type: "GET_QUALITIES", url: urlForQualities }, response => {
+        chrome.runtime.sendMessage(
+            { type: "GET_QUALITIES", url: urlForQualities, pageUrl: window.location.href },
+            response => {
             if (chrome.runtime.lastError || !response?.qualities?.length) {
                 dropdown.innerHTML = `
                     <div class="spider-quality-header"><span>Format / Quality</span>${streamTag}</div>
@@ -1172,6 +1152,26 @@ function progressiveVideoDetection() {
 }
 
 // ─── Active page media collector (for extension popup & background) ──────────
+function extractAttrResolution(el) {
+    if (!el || typeof el.getAttribute !== "function") return { resolution: "", qualityLabel: "" };
+    const candidates = [
+        el.getAttribute("label"),
+        el.getAttribute("res"),
+        el.getAttribute("size"),
+        el.getAttribute("data-quality"),
+        el.getAttribute("data-res"),
+        el.getAttribute("data-resolution"),
+        el.getAttribute("title"),
+    ].filter(Boolean);
+    for (const raw of candidates) {
+        const m = String(raw).match(/(4320|2160|1440|1080|720|540|480|360|240|144)p?/i);
+        if (m) {
+            return { resolution: `${m[1]}p`, qualityLabel: String(raw).trim() };
+        }
+    }
+    return { resolution: "", qualityLabel: candidates[0] ? String(candidates[0]).trim() : "" };
+}
+
 function collectPageMedia() {
     const items = [];
     const seen = new Set();
@@ -1181,6 +1181,11 @@ function collectPageMedia() {
         if (!rawUrl || typeof rawUrl !== "string") return;
         let url = rawUrl.trim();
         if (!url || url.startsWith("data:") || url.startsWith("javascript:")) return;
+        try {
+            if (!/^(https?|blob|magnet|torrent|ftps?):/i.test(url)) {
+                url = new URL(url, window.location.href).toString();
+            }
+        } catch {}
         if (url.startsWith("blob:") && blobManifestMap.has(url)) {
             const mapped = blobManifestMap.get(url);
             extra.blobUrl = url;
@@ -1196,6 +1201,10 @@ function collectPageMedia() {
             streamType: st,
             contentType: extra.contentType || (st === "torrent" ? "application/x-bittorrent" : ""),
             title: extra.title || (magnetMeta?.dn || title),
+            resolution: extra.resolution || "",
+            qualityLabel: extra.qualityLabel || "",
+            width: extra.width || 0,
+            height: extra.height || 0,
             blobUrl: extra.blobUrl || "",
             ...(magnetMeta ? { magnetMeta } : {}),
         });
@@ -1204,18 +1213,57 @@ function collectPageMedia() {
     const scanDoc = (doc) => {
         if (!doc) return;
         doc.querySelectorAll("video").forEach(v => {
+            const vWidth = Number(v.videoWidth) || 0;
+            const vHeight = Number(v.videoHeight) || 0;
+            const vDimRes = vHeight > 0 ? `${vHeight > vWidth && vWidth > 0 ? vWidth : vHeight}p` : "";
+            const vMeta = extractAttrResolution(v);
             const src = v.currentSrc || v.src || "";
-            if (src) pushItem(src, { contentType: "video/mp4" });
+            if (src) {
+                pushItem(src, {
+                    contentType: "video/mp4",
+                    width: vWidth,
+                    height: vHeight,
+                    resolution: vMeta.resolution || vDimRes,
+                    qualityLabel: vMeta.qualityLabel || vDimRes,
+                });
+            }
+            for (const attr of ["data-src", "data-hls", "data-stream", "data-video-src", "data-url"]) {
+                const attrVal = v.getAttribute(attr);
+                if (attrVal) {
+                    pushItem(attrVal, {
+                        contentType: detectStreamType(attrVal) === "hls" ? "application/vnd.apple.mpegurl" : "video/mp4",
+                        resolution: vMeta.resolution || vDimRes,
+                        qualityLabel: vMeta.qualityLabel || vDimRes,
+                    });
+                }
+            }
             v.querySelectorAll("source").forEach(s => {
-                if (s.src) pushItem(s.src, { contentType: s.type || "video/mp4" });
+                const sUrl = s.src || s.getAttribute("src") || s.getAttribute("data-src") || "";
+                if (!sUrl) return;
+                const sMeta = extractAttrResolution(s);
+                pushItem(sUrl, {
+                    contentType: s.type || "video/mp4",
+                    resolution: sMeta.resolution,
+                    qualityLabel: sMeta.qualityLabel,
+                });
             });
         });
         doc.querySelectorAll("audio").forEach(a => {
             const src = a.currentSrc || a.src || "";
             if (src) pushItem(src, { contentType: "audio/mpeg" });
             a.querySelectorAll("source").forEach(s => {
-                if (s.src) pushItem(s.src, { contentType: s.type || "audio/mpeg" });
+                const sUrl = s.src || s.getAttribute("src") || "";
+                if (sUrl) pushItem(sUrl, { contentType: s.type || "audio/mpeg" });
             });
+        });
+        doc.querySelectorAll("[data-hls], [data-stream], [data-video-src]").forEach(el => {
+            for (const attr of ["data-hls", "data-stream", "data-video-src"]) {
+                const val = el.getAttribute(attr);
+                if (val && /^(https?:|\/)/i.test(val.trim())) {
+                    const meta = extractAttrResolution(el);
+                    pushItem(val, { resolution: meta.resolution, qualityLabel: meta.qualityLabel });
+                }
+            }
         });
     };
 
@@ -1270,6 +1318,22 @@ function collectPageMedia() {
         }
     });
 
+    // Performance resource timing entries (catches manifests/media fetched before hook or inside workers)
+    try {
+        if (typeof performance !== "undefined" && typeof performance.getEntriesByType === "function") {
+            for (const entry of performance.getEntriesByType("resource")) {
+                const resUrl = entry?.name || "";
+                if (!resUrl || !/^https?:/i.test(resUrl)) continue;
+                const pathOnly = resUrl.toLowerCase().split("?")[0].split("#")[0];
+                if (/\.(ts|m4s|cmfv|cmfa|js|css|png|jpg|jpeg|gif|webp|svg|woff2?)(\?|$)/i.test(pathOnly)) continue;
+                const st = detectStreamType(resUrl);
+                if (st === "hls" || st === "dash" || /\.(mp4|webm|mkv|mov|m4v)(\?|$)/i.test(pathOnly) || /videoplayback/i.test(resUrl)) {
+                    pushItem(resUrl, { streamType: st });
+                }
+            }
+        }
+    } catch {}
+
     // Any fetch/XHR-discovered manifests mapped in this page
     for (const [blobUrl, manifestUrl] of blobManifestMap.entries()) {
         pushItem(manifestUrl, { blobUrl, type: "stream" });
@@ -1278,29 +1342,49 @@ function collectPageMedia() {
     return items;
 }
 
-function reportPageMedia() {
+async function reportPageMedia() {
     try {
         const items = collectPageMedia();
         if (items.length > 0) {
-            chrome.runtime.sendMessage({
+            await chrome.runtime.sendMessage({
                 type: "PAGE_MEDIA_DETECTED",
                 items,
                 pageUrl: window.location.href,
                 pageTitle: extractPageTitle() || document.title || "",
             }).catch(() => {});
         }
-    } catch {}
+        return items;
+    } catch {
+        return [];
+    }
 }
 
 // ─── Message listener ─────────────────────────────────────────────────────────
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg.type === "SHOW_PANEL") detectVideos();
     if (msg.type === "SCAN_MEDIA") {
-        detectVideos();
-        const items = collectPageMedia();
-        reportPageMedia();
-        sendResponse({ items, pageTitle: extractPageTitle() || document.title || "" });
-        return;
+        (async () => {
+            detectVideos();
+            const items = await reportPageMedia();
+            sendResponse({ items, pageTitle: extractPageTitle() || document.title || "" });
+        })();
+        return true;
+    }
+    if (msg.type === "FETCH_TEXT" && msg.url) {
+        (async () => {
+            try {
+                const res = await fetch(msg.url, { credentials: "include" });
+                if (!res.ok) {
+                    sendResponse({ ok: false, status: res.status });
+                    return;
+                }
+                const text = await res.text();
+                sendResponse({ ok: true, text });
+            } catch (err) {
+                sendResponse({ ok: false, error: err?.message || "fetch failed" });
+            }
+        })();
+        return true;
     }
     if (msg.type === "STREAM_DETECTED") {
         // Background discovered a stream for this page — update any video overlay badges
@@ -1321,8 +1405,6 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
 });
 
 // ─── Floating download button (for network-detected media) ────────────────────
-let floatingButton = null;
-let floatingButtonTimeout = null;
 
 function createFloatingDownloadButton(url, streamType) {
     if (floatingButton && floatingButton.parentNode) {

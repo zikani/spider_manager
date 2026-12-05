@@ -189,6 +189,272 @@ class TestNativeMessagingIntegration:
         assert captured[5]["is_torrent"] is True
         assert captured[5]["url"].startswith("magnet:?xt=urn:btih:")
 
+    @pytest.mark.asyncio
+    async def test_ipc_get_qualities_and_queue_status(self):
+        """GET_QUALITIES handles manifest-only cache entries and GET_QUEUE_STATUS handles str states."""
+        import time
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        task = SimpleNamespace(
+            id="t1",
+            url="https://cdn.example.com/master.m3u8",
+            filename="video.mp4",
+            state="queued",
+            created_at=time.time(),
+        )
+        queue_mgr = Mock()
+        queue_mgr.get_all_tasks.return_value = [task]
+        handler = ExtensionIPCHandler(queue_mgr)
+
+        # Simulate STREAM_MANIFEST_DETECTED caching without variants
+        handler._handle_stream_manifest_detected(
+            {
+                "manifestUrl": "https://cdn.example.com/master.m3u8",
+                "blobUrl": "blob:https://example.com/123",
+                "streamType": "hls",
+                "pageUrl": "https://example.com/watch",
+            }
+        )
+        q_resp = await handler._handle_get_qualities("blob:https://example.com/123")
+        assert isinstance(q_resp["qualities"], list)
+        assert len(q_resp["qualities"]) >= 1
+
+        status = handler._handle_get_queue_status()
+        assert status["queueLength"] == 1
+        assert status["queue"][0]["status"] == "queued"
+
+        cancel_res = handler._handle_cancel_item("t1")
+        assert cancel_res == {"ok": True}
+        queue_mgr.cancel.assert_called_once_with("t1")
+
+    def test_extension_js_detects_and_lists_1080_720_540_videos(self):
+        """Verify extension background.js + popup.js detect, persist, and render 1080p/720p/540p streams."""
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not installed")
+
+        script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const root = process.cwd();
+const bgCode = fs.readFileSync(`${root}/extension/background.js`, "utf8");
+const popupCode = fs.readFileSync(`${root}/extension/popup.js`, "utf8");
+
+function makeChromeEnv(sessionStore = {}) {
+    const messageListeners = [];
+    const tabsData = [{ id: 42, url: "https://player.example.com/watch/1", title: "Demo Video" }];
+    const chrome = {
+        runtime: {
+            lastError: null,
+            onMessage: { addListener: fn => messageListeners.push(fn) },
+            onInstalled: { addListener: () => {} },
+            onStartup: { addListener: () => {} },
+            sendMessage: async () => ({}),
+        },
+        action: { onClicked: { addListener: () => {} } },
+        contextMenus: { removeAll: cb => cb && cb(), create: () => {}, onClicked: { addListener: () => {} } },
+        webRequest: {
+            onBeforeSendHeaders: { addListener: () => {} },
+            onHeadersReceived: { addListener: () => {} },
+        },
+        downloads: { onDeterminingFilename: { addListener: () => {} } },
+        tabs: {
+            query: (_q, cb) => cb(tabsData),
+            get: async id => tabsData.find(t => t.id === id) || null,
+            sendMessage: async () => ({ ok: false }),
+        },
+        storage: {
+            session: {
+                get: async key => ({ [key]: sessionStore[key] }),
+                set: async obj => Object.assign(sessionStore, obj),
+            },
+        },
+        cookies: { getAll: async () => [] },
+    };
+    return { chrome, messageListeners, sessionStore };
+}
+
+async function dispatch(listeners, msg, sender = {}) {
+    return await new Promise((resolve, reject) => {
+        for (const fn of listeners) {
+            let responded = false;
+            const res = fn(msg, sender, payload => {
+                responded = true;
+                resolve(payload);
+            });
+            if (!res && !responded) {
+                // listener handled synchronously or ignored
+            }
+        }
+        setTimeout(() => reject(new Error("timeout waiting for sendResponse")), 2000);
+    });
+}
+
+(async () => {
+    const sessionStore = {};
+    const env1 = makeChromeEnv(sessionStore);
+    const ctx1 = vm.createContext({
+        chrome: env1.chrome,
+        URL,
+        URLSearchParams,
+        console,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 0,
+        fetch: async () => ({ ok: false, status: 404, text: async () => "" }),
+    });
+    vm.runInContext(bgCode, ctx1);
+
+    const masterM3u8 = [
+        "#EXTM3U",
+        "#EXT-X-STREAM-INF:BANDWIDTH=5200000,RESOLUTION=1920x1080,FRAME-RATE=60",
+        "1080/index.m3u8",
+        "#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1280x720,FRAME-RATE=30",
+        "720/index.m3u8",
+        "#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=960x540,FRAME-RATE=30",
+        "540/index.m3u8",
+        "#EXT-X-STREAM-INF:BANDWIDTH=800000,RESOLUTION=640x360",
+        "360/index.m3u8",
+    ].join("\n");
+
+    await dispatch(
+        env1.messageListeners,
+        {
+            type: "STREAM_MANIFEST_DETECTED",
+            manifestUrl: "https://cdn.example.com/hls/master.m3u8",
+            manifestText: masterM3u8,
+            streamType: "hls",
+            blobUrl: "blob:https://player.example.com/abc",
+            pageUrl: "https://player.example.com/watch/1",
+            pageTitle: "Demo Video",
+        },
+        { tab: { id: 42, url: "https://player.example.com/watch/1", title: "Demo Video" } }
+    );
+
+    // Also simulate player fetching child 720p media playlist + direct MP4 with no RESOLUTION tag
+    await dispatch(
+        env1.messageListeners,
+        {
+            type: "STREAM_MANIFEST_DETECTED",
+            manifestUrl: "https://cdn.example.com/hls/720/index.m3u8",
+            manifestText: "#EXTM3U\n#EXTINF:6.0,\nseg0.ts\n#EXT-X-ENDLIST\n",
+            streamType: "hls",
+            pageUrl: "https://player.example.com/watch/1",
+        },
+        { tab: { id: 42, url: "https://player.example.com/watch/1", title: "Demo Video" } }
+    );
+
+    const mediaResp = await dispatch(env1.messageListeners, {
+        type: "GET_MEDIA",
+        tabId: 42,
+        tabUrl: "https://player.example.com/watch/1",
+        tabTitle: "Demo Video",
+    });
+
+    // Child 720/index.m3u8 must be deduplicated under master.m3u8
+    assert.strictEqual(mediaResp.media.length, 1);
+    const qualities = mediaResp.media[0].qualities.map(q => q.resolution);
+    assert.strictEqual(JSON.stringify(qualities), JSON.stringify(["1080p", "720p", "540p", "360p"]));
+
+    // Wait for debounced session storage write, then simulate MV3 service worker restart
+    await new Promise(r => setTimeout(r, 150));
+    const env2 = makeChromeEnv(sessionStore);
+    const ctx2 = vm.createContext({
+        chrome: env2.chrome,
+        URL,
+        URLSearchParams,
+        console,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 0,
+        fetch: async () => ({ ok: false, status: 404, text: async () => "" }),
+    });
+    vm.runInContext(bgCode, ctx2);
+    const mediaAfterRestart = await dispatch(env2.messageListeners, {
+        type: "GET_MEDIA",
+        tabId: 42,
+        tabUrl: "https://player.example.com/watch/1",
+    });
+    assert.strictEqual(mediaAfterRestart.media.length, 1);
+    assert.strictEqual(
+        JSON.stringify(mediaAfterRestart.media[0].qualities.map(q => q.resolution)),
+        JSON.stringify(["1080p", "720p", "540p", "360p"])
+    );
+
+    // Verify popup.js renders visible resolution chips for 1080p, 720p, 540p, 360p
+    function makeEl(tag = "div") {
+        const el = {
+            tagName: tag.toUpperCase(),
+            className: "",
+            textContent: "",
+            innerHTML: "",
+            children: [],
+            classList: {
+                add: () => {},
+                remove: () => {},
+                toggle: () => {},
+            },
+            addEventListener: () => {},
+            appendChild: c => el.children.push(c),
+            querySelector: () => makeEl(),
+            querySelectorAll: () => [],
+        };
+        return el;
+    }
+    const mediaListEl = makeEl("div");
+    const mediaCountEl = makeEl("span");
+    const domMap = {
+        "media-list": mediaListEl,
+        "media-count": mediaCountEl,
+        "download-all-magnets": makeEl("button"),
+        "download-page": makeEl("button"),
+        "download-page-quality": makeEl("button"),
+        "refresh-media": makeEl("button"),
+        "download-manual-url": makeEl("button"),
+        "manual-url-input": makeEl("input"),
+    };
+    const popupCtx = vm.createContext({
+        chrome: env2.chrome,
+        URL,
+        URLSearchParams,
+        console,
+        setTimeout,
+        clearTimeout,
+        window: {},
+        document: {
+            addEventListener: () => {},
+            getElementById: id => domMap[id] || makeEl(),
+            createElement: tag => makeEl(tag),
+        },
+    });
+    vm.runInContext(popupCode, popupCtx);
+    popupCtx.renderMediaList(mediaAfterRestart.media);
+    assert.strictEqual(mediaCountEl.textContent, "1");
+    assert.strictEqual(mediaListEl.children.length, 1);
+    const cardHtml = mediaListEl.children[0].innerHTML;
+    assert.ok(cardHtml.includes("1080p"), "popup must display 1080p");
+    assert.ok(cardHtml.includes("720p"), "popup must display 720p");
+    assert.ok(cardHtml.includes("540p"), "popup must display 540p");
+    assert.ok(cardHtml.includes("360p"), "popup must display 360p");
+    console.log("JS_EXTENSION_OK");
+})();
+"""
+        proc = subprocess.run(
+            [node, "-e", script],
+            cwd=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")),
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
+        assert "JS_EXTENSION_OK" in proc.stdout
+
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])

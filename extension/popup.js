@@ -99,6 +99,12 @@ function formatBytes(bytes) {
     return `${(num / Math.pow(k, i)).toFixed(1)} ${sizes[i]}`;
 }
 
+function inferResolutionFromUrl(url = "") {
+    if (!url) return "";
+    const m = String(url).match(/(?:^|[\/_\-=.?,\s\[(\b])(4320|2160|1440|1080|720|540|480|360|240|144)p?(?:[\/_\-=.?&#,\s\])\b]|$)/i);
+    return m ? `${m[1]}p` : "";
+}
+
 function getDisplayTitle(item) {
     const st = (item.streamType || "").toLowerCase();
     const urlLow = (item.url || "").toLowerCase();
@@ -166,18 +172,51 @@ async function getActiveTab() {
     });
 }
 
+async function ensureContentScriptsInjected(tab) {
+    if (!tab?.id || !tab.url?.startsWith("http") || !chrome?.scripting?.executeScript) return;
+    try {
+        await chrome.scripting.executeScript({
+            target: { tabId: tab.id, allFrames: true },
+            files: ["page_hook.js"],
+            world: "MAIN",
+        });
+    } catch {}
+    try {
+        await chrome.scripting.executeScript({
+            target: { tabId: tab.id, allFrames: true },
+            files: ["content.js"],
+        });
+    } catch {}
+}
+
 async function scanActiveTab(tab) {
     if (!tab?.id || !tab.url?.startsWith("http")) return null;
-    return new Promise(resolve => {
-        chrome.tabs.sendMessage(tab.id, { type: "SCAN_MEDIA" }, resp => {
-            if (chrome.runtime.lastError) {
-                resolve(null);
-            } else {
-                resolve(resp || null);
-            }
+    const sendScan = () =>
+        new Promise(resolve => {
+            chrome.tabs.sendMessage(tab.id, { type: "SCAN_MEDIA" }, resp => {
+                if (chrome.runtime.lastError) {
+                    resolve({ __error: chrome.runtime.lastError.message });
+                } else {
+                    resolve(resp || null);
+                }
+            });
         });
-    });
+
+    let res = await sendScan();
+    if (res && res.__error) {
+        await ensureContentScriptsInjected(tab);
+        res = await sendScan();
+    }
+    return res && !res.__error ? res : null;
 }
+
+let _refreshTimer = null;
+chrome.runtime.onMessage?.addListener(msg => {
+    if (msg?.type === "MEDIA_UPDATED") {
+        clearTimeout(_refreshTimer);
+        _refreshTimer = setTimeout(() => loadMedia(false), 150);
+    }
+});
 
 document.addEventListener("DOMContentLoaded", () => {
     loadMedia(true);
@@ -197,6 +236,11 @@ async function loadMedia(runScan = false) {
             tabTitle: currentTab?.title || "",
         },
         (resp) => {
+            if (chrome.runtime.lastError) {
+                renderPageStreamBanner(null, currentTab);
+                renderMediaList([]);
+                return;
+            }
             const media = resp?.media || [];
             const pageStream = resp?.pageStream || null;
             renderPageStreamBanner(pageStream, currentTab);
@@ -283,11 +327,23 @@ function renderMediaList(media) {
         const badgeClass = mediaClass === "magnet" || mediaClass === "torrent" ? mediaClass : "";
         const qualities = Array.isArray(item.qualities) ? item.qualities : [];
         const hasMultipleQualities = qualities.length > 1;
+        const primaryResolution =
+            (qualities[0]?.resolution && qualities[0].resolution !== "Source" && qualities[0].resolution !== "unknown"
+                ? qualities[0].resolution
+                : "")
+            || item.resolution
+            || (item.height ? `${item.height}p` : "")
+            || inferResolutionFromUrl(item.url);
 
-        const variantCount = item.hlsInfo?.variants?.length || item.videoInfo?.variants?.length || 0;
+        const variantCount = qualities.length > 1
+            ? qualities.length
+            : (item.hlsInfo?.variants?.length || item.videoInfo?.variants?.length || 0);
         const metaParts = [];
+        if (primaryResolution && !hasMultipleQualities) {
+            metaParts.push(`<span class="media-res-badge">${escapeHtml(primaryResolution)}</span>`);
+        }
         if (size) metaParts.push(`<span class="media-size">${escapeHtml(size)}</span>`);
-        if (variantCount > 0) metaParts.push(`<span class="media-size">${variantCount} qualities</span>`);
+        if (variantCount > 1) metaParts.push(`<span class="media-size">${variantCount} qualities</span>`);
         if (item.hlsInfo?.totalDuration > 0) {
             const mins = Math.floor(item.hlsInfo.totalDuration / 60);
             const secs = Math.floor(item.hlsInfo.totalDuration % 60);
@@ -299,6 +355,27 @@ function renderMediaList(media) {
             if (mMeta.trackerCount > 0) metaParts.push(`<span class="media-size">${mMeta.trackerCount} tracker${mMeta.trackerCount > 1 ? "s" : ""}</span>`);
         }
 
+        const qualityChipsHtml = hasMultipleQualities
+            ? `<div class="quality-chips">
+                ${qualities.map((q, i) => {
+                    const chipText = (q.resolution && q.resolution !== "Source" && q.resolution !== "unknown" && q.resolution !== "audio")
+                        ? q.resolution
+                        : (q.label || "Source");
+                    const isAudio = /audio/i.test(q.type || "") || q.resolution === "audio";
+                    const tip = q.bandwidthMbps ? `${q.label || chipText} (${q.bandwidthMbps} Mbps)` : (q.label || chipText);
+                    return `<button type="button"
+                                class="quality-chip${i === 0 ? " active" : ""}${isAudio ? " is-audio" : ""}"
+                                data-index="${i}"
+                                data-url="${escapeHtml(q.url || item.url)}"
+                                data-resolution="${escapeHtml(q.resolution || "")}"
+                                data-type="${escapeHtml(q.type || "")}"
+                                title="Download ${escapeHtml(tip)}">
+                                &#11015; ${escapeHtml(chipText)}
+                            </button>`;
+                }).join("")}
+               </div>`
+            : "";
+
         const qualityOptionsHtml = hasMultipleQualities
             ? `<div class="quality-row">
                 <select class="quality-select">
@@ -307,7 +384,7 @@ function renderMediaList(media) {
                                 data-resolution="${escapeHtml(q.resolution || "")}"
                                 data-type="${escapeHtml(q.type || "")}"
                                 ${i === 0 ? "selected" : ""}>
-                            ${escapeHtml(q.label || q.resolution || "Source")}
+                            ${escapeHtml(q.label || q.resolution || "Source")}${q.bandwidthMbps ? ` · ${escapeHtml(q.bandwidthMbps)} Mbps` : ""}
                         </option>
                     `).join("")}
                 </select>
@@ -334,32 +411,53 @@ function renderMediaList(media) {
                     </button>
                 </div>
             </div>
+            ${qualityChipsHtml}
             ${qualityOptionsHtml}
         `;
 
         const downloadBtn = div.querySelector(".download-btn");
         const selectEl = div.querySelector(".quality-select");
+        const chips = Array.from(div.querySelectorAll(".quality-chip"));
 
-        downloadBtn.onclick = (e) => {
-            e.stopPropagation();
-            let chosenUrl = item.url;
-            let selectedQuality = "";
-            if (selectEl && selectEl.selectedOptions.length > 0) {
-                const opt = selectEl.selectedOptions[0];
-                chosenUrl = opt.value || item.url;
-                selectedQuality = opt.dataset.resolution || "";
-            }
+        const triggerItemDownload = (chosenUrl, selectedQuality) => {
             const isTorrentLike = mediaClass === "magnet" || mediaClass === "torrent";
             downloadMedia({
-                url: chosenUrl,
+                url: chosenUrl || item.url,
                 manifestUrl: item.url,
                 filename: title,
                 streamType: item.streamType || (isTorrentLike ? mediaClass : ""),
                 downloadMode: isTorrentLike ? "torrent" : "",
                 contentType: item.contentType || "",
-                selectedQuality,
+                selectedQuality: selectedQuality || primaryResolution || "",
                 magnetMeta: mediaClass === "magnet" ? (item.magnetMeta || parseMagnetUri(item.url)) : undefined,
             });
+        };
+
+        if (selectEl && chips.length) {
+            selectEl.addEventListener("change", () => {
+                const idx = selectEl.selectedIndex;
+                chips.forEach((c, ci) => c.classList.toggle("active", ci === idx));
+            });
+            chips.forEach((chip, ci) => {
+                chip.addEventListener("click", (e) => {
+                    e.stopPropagation();
+                    selectEl.selectedIndex = ci;
+                    chips.forEach((c, idx) => c.classList.toggle("active", idx === ci));
+                    triggerItemDownload(chip.dataset.url || item.url, chip.dataset.resolution || "");
+                });
+            });
+        }
+
+        downloadBtn.onclick = (e) => {
+            e.stopPropagation();
+            let chosenUrl = item.url;
+            let selectedQuality = primaryResolution || "";
+            if (selectEl && selectEl.selectedOptions.length > 0) {
+                const opt = selectEl.selectedOptions[0];
+                chosenUrl = opt.value || item.url;
+                selectedQuality = opt.dataset.resolution || selectedQuality;
+            }
+            triggerItemDownload(chosenUrl, selectedQuality);
         };
 
         mediaList.appendChild(div);

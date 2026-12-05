@@ -4,6 +4,7 @@ Run Spider Manager inside an Xvfb + Openbox + x11vnc + noVNC desktop session.
 
 from __future__ import annotations
 
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import os
 import shutil
@@ -11,6 +12,7 @@ import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -18,7 +20,12 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 DISPLAY_NUM = os.environ.get("VNC_DISPLAY", ":99")
 SCREEN_GEOMETRY = os.environ.get("VNC_GEOMETRY", "1280x800x24")
 VNC_PORT = int(os.environ.get("VNC_PORT", "5900"))
-WEB_PORT = int(os.environ.get("VNC_WEB_PORT") or os.environ.get("DEFAULT_APP_PORT") or "3000")
+WEB_PORT = int(
+    os.environ.get("VNC_WEB_PORT")
+    or os.environ.get("PORT")
+    or os.environ.get("DEFAULT_APP_PORT")
+    or "3000"
+)
 NOVNC_DIR = Path("/usr/share/novnc")
 
 
@@ -77,63 +84,126 @@ def _app_python() -> str:
     return sys.executable
 
 
-def _ensure_runtime_environment() -> None:
-    """Install X11/noVNC tools or Python packages if the container was reset."""
+class _ReusableHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
+def _start_bootstrap_http_server(port: int) -> _ReusableHTTPServer | None:
+    """Bind WEB_PORT immediately while cold-container apt/pip setup runs."""
+
+    class _Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            body = (
+                b"<!doctype html><html><head><meta charset='utf-8'>"
+                b"<meta http-equiv='refresh' content='3'>"
+                b"<title>Spider Manager - Starting</title></head>"
+                b"<body style='background:#0d1117;color:#e6edf3;font-family:sans-serif;"
+                b"display:flex;align-items:center;justify-content:center;height:100vh;margin:0'>"
+                b"<div><h2>Starting Spider Manager desktop session...</h2>"
+                b"<p>Installing runtime dependencies, this page will refresh automatically.</p>"
+                b"</div></body></html>"
+            )
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    try:
+        server = _ReusableHTTPServer(("0.0.0.0", port), _Handler)
+    except OSError:
+        return None
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
+def _needs_runtime_setup() -> bool:
     missing_bins = [b for b in ("websockify", "Xvfb", "openbox", "x11vnc") if not shutil.which(b)]
     need_novnc = not NOVNC_DIR.is_dir()
-    if missing_bins or need_novnc:
-        if shutil.which("apt-get"):
-            env = os.environ.copy()
-            env["DEBIAN_FRONTEND"] = "noninteractive"
-            subprocess.run(["apt-get", "update"], check=False, env=env)
+    missing_py = any(
+        importlib.util.find_spec(mod) is None
+        for mod in ("PyQt6", "qasync", "aiohttp", "aiofiles", "m3u8", "yt_dlp")
+    )
+    return bool(missing_bins or need_novnc or missing_py)
+
+
+def _ensure_runtime_environment() -> None:
+    """Install X11/noVNC tools or Python packages if the container was reset."""
+    if not _needs_runtime_setup():
+        return
+
+    bootstrap_srv = _start_bootstrap_http_server(WEB_PORT)
+    try:
+        missing_bins = [
+            b for b in ("websockify", "Xvfb", "openbox", "x11vnc") if not shutil.which(b)
+        ]
+        need_novnc = not NOVNC_DIR.is_dir()
+        if missing_bins or need_novnc:
+            if shutil.which("apt-get"):
+                env = os.environ.copy()
+                env["DEBIAN_FRONTEND"] = "noninteractive"
+                subprocess.run(["apt-get", "update"], check=False, env=env)
+                subprocess.run(
+                    [
+                        "apt-get",
+                        "install",
+                        "-y",
+                        "--no-install-recommends",
+                        "xvfb",
+                        "openbox",
+                        "x11vnc",
+                        "novnc",
+                        "websockify",
+                        "ffmpeg",
+                        "python3-pip",
+                        "libgl1",
+                        "libegl1",
+                        "libxkbcommon-x11-0",
+                        "libdbus-1-3",
+                        "libxcb-cursor0",
+                        "libxcb-icccm4",
+                        "libxcb-image0",
+                        "libxcb-keysyms1",
+                        "libxcb-randr0",
+                        "libxcb-render-util0",
+                        "libxcb-xinerama0",
+                        "libxcb-xfixes0",
+                        "libfontconfig1",
+                    ],
+                    check=False,
+                    env=env,
+                )
+
+        py = _app_python()
+        req_file = BASE_DIR / "requirements.txt"
+        missing_py = any(
+            importlib.util.find_spec(mod) is None
+            for mod in ("PyQt6", "qasync", "aiohttp", "aiofiles", "m3u8", "yt_dlp")
+        )
+        if req_file.is_file() and missing_py:
             subprocess.run(
                 [
-                    "apt-get",
+                    py,
+                    "-m",
+                    "pip",
                     "install",
-                    "-y",
-                    "--no-install-recommends",
-                    "xvfb",
-                    "openbox",
-                    "x11vnc",
-                    "novnc",
-                    "websockify",
-                    "ffmpeg",
-                    "python3-pip",
-                    "libgl1",
-                    "libegl1",
-                    "libxkbcommon-x11-0",
-                    "libdbus-1-3",
-                    "libxcb-cursor0",
-                    "libxcb-icccm4",
-                    "libxcb-image0",
-                    "libxcb-keysyms1",
-                    "libxcb-randr0",
-                    "libxcb-render-util0",
-                    "libxcb-xinerama0",
-                    "libxcb-xfixes0",
-                    "libfontconfig1",
+                    "--break-system-packages",
+                    "--no-cache-dir",
+                    "-r",
+                    str(req_file),
                 ],
                 check=False,
-                env=env,
+                cwd=str(BASE_DIR),
             )
-
-    py = _app_python()
-    req_file = BASE_DIR / "requirements.txt"
-    if req_file.is_file() and importlib.util.find_spec("PyQt6") is None:
-        subprocess.run(
-            [
-                py,
-                "-m",
-                "pip",
-                "install",
-                "--break-system-packages",
-                "--no-cache-dir",
-                "-r",
-                str(req_file),
-            ],
-            check=False,
-            cwd=str(BASE_DIR),
-        )
+    finally:
+        if bootstrap_srv is not None:
+            bootstrap_srv.shutdown()
+            bootstrap_srv.server_close()
 
 
 def main() -> int:

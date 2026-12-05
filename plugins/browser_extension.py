@@ -108,11 +108,31 @@ class BrowserExtensionPlugin(SpiderPlugin):
                 sys.stderr.write(f"Received from browser: {message}\n")
                 sys.stderr.flush()
 
+                reply = {"status": "received", "url": message.get("url")}
                 try:
                     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                        s.settimeout(2.0)
+                        s.settimeout(3.0)
                         s.connect(("127.0.0.1", cls.IPC_PORT))
                         s.sendall(json.dumps(message).encode("utf-8"))
+                        try:
+                            s.shutdown(socket.SHUT_WR)
+                        except OSError:
+                            pass
+                        chunks = []
+                        while True:
+                            try:
+                                chunk = s.recv(4096)
+                            except socket.timeout:
+                                break
+                            if not chunk:
+                                break
+                            chunks.append(chunk)
+                        if chunks:
+                            raw_reply = b"".join(chunks).decode("utf-8", errors="replace").strip()
+                            if raw_reply:
+                                parsed_reply = json.loads(raw_reply)
+                                if isinstance(parsed_reply, dict):
+                                    reply = parsed_reply
                         sys.stderr.write(f"Successfully forwarded to app on port {cls.IPC_PORT}\n")
                 except ConnectionRefusedError:
                     sys.stderr.write(
@@ -132,7 +152,7 @@ class BrowserExtensionPlugin(SpiderPlugin):
                     sys.stderr.write(f"ERROR: Unexpected socket error: {e}\n")
 
                 sys.stderr.flush()
-                cls.send_message({"status": "received", "url": message.get("url")})
+                cls.send_message(reply)
         except Exception as e:
             sys.stderr.write(f"Native Messaging Host error: {e}\n")
             sys.stderr.flush()
@@ -520,11 +540,14 @@ class ExtensionIPCHandler:
             return {"qualities": []}
 
         cached = self.detected_streams.get(url)
-        if cached:
-            info = cached.get("info")
+        if isinstance(cached, dict) and not cached.get("info") and cached.get("manifest_url"):
+            cached = self.detected_streams.get(cached["manifest_url"]) or cached
+
+        if isinstance(cached, dict):
+            info = cached.get("info") or {}
             stream_type = cached.get("type")
 
-            if stream_type == "hls" and "variants" in info:
+            if stream_type == "hls" and isinstance(info, dict) and info.get("variants"):
                 qualities = []
                 for v in info.get("variants", []):
                     qualities.append(
@@ -542,7 +565,7 @@ class ExtensionIPCHandler:
                     )
                 return {"qualities": qualities, "url": url}
 
-            elif stream_type == "dash" and "variants" in info:
+            elif stream_type == "dash" and isinstance(info, dict) and info.get("variants"):
                 qualities = []
                 for v in info.get("variants", []):
                     qualities.append(
@@ -559,7 +582,7 @@ class ExtensionIPCHandler:
                     )
                 return {"qualities": qualities, "url": url}
 
-            elif stream_type == "adaptive" and "qualities" in info:
+            elif stream_type == "adaptive" and isinstance(info, dict) and info.get("qualities"):
                 qualities = []
                 for q in info.get("qualities", []):
                     qualities.append(
@@ -575,6 +598,15 @@ class ExtensionIPCHandler:
                     )
                 return {"qualities": qualities, "url": url}
 
+        if ".m3u8" in url.lower() and url.lower().startswith(("http://", "https://")):
+            probed = await self._probe_hls_qualities(url)
+            if probed:
+                self.detected_streams[url] = {
+                    "type": "hls",
+                    "info": {"url": url, "type": "master", "variants": probed},
+                }
+                return {"qualities": probed, "url": url}
+
         return {
             "qualities": [
                 {
@@ -587,22 +619,86 @@ class ExtensionIPCHandler:
             "url": url,
         }
 
+    async def _probe_hls_qualities(self, url: str) -> list:
+        """Fetch and parse an HLS playlist on demand using m3u8."""
+        try:
+            import re
+            import aiohttp
+            import m3u8
+
+            timeout = aiohttp.ClientTimeout(total=5)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(url) as resp:
+                    if resp.status != 200:
+                        return []
+                    text = await resp.text()
+            playlist = m3u8.loads(text, uri=url)
+            if not playlist.is_variant or not playlist.playlists:
+                return []
+
+            qualities = []
+            for pl in playlist.playlists:
+                si = pl.stream_info
+                res = ""
+                if si and si.resolution:
+                    w, h = si.resolution
+                    val = w if h > w else h
+                    res = f"{val}p"
+                if not res:
+                    m = re.search(
+                        r"(?:^|[\/_\-=.?])(4320|2160|1440|1080|720|540|480|360|240|144)p?(?:[\/_\-=.?&#]|$)",
+                        pl.uri or "",
+                        re.IGNORECASE,
+                    )
+                    if m:
+                        res = f"{m.group(1)}p"
+                bw = int(si.bandwidth or 0) if si else 0
+                bw_mbps = f"{bw / 1_000_000:.2f}" if bw else None
+                fps = str(round(si.frame_rate)) if si and si.frame_rate else "N/A"
+                qualities.append(
+                    {
+                        "url": pl.absolute_uri or pl.uri,
+                        "manifestUrl": url,
+                        "resolution": res or "Source",
+                        "bandwidthMbps": bw_mbps,
+                        "label": res or (f"{bw_mbps} Mbps" if bw_mbps else "Source"),
+                        "codec": (si.codecs if si and si.codecs else "Unknown"),
+                        "fps": fps,
+                        "type": "HLS",
+                    }
+                )
+            qualities.sort(
+                key=lambda q: int(str(q.get("resolution", "0")).rstrip("p") or 0),
+                reverse=True,
+            )
+            return qualities
+        except Exception as e:
+            log.debug(f"On-demand HLS quality probe failed for {url}: {e}")
+            return []
+
     def _handle_get_queue_status(self) -> dict:
         """Return current queue and history status."""
         try:
             queue = []
-            for task in self.queue_manager.get_all_tasks():
+            tasks = self.queue_manager.get_all_tasks()
+            for task in tasks:
+                state_str = getattr(task.state, "value", str(task.state))
+                created = task.created_at
+                if hasattr(created, "timestamp"):
+                    ts_ms = int(created.timestamp() * 1000)
+                elif isinstance(created, (int, float)):
+                    ts_ms = int(created * 1000)
+                else:
+                    ts_ms = 0
                 queue.append(
                     {
                         "id": task.id,
                         "url": task.url,
                         "filename": task.filename,
-                        "status": task.state.value,
+                        "status": state_str,
                         "priority": "normal",
                         "attempts": 0,
-                        "timestamp": (
-                            int(task.created_at.timestamp() * 1000) if task.created_at else 0
-                        ),
+                        "timestamp": ts_ms,
                     }
                 )
 
@@ -610,7 +706,7 @@ class ExtensionIPCHandler:
                 "queue": queue,
                 "history": [],
                 "queueLength": len(
-                    [t for t in self.queue_manager.get_all_tasks() if t.state.value == "queued"]
+                    [t for t in tasks if getattr(t.state, "value", str(t.state)) == "queued"]
                 ),
                 "running": True,
             }
@@ -623,7 +719,8 @@ class ExtensionIPCHandler:
         try:
             for task in self.queue_manager.get_all_tasks():
                 if task.id == item_id:
-                    if task.state.value in ("queued", "downloading"):
+                    state_str = getattr(task.state, "value", str(task.state))
+                    if state_str in ("queued", "downloading"):
                         self.queue_manager.cancel(task.id)
                         return {"ok": True}
                     else:
