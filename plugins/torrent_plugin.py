@@ -273,6 +273,7 @@ class TorrentPlugin(SpiderPlugin):
         try:
             self._check_libtorrent()
             norm = self._normalize_source(url)
+            log.debug("[Torrent] process() url=%r normalized=%r", url, norm)
             if norm.lower().startswith("magnet:"):
                 return await self._process_magnet(norm, ctx)
             return await self._process_torrent_file(norm, ctx)
@@ -281,6 +282,32 @@ class TorrentPlugin(SpiderPlugin):
         except Exception as exc:
             log.error("[Torrent] Failed to process URL %s: %s", url, exc)
             raise PluginError(f"Torrent processing failed: {exc}") from exc
+
+    def preload(self) -> None:
+        """Import libtorrent eagerly at startup.
+
+        Warming the import during plugin registration keeps the first
+        native import off the download path.
+        """
+        self._import_libtorrent()
+
+    @classmethod
+    def prewarm_session(cls) -> None:
+        """Create the shared libtorrent session before Qt initializes.
+
+        lt.session() crashes with an access violation when first
+        constructed after PyQt6/Qt6 libraries are loaded into the process.
+        main() calls this before importing PyQt6 so the session already
+        exists by the time any torrent download runs. Safe to call
+        multiple times; all failures are ignored.
+        """
+        try:
+            plugin = cls()
+            lt = plugin._import_libtorrent()
+            if lt is not None:
+                plugin._get_or_create_session(lt)
+        except Exception as exc:
+            log.debug("[Torrent] Session prewarm failed: %s", exc)
 
     def _import_libtorrent(self):
         """Import libtorrent trying different possible package names."""
@@ -397,7 +424,9 @@ class TorrentPlugin(SpiderPlugin):
 
         expanded = os.path.expanduser(u)
         if os.path.isfile(expanded):
-            return await asyncio.to_thread(Path(expanded).read_bytes)
+            data = await asyncio.to_thread(Path(expanded).read_bytes)
+            log.debug("[Torrent] Read .torrent from local file %s (%d bytes)", expanded, len(data))
+            return data
 
         fetch_url = u
         was_torrent_scheme = False
@@ -421,6 +450,8 @@ class TorrentPlugin(SpiderPlugin):
         if was_torrent_scheme:
             candidates.append("http://" + fetch_url[len("https://") :])
 
+        log.debug("[Torrent] Fetching .torrent over HTTP: %s (candidates=%s)", fetch_url, candidates)
+
         last_exc: Optional[Exception] = None
         for candidate in candidates:
             try:
@@ -428,28 +459,34 @@ class TorrentPlugin(SpiderPlugin):
                     async with http_session.get(
                         candidate, headers=headers, proxy=proxy, allow_redirects=True
                     ) as resp:
+                        log.debug("[Torrent] .torrent fetch %s -> HTTP %s", candidate, resp.status)
                         if resp.status < 400:
-                            return await resp.read()
+                            data = await resp.read()
+                            log.debug("[Torrent] .torrent fetch OK: %d bytes", len(data))
+                            return data
                         if resp.status in (403, 429):
                             try:
                                 from plugins.wreq_client import WREQ_AVAILABLE, wreq_fetch_bytes
 
                                 if WREQ_AVAILABLE:
+                                    log.debug("[Torrent] Retrying .torrent fetch via wreq: %s", candidate)
                                     return await wreq_fetch_bytes(
                                         candidate, headers=headers, proxy=proxy
                                     )
-                            except Exception:
-                                pass
+                            except Exception as wexc:
+                                log.debug("[Torrent] wreq fallback failed for %s: %s", candidate, wexc)
                         last_exc = PluginError(f"Failed to fetch .torrent file: HTTP {resp.status}")
             except Exception as exc:
                 last_exc = exc
+                log.debug("[Torrent] .torrent fetch error for %s: %s", candidate, exc)
                 try:
                     from plugins.wreq_client import WREQ_AVAILABLE, wreq_fetch_bytes
 
                     if WREQ_AVAILABLE:
+                        log.debug("[Torrent] Retrying .torrent fetch via wreq: %s", candidate)
                         return await wreq_fetch_bytes(candidate, headers=headers, proxy=proxy)
-                except Exception:
-                    pass
+                except Exception as wexc:
+                    log.debug("[Torrent] wreq fallback failed for %s: %s", candidate, wexc)
 
         if isinstance(last_exc, PluginError):
             raise last_exc
@@ -510,10 +547,12 @@ class TorrentPlugin(SpiderPlugin):
         selected_files = ctx.extra.get("selected_files") if ctx and ctx.extra else None
 
         if norm.lower().startswith("magnet:"):
+            log.debug("[Torrent] Adding magnet to session: %s", norm[:120])
             try:
                 params = lt.parse_magnet_uri(norm)
                 existing = self._find_existing_handle(session, getattr(params, "info_hashes", None))
                 if existing is not None:
+                    log.debug("[Torrent] Magnet already in session, reusing handle")
                     self._ensure_handle_active(lt, existing)
                     return existing
                 params.save_path = save_path
@@ -522,7 +561,8 @@ class TorrentPlugin(SpiderPlugin):
                 if auto_flag is not None and hasattr(params, "flags"):
                     params.flags |= auto_flag
                 handle = session.add_torrent(params)
-            except Exception:
+            except Exception as exc:
+                log.debug("[Torrent] parse_magnet_uri path failed (%s); using add_magnet_uri", exc)
                 handle = lt.add_magnet_uri(session, norm, {"save_path": save_path})
             self._ensure_handle_active(lt, handle)
             return handle
@@ -534,8 +574,15 @@ class TorrentPlugin(SpiderPlugin):
             if hasattr(torrent_info, "info_hashes")
             else torrent_info.info_hash()
         )
+        log.debug(
+            "[Torrent] Parsed .torrent: name=%r size=%s info_hash=%s",
+            torrent_info.name(),
+            torrent_info.total_size(),
+            info_hashes,
+        )
         existing = self._find_existing_handle(session, info_hashes)
         if existing is not None:
+            log.debug("[Torrent] .torrent already in session, reusing handle")
             if selected_files is not None and hasattr(existing, "prioritize_files"):
                 num_files = torrent_info.files().num_files()
                 selected_set = {int(idx) for idx in selected_files}
@@ -572,6 +619,13 @@ class TorrentPlugin(SpiderPlugin):
                 )
 
             magnet_info = self._parse_magnet_link(url)
+            log.debug(
+                "[Torrent] Magnet parsed: dn=%r info_hash=%r trackers=%d web_seeds=%d",
+                magnet_info.get("dn"),
+                magnet_info.get("xt", "")[:40],
+                len(magnet_info.get("tr") or []),
+                len(magnet_info.get("ws") or []),
+            )
             torrent_options = self._extract_torrent_options(ctx)
             ctx.extra["torrent_options"] = torrent_options
 
@@ -589,6 +643,7 @@ class TorrentPlugin(SpiderPlugin):
                     log.debug("[Torrent] Metadata probe timed out/deferred for %s: %s", url, exc)
 
             if metadata and metadata.get("name"):
+                log.debug("[Torrent] Magnet metadata resolved: %r (%d files)", metadata.get("name"), len(metadata.get("files") or []))
                 result = PluginResult(
                     url=url,
                     filename=metadata["name"],
@@ -613,6 +668,7 @@ class TorrentPlugin(SpiderPlugin):
                         )
                 return result
 
+            log.debug("[Torrent] Magnet metadata unresolved; using quick name %r", quick_name)
             return PluginResult(
                 url=url,
                 filename=quick_name,
@@ -647,6 +703,7 @@ class TorrentPlugin(SpiderPlugin):
                 log.debug("[Torrent] Metadata fetch failed for %s: %s", url, exc)
 
             if metadata and metadata.get("name"):
+                log.debug("[Torrent] .torrent metadata resolved: %r (%d files)", metadata.get("name"), len(metadata.get("files") or []))
                 result = PluginResult(
                     url=url,
                     filename=metadata["name"],
@@ -741,6 +798,7 @@ class TorrentPlugin(SpiderPlugin):
                 return {"name": "", "size": 0, "files": [], "info_hash": "", "trackers": []}
 
             norm = self._normalize_source(url)
+            log.debug("[Torrent] get_metadata() url=%r normalized=%r", url, norm)
             if norm.lower().startswith("magnet:"):
                 return await self._get_magnet_metadata(norm, ctx)
             return await self._get_torrent_file_metadata(norm, ctx)
@@ -763,21 +821,43 @@ class TorrentPlugin(SpiderPlugin):
 
         session = self._get_or_create_session(lt)
         temp_dir = ctx.output_dir or tempfile.gettempdir()
+        log.debug("[Torrent] Resolving magnet metadata (timeout=%.1fs, save_path=%s)", timeout, temp_dir)
         handle = await self._add_torrent_source(lt, session, url, temp_dir, ctx)
 
         try:
             start_time = time.monotonic()
+            last_log = start_time
             while not handle.has_metadata():
                 await asyncio.sleep(0.5)
-                if time.monotonic() - start_time > timeout:
+                now = time.monotonic()
+                if now - start_time > timeout:
                     raise PluginError("Timeout waiting for torrent metadata")
+                if now - last_log >= 5.0:
+                    last_log = now
+                    try:
+                        st = handle.status()
+                        log.debug(
+                            "[Torrent] Still waiting for metadata: peers=%d seeds=%d state=%s",
+                            int(getattr(st, "num_peers", 0)),
+                            int(getattr(st, "num_seeds", 0)),
+                            getattr(st, "state", "?"),
+                        )
+                    except Exception:
+                        pass
 
             torrent_info = (
                 handle.torrent_file()
                 if hasattr(handle, "torrent_file")
                 else handle.get_torrent_info()
             )
-            return _extract_torrent_info_dict(torrent_info, trackers=list(handle.trackers()))
+            meta = _extract_torrent_info_dict(torrent_info, trackers=list(handle.trackers()))
+            log.debug(
+                "[Torrent] Magnet metadata resolved in %.1fs: name=%r files=%d",
+                time.monotonic() - start_time,
+                meta.get("name"),
+                len(meta.get("files") or []),
+            )
+            return meta
         finally:
             try:
                 session.remove_torrent(handle)
@@ -791,8 +871,16 @@ class TorrentPlugin(SpiderPlugin):
             return {"name": "", "size": 0, "files": [], "info_hash": "", "trackers": []}
 
         torrent_data = await self._fetch_torrent_bytes(url, ctx)
+        log.debug("[Torrent] Parsing .torrent metadata (%d bytes)", len(torrent_data))
         torrent_info = _torrent_info_from_bytes(lt, torrent_data)
-        return _extract_torrent_info_dict(torrent_info)
+        meta = _extract_torrent_info_dict(torrent_info)
+        log.debug(
+            "[Torrent] .torrent metadata: name=%r size=%d files=%d",
+            meta.get("name"),
+            meta.get("size", 0),
+            len(meta.get("files") or []),
+        )
+        return meta
 
     async def download_torrent(
         self,
@@ -811,10 +899,17 @@ class TorrentPlugin(SpiderPlugin):
             )
 
         options = self._extract_torrent_options(ctx)
+        log.debug(
+            "[Torrent] download_torrent start: url=%r save_path=%s options=%s",
+            url,
+            save_path,
+            options,
+        )
         session = self._get_or_create_session(lt, options)
         os.makedirs(save_path, exist_ok=True)
 
         handle = await self._add_torrent_source(lt, session, url, str(save_path), ctx)
+        log.debug("[Torrent] Handle added to session for %r", url)
         if handle_callback:
             handle_callback(handle)
 
@@ -824,11 +919,14 @@ class TorrentPlugin(SpiderPlugin):
             handle.set_upload_limit(options.upload_rate_limit * 1024)
 
         selected_files = ctx.extra.get("selected_files")
+        if selected_files is not None:
+            log.debug("[Torrent] selected_files=%s", selected_files)
         priorities_applied = False
         cancelled = False
 
         try:
             metadata_announced = False
+            last_debug_state = None
             while True:
                 status = handle.status()
 
@@ -900,6 +998,19 @@ class TorrentPlugin(SpiderPlugin):
                     or state_code in finished_codes
                 )
 
+                dbg_key = (has_meta, state_label, is_finished)
+                if dbg_key != last_debug_state:
+                    last_debug_state = dbg_key
+                    log.debug(
+                        "[Torrent] status: meta=%s state=%r finished=%s peers=%d seeds=%d progress=%.1f%%",
+                        has_meta,
+                        state_label,
+                        is_finished,
+                        int(getattr(status, "num_peers", 0)),
+                        int(getattr(status, "num_seeds", 0)),
+                        float(getattr(status, "progress", 0.0)) * 100.0,
+                    )
+
                 all_dl = max(int(status.all_time_download), int(status.total_wanted_done))
                 all_ul = int(status.all_time_upload)
                 ratio = (all_ul / all_dl) if all_dl > 0 else 0.0
@@ -947,6 +1058,7 @@ class TorrentPlugin(SpiderPlugin):
 
         except asyncio.CancelledError:
             cancelled = True
+            log.debug("[Torrent] Download cancelled: %s", url)
             try:
                 handle.pause()
             except Exception:

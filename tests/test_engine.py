@@ -1,9 +1,14 @@
 import asyncio
 import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from core.download_engine import DownloadEngine, DownloadTask
 from core.resume_handler import hydrate_partial_segments
+from config.constants import DownloadState
 
 
 def test_probe_parses_headers():
@@ -97,3 +102,91 @@ def test_hydrate_partial_segments(tmp_path):
     finally:
         if os.path.exists(p0):
             os.unlink(p0)
+
+
+_NON_RANGE_PAYLOAD = bytes((i * 31 + 7) % 256 for i in range(3 * 1024 * 1024))
+
+
+class _NoRangeHandler(BaseHTTPRequestHandler):
+    """Simulates a streaming server that ignores Range and never splits."""
+
+    payload = _NON_RANGE_PAYLOAD
+
+    def log_message(self, format, *args):
+        return
+
+    def do_HEAD(self):
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.payload)))
+        self.send_header("Content-Type", "video/mp4")
+        self.end_headers()
+
+    def do_GET(self):
+        # Deliberately ignore the Range header: always return 200 + full body.
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(self.payload)))
+        self.send_header("Content-Type", "video/mp4")
+        self.end_headers()
+        try:
+            self.wfile.write(self.payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+
+@pytest.fixture(scope="module")
+def no_range_server():
+    srv = HTTPServer(("127.0.0.1", 0), _NoRangeHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        host, port = srv.server_address
+        yield f"http://{host}:{port}/video.mp4"
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_direct_download_non_range_server_single_part(no_range_server, tmp_path):
+    """accepts_ranges=False (as reported by probe) -> single stream, merges fine."""
+
+    async def _run():
+        engine = DownloadEngine(segments=4)
+        meta = await engine.probe(no_range_server)
+        assert meta["accepts_ranges"] is False
+        task = DownloadTask(
+            id="norange1",
+            url=no_range_server,
+            filename="video.mp4",
+            save_path=str(tmp_path),
+            total_size=len(_NON_RANGE_PAYLOAD),
+            accepts_ranges=meta["accepts_ranges"],
+        )
+        await engine.start(task)
+        assert task.state == DownloadState.COMPLETED
+        out = tmp_path / "video.mp4"
+        assert out.read_bytes() == _NON_RANGE_PAYLOAD
+        await engine.close()
+
+    asyncio.run(_run())
+
+
+def test_direct_download_server_ignores_range_runtime(no_range_server, tmp_path):
+    """Server returns 200 to Range requests -> keeper part wins, file still merges."""
+
+    async def _run():
+        engine = DownloadEngine(segments=4)
+        task = DownloadTask(
+            id="norange2",
+            url=no_range_server,
+            filename="video2.mp4",
+            save_path=str(tmp_path),
+            total_size=len(_NON_RANGE_PAYLOAD),
+        )
+        await engine.start(task)
+        assert task.state == DownloadState.COMPLETED
+        assert (task._range_state or {}).get("broken") is True
+        out = tmp_path / "video2.mp4"
+        assert out.read_bytes() == _NON_RANGE_PAYLOAD
+        await engine.close()
+
+    asyncio.run(_run())

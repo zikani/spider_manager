@@ -2,6 +2,8 @@
 Unit tests for BitTorrent Plugin
 """
 
+import sys
+
 import pytest
 from pathlib import Path
 from unittest.mock import Mock, AsyncMock, patch, MagicMock
@@ -261,6 +263,13 @@ class TestTorrentPluginExtendedSources:
 
     @pytest.mark.asyncio
     async def test_add_torrent_source_magnet_is_not_paused(self, tmp_path):
+        if any(
+            m == "PyQt5" or m == "PyQt6" or m.startswith(("PyQt5.", "PyQt6.", "PySide2", "PySide6"))
+            for m in sys.modules
+        ):
+            pytest.skip(
+                "libtorrent session construction crashes while Qt libraries are loaded"
+            )
         import libtorrent as lt
 
         TorrentPlugin._shared_session = None

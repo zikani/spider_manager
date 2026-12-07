@@ -8,6 +8,7 @@ Logs go to both stderr and ``~/.spider_manager/logs/spider.log`` (rotated at
 from __future__ import annotations
 
 import logging
+import os
 import sys
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -19,6 +20,16 @@ _MAX_BYTES = 5_000_000
 _BACKUP_COUNT = 5
 
 
+def _default_level() -> int:
+    """Resolve log level from SPIDER_LOG_LEVEL (e.g. DEBUG, INFO)."""
+    raw = (os.environ.get("SPIDER_LOG_LEVEL") or "").strip().upper()
+    if raw:
+        lvl = getattr(logging, raw, None)
+        if isinstance(lvl, int):
+            return lvl
+    return logging.INFO
+
+
 def _log_directory() -> Path:
     return Path.home() / ".spider_manager" / "logs"
 
@@ -27,12 +38,15 @@ def _already_configured(root: logging.Logger) -> bool:
     return any(getattr(h, "_spider_tag", None) == _HANDLER_TAG for h in root.handlers)
 
 
-def setup_logging(level: int = logging.INFO) -> None:
+def setup_logging(level: int | None = None) -> None:
     """Configure the root logger with console + rotating-file handlers.
 
     Safe to call multiple times: subsequent calls only adjust the level and
-    do not attach duplicate handlers.
+    do not attach duplicate handlers. When ``level`` is None the level is read
+    from the ``SPIDER_LOG_LEVEL`` environment variable (default INFO).
     """
+    if level is None:
+        level = _default_level()
     root = logging.getLogger()
     root.setLevel(level)
 

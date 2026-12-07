@@ -24,6 +24,18 @@ if (
 if str(BASE_DIR) not in sys.path:
     sys.path.insert(0, str(BASE_DIR))
 
+if __name__ == "__main__" and "--native-host" not in sys.argv[1:]:
+    # libtorrent's session constructor crashes with an access violation
+    # once Qt6 libraries are loaded, so the shared torrent session must be
+    # created before the PyQt6 imports below. No-op if libtorrent is
+    # missing or session creation fails.
+    try:
+        from plugins.torrent_plugin import TorrentPlugin
+
+        TorrentPlugin.prewarm_session()
+    except Exception:
+        pass
+
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtGui import QIcon
 from qasync import QEventLoop
@@ -161,6 +173,12 @@ def main():
     async def cleanup():
         await ipc_handler.stop()
         await queue.shutdown()
+        try:
+            from plugins.torrent_plugin import TorrentPlugin
+
+            TorrentPlugin.shutdown_session()
+        except Exception:
+            pass
 
     app.aboutToQuit.connect(lambda: asyncio.create_task(cleanup()))
 

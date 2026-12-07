@@ -215,6 +215,7 @@ class DownloadTask:
     retry_count: int = 0
 
     expected_checksum: str = ""
+    accepts_ranges: bool = True
 
     category: str = "Other"
     referrer: str = ""
@@ -1096,10 +1097,16 @@ class DownloadEngine:
         h = dict(headers or {})
 
         head_exc: Exception | None = None
+        head_result: dict | None = None
         try:
             async with session.head(url, headers=h, allow_redirects=True, proxy=proxy) as resp:
                 if resp.status < 400:
-                    return self._parse_probe_response(resp, str(resp.url))
+                    head_result = self._parse_probe_response(resp, str(resp.url))
+                    if "bytes" in resp.headers.get("Accept-Ranges", ""):
+                        return head_result
+                    # HEAD succeeded but didn't advertise range support —
+                    # verify with a ranged GET before trusting it, since some
+                    # servers only advertise Accept-Ranges on GET responses.
         except Exception as e:
             head_exc = e
             log.debug("HEAD failed for %s (%s), falling back to GET probe", url, e)
@@ -1126,6 +1133,13 @@ class DownloadEngine:
                     return await wreq_probe(url, headers=headers, proxy=proxy)
                 except Exception as wreq_exc:
                     log.debug("[probe] wreq fallback failed for %s: %s", url, wreq_exc)
+            if head_result is not None:
+                log.debug(
+                    "GET range probe failed for %s (%s); using HEAD result",
+                    url,
+                    get_exc,
+                )
+                return head_result
             raise get_exc
 
     @staticmethod
@@ -1301,7 +1315,7 @@ class DownloadEngine:
             return [DownloadSegment(0, 0, 0, temp_path=os.path.join(temp_dir, f"{task.id}.part0"))]
 
         n = self.segments
-        if size < MIN_SEGMENT_BYTES:
+        if not task.accepts_ranges or size < MIN_SEGMENT_BYTES:
             n = 1
         else:
             max_segs = max(1, size // MIN_SEGMENT_BYTES)
@@ -1329,6 +1343,27 @@ class DownloadEngine:
             return pm.get_temp_path()
         except (ImportError, KeyError, AttributeError, OSError):
             return task.save_path
+
+    @staticmethod
+    def _range_state(task: DownloadTask) -> dict:
+        """Per-task state tracking servers that ignore HTTP Range requests."""
+        st = getattr(task, "_range_state", None)
+        if st is None:
+            st = {"broken": False, "keeper": -1}
+            task._range_state = st
+        return st
+
+    @staticmethod
+    def _range_state_aborted(state: dict, seg_index: int) -> bool:
+        """True when range support is broken and this segment is not the keeper."""
+        return bool(state.get("broken")) and seg_index != state.get("keeper", -1)
+
+    @staticmethod
+    def _note_range_response(state: dict, seg_index: int, status: int, range_requested: bool) -> None:
+        """Record a 200 response to a Range request; first responder becomes keeper."""
+        if status == 200 and range_requested and not state.get("broken"):
+            state["broken"] = True
+            state["keeper"] = seg_index
 
     async def _run_direct(self, task: DownloadTask):
         """Full direct-download pipeline: plan → parallel segments → merge → verify."""
@@ -1360,7 +1395,8 @@ class DownloadEngine:
                 return
 
             incomplete = [s for s in task.segments if not s.complete]
-            if incomplete and task.total_size > 0:
+            range_broken = bool((getattr(task, "_range_state", None) or {}).get("broken"))
+            if incomplete and task.total_size > 0 and not range_broken:
                 task.state = DownloadState.ERROR
                 task.error = f"{len(incomplete)} segment(s) incomplete"
                 return
@@ -1390,6 +1426,10 @@ class DownloadEngine:
     ):
         """Download one byte-range segment with retry and partial-resume."""
         if seg.complete:
+            return
+
+        range_state = self._range_state(task)
+        if self._range_state_aborted(range_state, seg.index):
             return
 
         os.makedirs(os.path.dirname(seg.temp_path) or ".", exist_ok=True)
@@ -1449,6 +1489,12 @@ class DownloadEngine:
                         seg.complete = True
                         return
 
+                    self._note_range_response(
+                        range_state, seg.index, resp.status, "Range" in headers
+                    )
+                    if self._range_state_aborted(range_state, seg.index):
+                        return
+
                     write_mode = "ab" if already > 0 and resp.status == 206 else "wb"
                     if write_mode == "wb":
                         seg.downloaded = 0
@@ -1456,6 +1502,8 @@ class DownloadEngine:
                     async with aiofiles.open(seg.temp_path, write_mode) as f:
                         async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
                             if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+                                return
+                            if self._range_state_aborted(range_state, seg.index):
                                 return
                             await f.write(chunk)
                             await self.speed_limiter.consume(len(chunk))
@@ -1527,10 +1575,14 @@ class DownloadEngine:
         headers: dict[str, str],
         proxy: str | None,
         already: int = 0,
-    ) -> None:
+        range_state: dict | None = None,
+    ) -> int:
         """Stream one byte-range segment using Ghost-Downloader-3's wreq client."""
         if not WREQ_AVAILABLE or wreq_stream_download is None:
             raise RuntimeError("wreq streaming helper unavailable")
+
+        if range_state is None:
+            range_state = self._range_state(task)
 
         os.makedirs(os.path.dirname(seg.temp_path) or ".", exist_ok=True)
         write_mode = "ab" if (already > 0 and seg.end > 0) else "wb"
@@ -1556,16 +1608,27 @@ class DownloadEngine:
                 timeout=READ_TIMEOUT,
                 source_user_agent=task.source_user_agent,
                 client_profile=task.client_profile or None,
-                should_stop=lambda: task.state in (DownloadState.PAUSED, DownloadState.CANCELLED),
+                should_stop=lambda: task.state
+                in (DownloadState.PAUSED, DownloadState.CANCELLED)
+                or self._range_state_aborted(range_state, seg.index),
             )
 
         if status == 416:
             seg.complete = True
-            return
+            return status
         if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
-            return
+            return status
+        self._note_range_response(
+            range_state,
+            seg.index,
+            status,
+            any(k.lower() == "range" for k in headers),
+        )
+        if self._range_state_aborted(range_state, seg.index):
+            return status
         if seg.expected_bytes == 0 or seg.downloaded >= seg.expected_bytes:
             seg.complete = True
+        return status
 
     async def _merge_and_verify(self, task: DownloadTask):
         """Concatenate segment temp files, move to final path, verify checksum."""
@@ -1580,8 +1643,30 @@ class DownloadEngine:
             # Use larger buffer for better performance
             MERGE_CHUNK_SIZE = CHUNK_SIZE * 8  # 1MB chunks
 
+            range_state = getattr(task, "_range_state", None) or {}
+            ordered = sorted(task.segments, key=lambda s: s.index)
+            if range_state.get("broken"):
+                # The server ignored Range requests, so each finished part
+                # holds a full copy of the file — merge means keeping the
+                # keeper segment's part instead of concatenating.
+                keeper_idx = range_state.get("keeper", -1)
+                ordered = [s for s in ordered if s.index == keeper_idx and s.complete]
+                if not ordered and task.total_size > 0:
+                    ordered = [
+                        s
+                        for s in sorted(task.segments, key=lambda s: s.index)
+                        if s.complete
+                        and os.path.exists(s.temp_path)
+                        and os.path.getsize(s.temp_path) == task.total_size
+                    ][:1]
+                if not ordered:
+                    raise RuntimeError(
+                        "Server does not support range requests and no complete "
+                        "segment was produced"
+                    )
+
             async with aiofiles.open(temp_out_path, "wb") as out:
-                for seg in sorted(task.segments, key=lambda s: s.index):
+                for seg in ordered:
                     if not os.path.exists(seg.temp_path):
                         if seg.expected_bytes > 0:
                             log.warning("Missing segment file: %s", seg.temp_path)
@@ -1596,6 +1681,9 @@ class DownloadEngine:
                                 break
                             await out.write(data)
                     _safe_remove(seg.temp_path)
+                if range_state.get("broken"):
+                    for s in task.segments:
+                        _safe_remove(s.temp_path)
 
             if task.total_size > 0:
                 actual = os.path.getsize(temp_out_path)
@@ -2513,7 +2601,11 @@ class DownloadEngine:
         if probe_size > 0:
             task.total_size = max(task.total_size, probe_size)
 
+        range_state = {"broken": False, "keeper": -1}
+
         async def _dl_one(seg: DownloadSegment) -> None:
+            if self._range_state_aborted(range_state, seg.index):
+                return
             seg_headers = dict(headers)
             already = 0
             if os.path.exists(seg.temp_path):
@@ -2535,15 +2627,26 @@ class DownloadEngine:
                     headers=seg_headers,
                     proxy=proxy,
                     already=already,
+                    range_state=range_state,
                 )
             else:
                 session = await self._get_session()
                 async with session.get(url, headers=seg_headers, proxy=proxy) as resp:
                     resp.raise_for_status()
+                    if resp.status == 416:
+                        seg.complete = True
+                        return
+                    self._note_range_response(
+                        range_state, seg.index, resp.status, "Range" in seg_headers
+                    )
+                    if self._range_state_aborted(range_state, seg.index):
+                        return
                     write_mode = "ab" if already > 0 and resp.status == 206 else "wb"
                     async with aiofiles.open(seg.temp_path, write_mode) as f:
                         async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
                             if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+                                return
+                            if self._range_state_aborted(range_state, seg.index):
                                 return
                             await f.write(chunk)
                             await self.speed_limiter.consume(len(chunk))
@@ -2556,8 +2659,25 @@ class DownloadEngine:
             await asyncio.gather(*[_dl_one(s) for s in segs])
             if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
                 return
+            ordered = sorted(segs, key=lambda s: s.index)
+            if range_state["broken"]:
+                # Server ignored Range requests — each finished part holds the
+                # whole track, so keep only the keeper segment's part.
+                keeper_idx = range_state["keeper"]
+                ordered = [
+                    s
+                    for s in ordered
+                    if s.index == keeper_idx
+                    and os.path.exists(s.temp_path)
+                    and os.path.getsize(s.temp_path) > 0
+                ]
+                if not ordered:
+                    raise RuntimeError(
+                        "Track server does not support range requests and no "
+                        "complete segment was produced"
+                    )
             async with aiofiles.open(out_path, "wb") as out:
-                for seg in sorted(segs, key=lambda s: s.index):
+                for seg in ordered:
                     if not os.path.exists(seg.temp_path):
                         continue
                     async with aiofiles.open(seg.temp_path, "rb") as part:
@@ -2566,6 +2686,11 @@ class DownloadEngine:
                             if not buf:
                                 break
                             await out.write(buf)
+            if probe_size > 0 and os.path.getsize(out_path) != probe_size:
+                raise RuntimeError(
+                    f"Track size mismatch after merge: expected {probe_size:,} B, "
+                    f"got {os.path.getsize(out_path):,} B for {out_path}"
+                )
         finally:
             if task.state not in (DownloadState.PAUSED,):
                 for s in segs:
@@ -2925,6 +3050,13 @@ class DownloadEngine:
                 task.torrent_trackers = list(basic["tr"])
             if basic.get("dn") and task.filename in ("", "torrent_download", "download"):
                 task.filename = sanitize_filename(basic["dn"])
+            log.debug(
+                "[torrent] magnet parsed for task %s: info_hash=%r trackers=%d dn=%r",
+                task.id,
+                task.torrent_info_hash,
+                len(task.torrent_trackers),
+                basic.get("dn"),
+            )
 
         os.makedirs(task.save_path, exist_ok=True)
 
@@ -2948,6 +3080,16 @@ class DownloadEngine:
             topts = task.headers["torrent_options"]
             if isinstance(topts, dict):
                 ctx.extra.update(topts)
+
+        log.debug(
+            "[torrent] starting download_torrent for task %s: url=%r save_path=%r "
+            "selected_files=%s torrent_extras=%s",
+            task.id,
+            task.url,
+            task.save_path,
+            ctx.extra.get("selected_files"),
+            {k: v for k, v in ctx.extra.items() if k != "headers"},
+        )
 
         def _on_handle(handle):
             self._torrent_handles[task.id] = handle

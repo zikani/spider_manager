@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import (
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
 
-from qasync import asyncSlot
+from qasync import asyncSlot, asyncWrap
 
 from config import settings as app_settings
 from core.download_engine import DownloadEngine
@@ -28,8 +28,11 @@ from core.queue_manager import QueueManager
 from ui.download_bridge import DownloadBridge
 from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 from utils.file_utils import sanitize_filename
+from utils.logger import get_logger
 from utils.mime_detector import category_from_metadata
 from utils.url_parser import extract_filename
+
+log = get_logger(__name__)
 
 
 class AddDownloadDialog(FramelessDialog):
@@ -233,6 +236,7 @@ class AddDownloadDialog(FramelessDialog):
 
         # ── Torrent / Magnet detection ──
         if self._is_torrent_url(url):
+            log.debug("[AddDownload] detect: torrent/magnet url=%r", url)
             import asyncio as _asyncio
             import humanize
             from plugins.torrent_plugin import TorrentPlugin, parse_magnet_uri_basic
@@ -243,8 +247,15 @@ class AddDownloadDialog(FramelessDialog):
             self.torrent_options_btn.setVisible(True)
 
             is_magnet = url.lower().startswith("magnet:")
+            log.debug("[AddDownload] detect: is_magnet=%s", is_magnet)
             if is_magnet:
                 basic = parse_magnet_uri_basic(url)
+                log.debug(
+                    "[AddDownload] magnet parsed: dn=%r info_hash=%r trackers=%d",
+                    basic.get("dn"),
+                    basic.get("info_hash"),
+                    len(basic.get("tr") or []),
+                )
                 self._torrent_meta = {
                     "name": basic.get("dn") or "",
                     "info_hash": basic.get("info_hash") or "",
@@ -273,6 +284,11 @@ class AddDownloadDialog(FramelessDialog):
                 ctx = PluginContext.from_settings()
                 timeout = 12.0 if not is_magnet else 10.0
                 meta = await _asyncio.wait_for(plugin.get_metadata(url, ctx), timeout=timeout)
+                log.debug("[AddDownload] torrent metadata result: %s", {
+                    k: (len(v) if isinstance(v, list) else v)
+                    for k, v in (meta or {}).items()
+                    if k != "files"
+                } | {"files": len((meta or {}).get("files") or [])})
                 if meta and (meta.get("name") or meta.get("files")):
                     self._torrent_meta = meta
                     if meta.get("name") and not self.name_edit.text().strip():
@@ -309,7 +325,8 @@ class AddDownloadDialog(FramelessDialog):
                         msg.append(f"{len(self._torrent_meta['trackers'])} tracker(s)")
                     msg.append("Full metadata will resolve on download")
                     self.stream_status_label.setText(" • ".join(msg))
-            except Exception:
+            except Exception as exc:
+                log.debug("[AddDownload] torrent metadata probe failed: %s", exc)
                 self.stream_status_label.setStyleSheet("color: #d29922; font-size: 11px;")
                 self.stream_status_label.setText(
                     "Torrent/magnet queued mode ready — metadata will resolve from peers on start."
@@ -390,10 +407,10 @@ class AddDownloadDialog(FramelessDialog):
         try:
             url = normalize_url(raw)
         except UnsupportedProtocolError as e:
-            FramelessMessageBox.warning(self, "Unsupported URL", str(e))
+            await asyncWrap(FramelessMessageBox.warning, self, "Unsupported URL", str(e))
             return
         except ValueError as e:
-            FramelessMessageBox.warning(self, "Invalid URL", str(e))
+            await asyncWrap(FramelessMessageBox.warning, self, "Invalid URL", str(e))
             return
 
         save_path = self.path_edit.text().strip() or app_settings.get_download_directory()
@@ -403,6 +420,7 @@ class AddDownloadDialog(FramelessDialog):
         url_lower = url.lower()
         is_magnet = url_lower.startswith("magnet:")
         is_torrent = self._is_torrent_url(url)
+        log.debug("[AddDownload] add: url=%r is_magnet=%s is_torrent=%s", url, is_magnet, is_torrent)
 
         if is_magnet or is_torrent:
             from plugins.torrent_plugin import TorrentPlugin, parse_magnet_uri_basic
@@ -410,6 +428,7 @@ class AddDownloadDialog(FramelessDialog):
             import asyncio as _asyncio
 
             meta = dict(self._torrent_meta or {})
+            log.debug("[AddDownload] cached torrent_meta keys=%s", sorted(meta.keys()))
             if is_magnet and not meta.get("info_hash"):
                 basic = parse_magnet_uri_basic(url)
                 meta.setdefault("name", basic.get("dn", ""))
@@ -420,8 +439,9 @@ class AddDownloadDialog(FramelessDialog):
                     plugin = TorrentPlugin()
                     ctx = PluginContext.from_settings()
                     meta = await _asyncio.wait_for(plugin.get_metadata(url, ctx), timeout=10.0)
-                except Exception:
-                    pass
+                    log.debug("[AddDownload] fetched torrent metadata: name=%r files=%d", meta.get("name"), len(meta.get("files") or []))
+                except Exception as exc:
+                    log.debug("[AddDownload] torrent metadata fetch failed: %s", exc)
 
             extracted = extract_filename(url)
             if extracted.lower().endswith(".torrent") and len(extracted) > 8:
@@ -453,9 +473,11 @@ class AddDownloadDialog(FramelessDialog):
                     if it.checkState() == Qt.CheckState.Checked:
                         sel.append(int(it.data(Qt.ItemDataRole.UserRole)))
                 task.torrent_selected_files = sel
+                log.debug("[AddDownload] torrent_selected_files=%s", sel)
 
             if self._torrent_options:
                 task.headers["torrent_options"] = dict(self._torrent_options)
+                log.debug("[AddDownload] torrent_options=%s", self._torrent_options)
 
             def _pc(t):
                 self._bridge.task_progress.emit(t.id)
@@ -501,7 +523,8 @@ class AddDownloadDialog(FramelessDialog):
                 except Exception as e:
                     err_msg = str(e)
                     if "sign in to confirm" in err_msg.lower() or "not a bot" in err_msg.lower():
-                        FramelessMessageBox.warning(
+                        await asyncWrap(
+                            FramelessMessageBox.warning,
                             self,
                             "YouTube Verification Required",
                             f"{err_msg}\n\n"
@@ -583,7 +606,7 @@ class AddDownloadDialog(FramelessDialog):
         try:
             meta = await self._engine.probe(url)
         except Exception as e:
-            FramelessMessageBox.warning(self, "Probe failed", str(e))
+            await asyncWrap(FramelessMessageBox.warning, self, "Probe failed", str(e))
             self.ok_btn.setEnabled(True)
             return
 
@@ -624,6 +647,7 @@ class AddDownloadDialog(FramelessDialog):
             task.stream_type = "dash"
             task.stream_manifest_url = meta["url"]
         task.total_size = int(meta.get("size") or 0)
+        task.accepts_ranges = bool(meta.get("accepts_ranges", True))
 
         def _pc(t):
             self._bridge.task_progress.emit(t.id)

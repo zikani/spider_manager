@@ -20,7 +20,7 @@ from PyQt6.QtWidgets import (
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
 
-from qasync import asyncSlot
+from qasync import asyncSlot, asyncWrap
 
 from config import settings as app_settings
 from config.constants import DownloadState, APP_NAME, APP_VERSION
@@ -845,7 +845,7 @@ class SpiderMainWindow(QMainWindow):
             from ui.dialogs.add_download import AddDownloadDialog
 
             dlg = AddDownloadDialog(dlg_parent, self._engine, self._queue, self._bridge)
-            if dlg.exec() == AddDownloadDialog.DialogCode.Accepted:
+            if await asyncWrap(dlg.exec) == AddDownloadDialog.DialogCode.Accepted:
                 added_task = getattr(dlg, "added_task", None)
                 if added_task and getattr(added_task, "download_mode", "") == "torrent":
                     prog_dlg = DownloadProgressDialog(
@@ -874,6 +874,17 @@ class SpiderMainWindow(QMainWindow):
                 url
             ) or YtDlpPlugin.is_streaming_url(url)
 
+            from utils.logger import get_logger
+
+            log = get_logger(__name__)
+            log.debug(
+                "[NewDownload] url=%r is_magnet=%s is_torrent=%s is_streaming=%s",
+                url,
+                is_magnet,
+                is_torrent,
+                is_streaming,
+            )
+
             # Detect magnet/torrent URLs (including local .torrent files & bare info-hashes) and route to torrent handler
             if is_magnet or is_torrent:
                 torrent_info = {}
@@ -886,6 +897,7 @@ class SpiderMainWindow(QMainWindow):
                         "trackers": list(basic.get("tr", [])),
                         "name": basic.get("dn", ""),
                     }
+                    log.debug("[TorrentRoute] magnet parsed: %s", torrent_info)
                     if basic.get("dn"):
                         probed_name = basic["dn"]
                     elif basic.get("info_hash"):
@@ -895,6 +907,11 @@ class SpiderMainWindow(QMainWindow):
                         t_plugin = TorrentPlugin()
                         ctx = PluginContext.from_settings()
                         meta = await asyncio.wait_for(t_plugin.get_metadata(url, ctx), timeout=6.0)
+                        log.debug("[NewDownload] torrent metadata: %s", {
+                            k: (len(v) if isinstance(v, list) else v)
+                            for k, v in (meta or {}).items()
+                            if k != "files"
+                        } | {"files": len((meta or {}).get("files") or [])} if meta else None)
                         if meta:
                             torrent_info = dict(meta)
                             if meta.get("name"):
@@ -913,7 +930,7 @@ class SpiderMainWindow(QMainWindow):
                     stream_type="magnet" if is_magnet else "torrent",
                     torrent_info=torrent_info,
                 )
-                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+                if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
                     protocol_options = info.get("protocol_options") or getattr(
                         dlg, "protocol_options", None
@@ -968,7 +985,7 @@ class SpiderMainWindow(QMainWindow):
                     formats=probed_formats,
                     duration_sec=probed_duration,
                 )
-                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+                if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
                     await self._handle_streaming_download_with_queue(
                         url,
@@ -1006,7 +1023,7 @@ class SpiderMainWindow(QMainWindow):
                     stream_type="torrent",
                     torrent_info=torrent_info,
                 )
-                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+                if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
                     protocol_options = info.get("protocol_options") or getattr(
                         dlg, "protocol_options", None
@@ -1026,7 +1043,7 @@ class SpiderMainWindow(QMainWindow):
                 return
 
             dlg = DownloadFileInfoDialog(dlg_parent, url, filename, size)
-            if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+            if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
                 info = dlg.get_info()
                 task = self._queue.create_task(
                     url=url,
@@ -1036,6 +1053,7 @@ class SpiderMainWindow(QMainWindow):
                 )
 
                 task.total_size = size
+                task.accepts_ranges = bool(meta.get("accepts_ranges", True))
 
                 def _pc(t):
                     self._bridge.task_progress.emit(t.id)
@@ -1057,7 +1075,12 @@ class SpiderMainWindow(QMainWindow):
                 self._show_progress_dialog(prog_dlg, detached=detached)
 
         except Exception as e:
-            FramelessMessageBox.warning(dlg_parent, "Error", f"Failed to probe URL: {str(e)}")
+            await asyncWrap(
+                FramelessMessageBox.warning,
+                dlg_parent,
+                "Error",
+                f"Failed to probe URL: {str(e)}",
+            )
 
     def _on_clipboard_url(self, url: str):
         self._open_add_download(initial_url=url, detached=True)
@@ -1070,6 +1093,14 @@ class SpiderMainWindow(QMainWindow):
     @pyqtSlot(dict)
     def _on_intercepted_download_slot(self, download_info: dict):
         """Slot for handling intercepted downloads from browser extension."""
+        from utils.logger import get_logger
+
+        get_logger(__name__).info(
+            f"Intercepted download received: url={str(download_info.get('url'))[:200]!r} "
+            f"filename={download_info.get('filename')!r} "
+            f"stream_type={download_info.get('stream_type')!r} "
+            f"download_mode={download_info.get('download_mode')!r}"
+        )
         url = download_info.get("url")
         filename = download_info.get("filename")
         referrer = download_info.get("referrer", "")
@@ -1194,6 +1225,7 @@ class SpiderMainWindow(QMainWindow):
                         "trackers": list(basic.get("tr", [])),
                         "name": basic.get("dn", ""),
                     }
+                    log.debug("[TorrentRoute] magnet parsed: %s", torrent_info)
                     if basic.get("dn") and (
                         not filename or filename in ("download", "torrent_download")
                     ):
@@ -1209,6 +1241,11 @@ class SpiderMainWindow(QMainWindow):
                         meta = await asyncio.wait_for(
                             torrent_plugin.get_metadata(url, ctx), timeout=6.0
                         )
+                        log.debug("[Intercepted] torrent metadata: %s", {
+                            k: (len(v) if isinstance(v, list) else v)
+                            for k, v in (meta or {}).items()
+                            if k != "files"
+                        } | {"files": len((meta or {}).get("files") or [])} if meta else None)
                         if meta:
                             torrent_info = dict(meta)
                             if meta.get("name") and (
@@ -1229,7 +1266,7 @@ class SpiderMainWindow(QMainWindow):
                     stream_type="magnet" if is_magnet else "torrent",
                     torrent_info=torrent_info,
                 )
-                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+                if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
                     protocol_options = info.get("protocol_options") or getattr(
                         dlg, "protocol_options", None
@@ -1296,7 +1333,7 @@ class SpiderMainWindow(QMainWindow):
                     duration_sec=probed_duration,
                     selected_quality=extra_meta.get("selected_quality", ""),
                 )
-                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+                if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
                     await self._handle_streaming_download_with_queue(
                         url,
@@ -1323,7 +1360,7 @@ class SpiderMainWindow(QMainWindow):
             if is_ftp or ftp_can_handle:
                 log.info("Routing to FTP download handler")
                 dlg = DownloadFileInfoDialog(None, url, filename or "ftp_download", 0)
-                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+                if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
                     await self._handle_plugin_download(
                         url,
@@ -1340,12 +1377,21 @@ class SpiderMainWindow(QMainWindow):
             # Handle direct HTTP downloads
             log.info("Routing to direct HTTP download handler")
             await self._handle_direct_download(
-                url, filename, save_path, referrer, headers, detached=True
+                url,
+                filename,
+                save_path,
+                referrer,
+                headers,
+                detached=True,
+                instant_dialog=True,
             )
 
         except Exception as e:
-            FramelessMessageBox.warning(
-                None, "Error", f"Failed to handle intercepted download: {str(e)}"
+            await asyncWrap(
+                FramelessMessageBox.warning,
+                None,
+                "Error",
+                f"Failed to handle intercepted download: {str(e)}",
             )
 
     async def _handle_plugin_download(
@@ -1370,7 +1416,12 @@ class SpiderMainWindow(QMainWindow):
             plugin = registry.find(url)
 
             if not plugin:
-                FramelessMessageBox.warning(dlg_parent, "Error", f"No plugin found for URL: {url}")
+                await asyncWrap(
+                    FramelessMessageBox.warning,
+                    dlg_parent,
+                    "Error",
+                    f"No plugin found for URL: {url}",
+                )
                 return
 
             # Use provided category or default based on protocol
@@ -1409,8 +1460,11 @@ class SpiderMainWindow(QMainWindow):
             self._show_progress_dialog(prog_dlg, detached=detached)
 
         except Exception as e:
-            FramelessMessageBox.warning(
-                dlg_parent, "Error", f"Failed to handle plugin download: {str(e)}"
+            await asyncWrap(
+                FramelessMessageBox.warning,
+                dlg_parent,
+                "Error",
+                f"Failed to handle plugin download: {str(e)}",
             )
 
     async def _handle_direct_download(
@@ -1421,14 +1475,35 @@ class SpiderMainWindow(QMainWindow):
         referrer: str,
         headers: dict,
         detached: bool = False,
+        instant_dialog: bool = False,
     ):
         """Handle direct HTTP download by showing dialog and adding to queue."""
         dlg_parent = None if detached else self
+        probe_task = None
         try:
-            meta = await self._engine.probe(url, headers=headers)
-            size = int(meta.get("size", 0))
-            ctype = (meta.get("content_type") or "").lower()
-            probed_name = meta.get("filename") or filename or "download"
+            if instant_dialog:
+                # Show the dialog immediately and probe in the background so a
+                # slow/failed probe can't block or swallow the intercepted link.
+                from utils.logger import get_logger
+
+                get_logger(__name__).info(
+                    f"Direct download: showing dialog immediately for {url[:160]!r}, "
+                    "probing in background"
+                )
+                probe_task = asyncio.ensure_future(
+                    asyncio.wait_for(
+                        self._engine.probe(url, headers=headers), timeout=15.0
+                    )
+                )
+                meta = {}
+                size = 0
+                ctype = ""
+                probed_name = filename or "download"
+            else:
+                meta = await self._engine.probe(url, headers=headers)
+                size = int(meta.get("size", 0))
+                ctype = (meta.get("content_type") or "").lower()
+                probed_name = meta.get("filename") or filename or "download"
             if (
                 bool(meta.get("is_torrent"))
                 or "bittorrent" in ctype
@@ -1444,7 +1519,7 @@ class SpiderMainWindow(QMainWindow):
                     stream_type="torrent",
                     torrent_info=torrent_info,
                 )
-                if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+                if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
                     protocol_options = info.get("protocol_options") or getattr(
                         dlg, "protocol_options", None
@@ -1464,8 +1539,53 @@ class SpiderMainWindow(QMainWindow):
                 return
 
             dlg = DownloadFileInfoDialog(dlg_parent, url, filename, size)
-            if dlg.exec() == DownloadFileInfoDialog.DialogCode.Accepted:
+            if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
                 info = dlg.get_info()
+
+                if probe_task is not None:
+                    try:
+                        meta = await probe_task
+                        from utils.logger import get_logger
+
+                        get_logger(__name__).info(
+                            f"Background probe finished for {url[:160]!r}: "
+                            f"size={meta.get('size')} filename={meta.get('filename')!r} "
+                            f"is_torrent={meta.get('is_torrent')}"
+                        )
+                        size = int(meta.get("size", 0) or 0)
+                        ctype = (meta.get("content_type") or "").lower()
+                        probed_name = meta.get("filename") or filename or "download"
+                    except Exception as probe_exc:
+                        from utils.logger import get_logger
+
+                        get_logger(__name__).warning(
+                            f"Background probe failed for {url[:160]!r}: {probe_exc}"
+                        )
+                        meta = {}
+                        size = 0
+                        ctype = ""
+                        probed_name = filename or "download"
+                    if (
+                        bool(meta.get("is_torrent"))
+                        or "bittorrent" in ctype
+                        or probed_name.lower().endswith(".torrent")
+                    ):
+                        torrent_info = dict(meta.get("torrent_info") or {})
+                        await self._handle_torrent_download_with_queue(
+                            url,
+                            info["filename"],
+                            info["save_path"],
+                            referrer,
+                            headers,
+                            protocol_options=info.get("protocol_options")
+                            or getattr(dlg, "protocol_options", None),
+                            selected_files=info.get("selected_files"),
+                            torrent_info=info.get("torrent_info") or torrent_info,
+                            total_size=info.get("size_bytes", size),
+                            detached=detached,
+                        )
+                        return
+
                 task = self._queue.create_task(
                     url=url,
                     filename=info["filename"],
@@ -1476,6 +1596,7 @@ class SpiderMainWindow(QMainWindow):
                 )
 
                 task.total_size = size
+                task.accepts_ranges = bool(meta.get("accepts_ranges", True))
                 task.source_user_agent = str(
                     (headers or {}).get("User-Agent") or (headers or {}).get("user-agent") or ""
                 )
@@ -1496,10 +1617,15 @@ class SpiderMainWindow(QMainWindow):
                 prog_dlg = DownloadProgressDialog(dlg_parent, task, self._bridge, self._queue)
                 prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
                 self._show_progress_dialog(prog_dlg, detached=detached)
+            elif probe_task is not None:
+                probe_task.cancel()
 
         except Exception as e:
-            FramelessMessageBox.warning(
-                dlg_parent, "Error", f"Failed to handle direct download: {str(e)}"
+            await asyncWrap(
+                FramelessMessageBox.warning,
+                dlg_parent,
+                "Error",
+                f"Failed to handle direct download: {str(e)}",
             )
 
     async def _handle_streaming_download_with_queue(
@@ -1580,7 +1706,8 @@ class SpiderMainWindow(QMainWindow):
             self._show_progress_dialog(prog_dlg, detached=detached)
 
         except Exception as e:
-            FramelessMessageBox.warning(
+            await asyncWrap(
+                FramelessMessageBox.warning,
                 dlg_parent,
                 "Streaming Download Error",
                 f"Failed to queue streaming download: {str(e)}",
@@ -1601,6 +1728,17 @@ class SpiderMainWindow(QMainWindow):
     ):
         """Handle torrent/magnet download through the download queue."""
         dlg_parent = None if detached else self
+        from utils.logger import get_logger
+
+        log = get_logger(__name__)
+        log.debug(
+            "[TorrentQueue] queue torrent: url=%r filename=%r save_path=%r selected_files=%s options=%s",
+            url,
+            filename,
+            save_path,
+            selected_files,
+            protocol_options,
+        )
         try:
             from config.settings import get_download_directory
             from plugins.torrent_plugin import parse_magnet_uri_basic
@@ -1623,6 +1761,13 @@ class SpiderMainWindow(QMainWindow):
             task.torrent_info_hash = str(t_info.get("info_hash") or "")
             task.torrent_files = list(t_info.get("files") or [])
             task.torrent_trackers = list(t_info.get("trackers") or [])
+            log.debug(
+                "[TorrentQueue] task configured: info_hash=%r files=%d trackers=%d size=%d",
+                task.torrent_info_hash,
+                len(task.torrent_files),
+                len(task.torrent_trackers),
+                task.total_size,
+            )
             if selected_files:
                 task.torrent_selected_files = [int(i) for i in selected_files]
 
@@ -1655,8 +1800,11 @@ class SpiderMainWindow(QMainWindow):
             self._show_progress_dialog(prog_dlg, detached=detached)
 
         except Exception as e:
-            FramelessMessageBox.warning(
-                dlg_parent, "Torrent Download Error", f"Failed to queue torrent download: {str(e)}"
+            await asyncWrap(
+                FramelessMessageBox.warning,
+                dlg_parent,
+                "Torrent Download Error",
+                f"Failed to queue torrent download: {str(e)}",
             )
 
     async def _handle_streaming_download(
@@ -1704,19 +1852,24 @@ class SpiderMainWindow(QMainWindow):
             with concurrent.futures.ThreadPoolExecutor() as executor:
                 await asyncio.get_event_loop().run_in_executor(executor, run_ytdlp)
 
-            FramelessMessageBox.information(
-                self, "Download Complete", "Streaming download completed successfully."
+            await asyncWrap(
+                FramelessMessageBox.information,
+                self,
+                "Download Complete",
+                "Streaming download completed successfully.",
             )
 
         except ImportError:
-            FramelessMessageBox.warning(
+            await asyncWrap(
+                FramelessMessageBox.warning,
                 self,
                 "Missing Dependency",
                 "yt-dlp is not installed. Streaming downloads require yt-dlp.\n\nInstall it with: pip install yt-dlp",
             )
             await self._handle_direct_download(url, filename, save_path, referrer, headers)
         except Exception as e:
-            FramelessMessageBox.warning(
+            await asyncWrap(
+                FramelessMessageBox.warning,
                 self,
                 "Streaming Download Error",
                 f"Failed to download streaming content: {str(e)}\n\nFalling back to direct download attempt.",

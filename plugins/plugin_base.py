@@ -495,6 +495,14 @@ class SpiderPlugin(ABC):
             return min(video, key=lambda f: (f.height, f.audio_bitrate))
         return max(video, key=lambda f: (f.height, f.audio_bitrate))
 
+    def preload(self) -> None:
+        """Optional synchronous warmup run once at registration time.
+
+        Called by PluginRegistry.load_defaults() at startup. Use it to
+        eagerly import heavy native dependencies so the first import
+        does not happen lazily on the download path.
+        """
+
     def on_start(self, url: str, ctx: PluginContext) -> None:
         """Called just before process(). E.g. refresh OAuth token."""
 
@@ -683,7 +691,12 @@ class PluginRegistry:
                 import importlib
 
                 mod = importlib.import_module(mod_name)
-                self.register(getattr(mod, cls_name)())
+                plugin = getattr(mod, cls_name)()
+                self.register(plugin)
+                try:
+                    plugin.preload()
+                except Exception as exc:
+                    log.debug("Plugin '%s' preload failed: %s", plugin.name, exc)
             except Exception as exc:
                 log.warning("Could not load plugin %s.%s: %s", mod_name, cls_name, exc)
 

@@ -93,7 +93,9 @@ class BrowserExtensionPlugin(SpiderPlugin):
         """Entry point for the native messaging host."""
         log_dir = os.path.expanduser("~/.spider_manager")
         os.makedirs(log_dir, exist_ok=True)
-        sys.stderr = open(os.path.join(log_dir, "host.log"), "a")
+        sys.stderr = open(
+            os.path.join(log_dir, "host.log"), "a", encoding="utf-8", errors="replace"
+        )
         sys.stderr.write(f"\n=== Native Host Started at {time.time()} ===\n")
         sys.stderr.flush()
 
@@ -109,9 +111,11 @@ class BrowserExtensionPlugin(SpiderPlugin):
                 sys.stderr.flush()
 
                 reply = {"status": "received", "url": message.get("url")}
+                sys.stderr.write(f"Connecting to app on 127.0.0.1:{cls.IPC_PORT}\n")
+                sys.stderr.flush()
                 try:
                     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                        s.settimeout(3.0)
+                        s.settimeout(10.0)
                         s.connect(("127.0.0.1", cls.IPC_PORT))
                         s.sendall(json.dumps(message).encode("utf-8"))
                         try:
@@ -130,6 +134,8 @@ class BrowserExtensionPlugin(SpiderPlugin):
                         if chunks:
                             raw_reply = b"".join(chunks).decode("utf-8", errors="replace").strip()
                             if raw_reply:
+                                sys.stderr.write(f"Reply from app: {raw_reply}\n")
+                                sys.stderr.flush()
                                 parsed_reply = json.loads(raw_reply)
                                 if isinstance(parsed_reply, dict):
                                     reply = parsed_reply
@@ -142,8 +148,10 @@ class BrowserExtensionPlugin(SpiderPlugin):
                         "Please start Spider Manager application to enable download interception.\n"
                     )
                 except socket.timeout:
-                    sys.stderr.write(f"ERROR: Connection timeout to port {cls.IPC_PORT}\n")
-                    sys.stderr.write("Spider Manager may be busy or not responding.\n")
+                    sys.stderr.write(
+                        f"ERROR: No reply from app within 10s on port {cls.IPC_PORT} "
+                        "(app may be busy or the message was dropped)\n"
+                    )
                 except OSError as e:
                     sys.stderr.write(
                         f"ERROR: Network error connecting to port {cls.IPC_PORT}: {e}\n"
@@ -217,7 +225,17 @@ class ExtensionIPCHandler:
 
     async def handle_client(self, reader, writer):
         try:
-            data = await reader.read(8192)
+            # The native host sends the full JSON then half-closes; read until EOF
+            # so large messages (cookies + headers) aren't truncated at 8 KB.
+            chunks = []
+            total = 0
+            while total < 8 * 1024 * 1024:
+                chunk = await reader.read(8192)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                total += len(chunk)
+            data = b"".join(chunks)
             if not data:
                 log.debug("No data received from extension client")
                 return
@@ -230,6 +248,10 @@ class ExtensionIPCHandler:
                 return
 
             msg_type = message.get("type")
+            log.info(
+                f"IPC message from extension: type={msg_type!r} "
+                f"url={str(message.get('url'))[:160]!r} bytes={len(data)}"
+            )
 
             if msg_type == "GET_QUALITIES":
                 response = await self._handle_get_qualities(message.get("url"))
@@ -247,7 +269,7 @@ class ExtensionIPCHandler:
                 return
 
             if msg_type == "CANCEL_ITEM":
-                response = self._handle_cancel_item(message.get("id"))
+                response = await self._handle_cancel_item(message.get("id"))
                 await self._send_response(writer, response)
                 return
 
@@ -294,6 +316,7 @@ class ExtensionIPCHandler:
                 import html
 
                 url = _clean_raw_source(html.unescape(url))
+                log.info(f"IPC download URL after clean/unescape: {url[:200]!r}")
 
                 from_hash = _extract_bare_magnet_uri(url)
                 if from_hash is not None:
@@ -680,7 +703,7 @@ class ExtensionIPCHandler:
         """Return current queue and history status."""
         try:
             queue = []
-            tasks = self.queue_manager.get_all_tasks()
+            tasks = self.queue_manager.all_tasks
             for task in tasks:
                 state_str = getattr(task.state, "value", str(task.state))
                 created = task.created_at
@@ -714,14 +737,14 @@ class ExtensionIPCHandler:
             log.error(f"Error getting queue status: {e}")
             return {"queue": [], "history": [], "queueLength": 0, "running": False}
 
-    def _handle_cancel_item(self, item_id: str) -> dict:
+    async def _handle_cancel_item(self, item_id: str) -> dict:
         """Cancel a queued download by ID."""
         try:
-            for task in self.queue_manager.get_all_tasks():
+            for task in self.queue_manager.all_tasks:
                 if task.id == item_id:
                     state_str = getattr(task.state, "value", str(task.state))
                     if state_str in ("queued", "downloading"):
-                        self.queue_manager.cancel(task.id)
+                        await self.queue_manager.cancel(task.id)
                         return {"ok": True}
                     else:
                         return {"ok": False, "error": "task_not_cancellable"}

@@ -14,7 +14,7 @@ from PyQt6.QtWidgets import (
     QMessageBox,
 )
 
-from qasync import asyncSlot
+from qasync import asyncSlot, asyncWrap
 
 from config import settings as app_settings
 from config.constants import category_for_filename
@@ -82,7 +82,7 @@ class BatchDownloadDialog(FramelessDialog):
     async def _do_add(self):
         lines = [ln.strip() for ln in self.urls_edit.toPlainText().splitlines() if ln.strip()]
         if not lines:
-            FramelessMessageBox.information(self, "Batch", "No URLs entered.")
+            await asyncWrap(FramelessMessageBox.information, self, "Batch", "No URLs entered.")
             return
 
         save_path = self.path_edit.text().strip() or app_settings.get_download_directory()
@@ -172,6 +172,7 @@ class BatchDownloadDialog(FramelessDialog):
                 if is_probed_torrent:
                     task.download_mode = "torrent"
                 task.total_size = int(meta.get("size") or 0)
+                task.accepts_ranges = bool(meta.get("accepts_ranges", True))
 
             def _pc(t):
                 self._bridge.task_progress.emit(t.id)
@@ -188,7 +189,8 @@ class BatchDownloadDialog(FramelessDialog):
         self._bridge.stats_changed.emit()
         self.add_btn.setEnabled(True)
         if errors:
-            FramelessMessageBox.warning(
+            await asyncWrap(
+                FramelessMessageBox.warning,
                 self,
                 "Batch complete with errors",
                 "\n".join(errors[:12]) + ("\n…" if len(errors) > 12 else ""),

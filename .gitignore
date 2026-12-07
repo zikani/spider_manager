@@ -12,3 +12,4 @@ config/user_settings.json
 verify_integration.py
 check_queue.py
 .pytest_cache
+nul
