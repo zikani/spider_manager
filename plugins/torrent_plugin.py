@@ -405,7 +405,31 @@ class TorrentPlugin(SpiderPlugin):
                     except Exception:
                         pass
             self._session = session
+            self._ensure_storage_alerts(lt, session)
             return session
+
+    @staticmethod
+    def _ensure_storage_alerts(lt, session) -> None:
+        """Enable storage-category alerts (e.g. cache_flushed_alert) on the session.
+
+        The default alert mask only delivers error notifications, which would
+        prevent download_torrent() from observing disk-cache flush completion.
+        """
+        try:
+            alert_category = getattr(lt, "alert_category", None)
+            if alert_category is None or not hasattr(session, "apply_settings"):
+                return
+            storage_cat = int(getattr(alert_category, "storage", 8))
+            error_cat = int(getattr(alert_category, "error", 1))
+            try:
+                current_mask = int(session.get_settings().get("alert_mask", 0) or 0)
+            except Exception:
+                current_mask = 0
+            wanted = current_mask | storage_cat | error_cat
+            if wanted != current_mask:
+                session.apply_settings({"alert_mask": wanted})
+        except Exception as exc:
+            log.debug("[Torrent] Failed to enable storage alerts: %s", exc)
 
     async def _fetch_torrent_bytes(self, url: str, ctx: PluginContext) -> bytes:
         """Read .torrent bytes from local disk or HTTP(S)/torrent:// URL."""
@@ -1069,6 +1093,8 @@ class TorrentPlugin(SpiderPlugin):
 
                 await asyncio.sleep(0.5)
 
+            await self._wait_disk_flush(session, handle, lt)
+
             log.info("[Torrent] Download completed: %s", url)
             return save_path
 
@@ -1091,6 +1117,46 @@ class TorrentPlugin(SpiderPlugin):
                     session.remove_torrent(handle)
                 except Exception:
                     pass
+
+    @staticmethod
+    async def _wait_disk_flush(session, handle, lt, timeout: float = 30.0) -> None:
+        """Wait until libtorrent's disk writer has flushed all pending piece writes.
+
+        torrent_status can report finished/seeding while write jobs are still
+        queued in the disk thread; returning (or removing the handle) at that
+        point lets callers observe files with zero-filled holes.
+        """
+        flush_cache = getattr(handle, "flush_cache", None)
+        alert_cls = getattr(lt, "cache_flushed_alert", None)
+        pop_alerts = getattr(session, "pop_alerts", None)
+        if not callable(flush_cache) or alert_cls is None or not callable(pop_alerts):
+            return
+        try:
+            pop_alerts()
+        except Exception:
+            pass
+        try:
+            flush_cache()
+        except Exception as exc:
+            log.debug("[Torrent] flush_cache failed: %s", exc)
+            return
+
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            try:
+                alerts = pop_alerts() or []
+            except Exception:
+                alerts = []
+            for alert in alerts:
+                if not isinstance(alert, alert_cls):
+                    continue
+                try:
+                    if alert.handle == handle:
+                        return
+                except Exception:
+                    continue
+            await asyncio.sleep(0.05)
+        log.warning("[Torrent] Timed out waiting for disk cache flush")
 
     @staticmethod
     def remove_handle(handle, delete_files: bool = False):
