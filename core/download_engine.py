@@ -1359,7 +1359,9 @@ class DownloadEngine:
         return bool(state.get("broken")) and seg_index != state.get("keeper", -1)
 
     @staticmethod
-    def _note_range_response(state: dict, seg_index: int, status: int, range_requested: bool) -> None:
+    def _note_range_response(
+        state: dict, seg_index: int, status: int, range_requested: bool
+    ) -> None:
         """Record a 200 response to a Range request; first responder becomes keeper."""
         if status == 200 and range_requested and not state.get("broken"):
             state["broken"] = True
@@ -1608,8 +1610,7 @@ class DownloadEngine:
                 timeout=READ_TIMEOUT,
                 source_user_agent=task.source_user_agent,
                 client_profile=task.client_profile or None,
-                should_stop=lambda: task.state
-                in (DownloadState.PAUSED, DownloadState.CANCELLED)
+                should_stop=lambda: task.state in (DownloadState.PAUSED, DownloadState.CANCELLED)
                 or self._range_state_aborted(range_state, seg.index),
             )
 

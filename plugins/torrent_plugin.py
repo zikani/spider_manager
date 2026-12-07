@@ -450,7 +450,9 @@ class TorrentPlugin(SpiderPlugin):
         if was_torrent_scheme:
             candidates.append("http://" + fetch_url[len("https://") :])
 
-        log.debug("[Torrent] Fetching .torrent over HTTP: %s (candidates=%s)", fetch_url, candidates)
+        log.debug(
+            "[Torrent] Fetching .torrent over HTTP: %s (candidates=%s)", fetch_url, candidates
+        )
 
         last_exc: Optional[Exception] = None
         for candidate in candidates:
@@ -469,12 +471,16 @@ class TorrentPlugin(SpiderPlugin):
                                 from plugins.wreq_client import WREQ_AVAILABLE, wreq_fetch_bytes
 
                                 if WREQ_AVAILABLE:
-                                    log.debug("[Torrent] Retrying .torrent fetch via wreq: %s", candidate)
+                                    log.debug(
+                                        "[Torrent] Retrying .torrent fetch via wreq: %s", candidate
+                                    )
                                     return await wreq_fetch_bytes(
                                         candidate, headers=headers, proxy=proxy
                                     )
                             except Exception as wexc:
-                                log.debug("[Torrent] wreq fallback failed for %s: %s", candidate, wexc)
+                                log.debug(
+                                    "[Torrent] wreq fallback failed for %s: %s", candidate, wexc
+                                )
                         last_exc = PluginError(f"Failed to fetch .torrent file: HTTP {resp.status}")
             except Exception as exc:
                 last_exc = exc
@@ -643,7 +649,11 @@ class TorrentPlugin(SpiderPlugin):
                     log.debug("[Torrent] Metadata probe timed out/deferred for %s: %s", url, exc)
 
             if metadata and metadata.get("name"):
-                log.debug("[Torrent] Magnet metadata resolved: %r (%d files)", metadata.get("name"), len(metadata.get("files") or []))
+                log.debug(
+                    "[Torrent] Magnet metadata resolved: %r (%d files)",
+                    metadata.get("name"),
+                    len(metadata.get("files") or []),
+                )
                 result = PluginResult(
                     url=url,
                     filename=metadata["name"],
@@ -703,7 +713,11 @@ class TorrentPlugin(SpiderPlugin):
                 log.debug("[Torrent] Metadata fetch failed for %s: %s", url, exc)
 
             if metadata and metadata.get("name"):
-                log.debug("[Torrent] .torrent metadata resolved: %r (%d files)", metadata.get("name"), len(metadata.get("files") or []))
+                log.debug(
+                    "[Torrent] .torrent metadata resolved: %r (%d files)",
+                    metadata.get("name"),
+                    len(metadata.get("files") or []),
+                )
                 result = PluginResult(
                     url=url,
                     filename=metadata["name"],
@@ -821,7 +835,9 @@ class TorrentPlugin(SpiderPlugin):
 
         session = self._get_or_create_session(lt)
         temp_dir = ctx.output_dir or tempfile.gettempdir()
-        log.debug("[Torrent] Resolving magnet metadata (timeout=%.1fs, save_path=%s)", timeout, temp_dir)
+        log.debug(
+            "[Torrent] Resolving magnet metadata (timeout=%.1fs, save_path=%s)", timeout, temp_dir
+        )
         handle = await self._add_torrent_source(lt, session, url, temp_dir, ctx)
 
         try:

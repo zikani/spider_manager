@@ -284,11 +284,15 @@ class AddDownloadDialog(FramelessDialog):
                 ctx = PluginContext.from_settings()
                 timeout = 12.0 if not is_magnet else 10.0
                 meta = await _asyncio.wait_for(plugin.get_metadata(url, ctx), timeout=timeout)
-                log.debug("[AddDownload] torrent metadata result: %s", {
-                    k: (len(v) if isinstance(v, list) else v)
-                    for k, v in (meta or {}).items()
-                    if k != "files"
-                } | {"files": len((meta or {}).get("files") or [])})
+                log.debug(
+                    "[AddDownload] torrent metadata result: %s",
+                    {
+                        k: (len(v) if isinstance(v, list) else v)
+                        for k, v in (meta or {}).items()
+                        if k != "files"
+                    }
+                    | {"files": len((meta or {}).get("files") or [])},
+                )
                 if meta and (meta.get("name") or meta.get("files")):
                     self._torrent_meta = meta
                     if meta.get("name") and not self.name_edit.text().strip():
@@ -420,7 +424,9 @@ class AddDownloadDialog(FramelessDialog):
         url_lower = url.lower()
         is_magnet = url_lower.startswith("magnet:")
         is_torrent = self._is_torrent_url(url)
-        log.debug("[AddDownload] add: url=%r is_magnet=%s is_torrent=%s", url, is_magnet, is_torrent)
+        log.debug(
+            "[AddDownload] add: url=%r is_magnet=%s is_torrent=%s", url, is_magnet, is_torrent
+        )
 
         if is_magnet or is_torrent:
             from plugins.torrent_plugin import TorrentPlugin, parse_magnet_uri_basic
@@ -439,7 +445,11 @@ class AddDownloadDialog(FramelessDialog):
                     plugin = TorrentPlugin()
                     ctx = PluginContext.from_settings()
                     meta = await _asyncio.wait_for(plugin.get_metadata(url, ctx), timeout=10.0)
-                    log.debug("[AddDownload] fetched torrent metadata: name=%r files=%d", meta.get("name"), len(meta.get("files") or []))
+                    log.debug(
+                        "[AddDownload] fetched torrent metadata: name=%r files=%d",
+                        meta.get("name"),
+                        len(meta.get("files") or []),
+                    )
                 except Exception as exc:
                     log.debug("[AddDownload] torrent metadata fetch failed: %s", exc)
 

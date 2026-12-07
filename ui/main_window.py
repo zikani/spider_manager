@@ -907,11 +907,19 @@ class SpiderMainWindow(QMainWindow):
                         t_plugin = TorrentPlugin()
                         ctx = PluginContext.from_settings()
                         meta = await asyncio.wait_for(t_plugin.get_metadata(url, ctx), timeout=6.0)
-                        log.debug("[NewDownload] torrent metadata: %s", {
-                            k: (len(v) if isinstance(v, list) else v)
-                            for k, v in (meta or {}).items()
-                            if k != "files"
-                        } | {"files": len((meta or {}).get("files") or [])} if meta else None)
+                        log.debug(
+                            "[NewDownload] torrent metadata: %s",
+                            (
+                                {
+                                    k: (len(v) if isinstance(v, list) else v)
+                                    for k, v in (meta or {}).items()
+                                    if k != "files"
+                                }
+                                | {"files": len((meta or {}).get("files") or [])}
+                                if meta
+                                else None
+                            ),
+                        )
                         if meta:
                             torrent_info = dict(meta)
                             if meta.get("name"):
@@ -1241,11 +1249,19 @@ class SpiderMainWindow(QMainWindow):
                         meta = await asyncio.wait_for(
                             torrent_plugin.get_metadata(url, ctx), timeout=6.0
                         )
-                        log.debug("[Intercepted] torrent metadata: %s", {
-                            k: (len(v) if isinstance(v, list) else v)
-                            for k, v in (meta or {}).items()
-                            if k != "files"
-                        } | {"files": len((meta or {}).get("files") or [])} if meta else None)
+                        log.debug(
+                            "[Intercepted] torrent metadata: %s",
+                            (
+                                {
+                                    k: (len(v) if isinstance(v, list) else v)
+                                    for k, v in (meta or {}).items()
+                                    if k != "files"
+                                }
+                                | {"files": len((meta or {}).get("files") or [])}
+                                if meta
+                                else None
+                            ),
+                        )
                         if meta:
                             torrent_info = dict(meta)
                             if meta.get("name") and (
@@ -1491,9 +1507,7 @@ class SpiderMainWindow(QMainWindow):
                     "probing in background"
                 )
                 probe_task = asyncio.ensure_future(
-                    asyncio.wait_for(
-                        self._engine.probe(url, headers=headers), timeout=15.0
-                    )
+                    asyncio.wait_for(self._engine.probe(url, headers=headers), timeout=15.0)
                 )
                 meta = {}
                 size = 0

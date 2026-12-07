@@ -140,8 +140,12 @@ class TestNativeMessagingIntegration:
         class DummyReader:
             def __init__(self, payload: bytes):
                 self._payload = payload
+                self._sent = False
 
             async def read(self, _n: int) -> bytes:
+                if self._sent:
+                    return b""
+                self._sent = True
                 return self._payload
 
         class DummyWriter:
@@ -194,7 +198,7 @@ class TestNativeMessagingIntegration:
         """GET_QUALITIES handles manifest-only cache entries and GET_QUEUE_STATUS handles str states."""
         import time
         from types import SimpleNamespace
-        from unittest.mock import Mock
+        from unittest.mock import AsyncMock, Mock
 
         task = SimpleNamespace(
             id="t1",
@@ -204,7 +208,8 @@ class TestNativeMessagingIntegration:
             created_at=time.time(),
         )
         queue_mgr = Mock()
-        queue_mgr.get_all_tasks.return_value = [task]
+        queue_mgr.all_tasks = [task]
+        queue_mgr.cancel = AsyncMock()
         handler = ExtensionIPCHandler(queue_mgr)
 
         # Simulate STREAM_MANIFEST_DETECTED caching without variants
@@ -224,7 +229,7 @@ class TestNativeMessagingIntegration:
         assert status["queueLength"] == 1
         assert status["queue"][0]["status"] == "queued"
 
-        cancel_res = handler._handle_cancel_item("t1")
+        cancel_res = await handler._handle_cancel_item("t1")
         assert cancel_res == {"ok": True}
         queue_mgr.cancel.assert_called_once_with("t1")
 

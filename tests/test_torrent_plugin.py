@@ -267,9 +267,7 @@ class TestTorrentPluginExtendedSources:
             m == "PyQt5" or m == "PyQt6" or m.startswith(("PyQt5.", "PyQt6.", "PySide2", "PySide6"))
             for m in sys.modules
         ):
-            pytest.skip(
-                "libtorrent session construction crashes while Qt libraries are loaded"
-            )
+            pytest.skip("libtorrent session construction crashes while Qt libraries are loaded")
         import libtorrent as lt
 
         TorrentPlugin._shared_session = None
