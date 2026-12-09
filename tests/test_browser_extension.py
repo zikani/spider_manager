@@ -232,7 +232,7 @@ class TestNativeMessagingIntegration:
         assert cancel_res == {"ok": True}
         queue_mgr.cancel.assert_called_once_with("t1")
 
-    def test_extension_js_detects_and_lists_1080_720_540_videos(self):
+    def test_extension_js_detects_and_lists_1080_720_540_videos(self, tmp_path):
         """Verify extension background.js + popup.js detect, persist, and render 1080p/720p/540p streams."""
         import shutil
         import subprocess
@@ -287,17 +287,25 @@ function makeChromeEnv(sessionStore = {}) {
 
 async function dispatch(listeners, msg, sender = {}) {
     return await new Promise((resolve, reject) => {
+        let timer = null;
+        let settled = false;
+        const finish = (fn, val) => {
+            if (settled) return;
+            settled = true;
+            if (timer) clearTimeout(timer);
+            fn(val);
+        };
+        timer = setTimeout(() => finish(reject, new Error("timeout waiting for sendResponse")), 5000);
         for (const fn of listeners) {
             let responded = false;
             const res = fn(msg, sender, payload => {
                 responded = true;
-                resolve(payload);
+                finish(resolve, payload);
             });
             if (!res && !responded) {
                 // listener handled synchronously or ignored
             }
         }
-        setTimeout(() => reject(new Error("timeout waiting for sendResponse")), 2000);
     });
 }
 
@@ -448,14 +456,21 @@ async function dispatch(listeners, msg, sender = {}) {
     assert.ok(cardHtml.includes("540p"), "popup must display 540p");
     assert.ok(cardHtml.includes("360p"), "popup must display 360p");
     console.log("JS_EXTENSION_OK");
-})();
+    process.exit(0);
+})().catch(err => {
+    console.error(err);
+    process.exit(1);
+});
 """
+        script_path = tmp_path / "ext_test.js"
+        script_path.write_text(script, encoding="utf-8")
         proc = subprocess.run(
-            [node, "-e", script],
+            [node, str(script_path)],
             cwd=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")),
+            stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=30,
         )
         assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
         assert "JS_EXTENSION_OK" in proc.stdout
