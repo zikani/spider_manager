@@ -143,3 +143,28 @@ The hand-written HTTP/RPC adapter caps POST bodies at 4 MiB (101–104), but doe
 ### Prior findings status
 
 SM-01 through SM-06 are **not marked fixed** by this update. Current queue-manager changes retain the concurrency issue; no evidence in the new commit establishes atomic persistence, active-work cancellation, or deterministic engine shutdown. No test suite was run as part of this documentation update.
+
+
+## Update — pushed commit review (9 Dec 2026, second pass)
+
+**Commit reviewed:** `1950c80ec03d813b6e404265090f59927331b06a` — `test: add test coverage config and enhance test mocks`.
+
+### New finding SM-08 — Windows zero-merge regression test fails in the committed CI transcript
+**Severity: High (Windows download correctness / release gate)**  
+**Evidence:** The committed Windows pytest transcript reports `test_zero_merge_direct_offset_download` failed because the task state was `error` rather than `completed`; suite summary is **1 failed, 373 passed, 1 skipped**. The failing assertion is at `tests/test_ghost_features.py:248`. The transcript does not print `task.error` or the underlying exception, so the precise root cause is not established from this artifact. Do not claim the Windows zero-merge path is fixed until the failure is reproduced with the actual task error captured and the test passes.
+
+### New finding SM-09 — HTTP 416 handling in zero-merge segment path is unreachable
+**Severity: Medium (resume/range correctness)**  
+**Location:** `core/download_engine.py::_download_segment_offset()`.
+
+The method calls `resp.raise_for_status()` before checking `if resp.status == 416`. aiohttp raises a `ClientResponseError` for HTTP 416 at the first call, so the subsequent explicit 416 branch cannot execute. The intended “range not satisfiable” handling is therefore dead code and the response is routed into the retry/error path.
+
+**Required fix:** Inspect the response status before calling `raise_for_status()`. Treat 416 as complete only after validating that the local segment/file state is consistent with the server's current representation; otherwise surface a structured range/resume error. Add tests for a fully downloaded segment, a stale oversized offset and a changed remote file.
+
+### Additional commit observations
+
+- The added Windows `O_BINARY` test is useful but does not explain or resolve the separate failing zero-merge test in the recorded run.
+- Coverage exclusions for vendored `wreq` and `.venv` are reasonable, but the reported overall coverage is 58%; this is not comprehensive coverage of the UI, installer, main lifecycle or plugin code.
+- The commit also adds a 682-line CI transcript under `public/assets/aistudio/`. This is build/test output, not a runtime asset; remove it from the public tree and store logs as CI artifacts instead.
+
+**Disposition:** SM-01 through SM-07 remain open unless separately fixed. The recorded Windows failure is a release gate; no root cause is inferred from the incomplete transcript. No tests were executed during this static review.
