@@ -251,6 +251,69 @@ def test_zero_merge_direct_offset_download(tmp_path):
         srv.server_close()
 
 
+def test_zero_merge_uses_binary_flag_when_available(tmp_path):
+    """Ensure Windows O_BINARY flag is passed to os.open for zero-merge offset writes."""
+    payload = b"line1\nline2\nline3\n" * (128 * 1024)
+    seen_flags: list[int] = []
+    real_open = os.open
+    had_real_o_binary = hasattr(os, "O_BINARY")
+    fake_binary = int(getattr(os, "O_BINARY", 0x8000))
+
+    def _spy_open(path, flags, mode=0o777):
+        seen_flags.append(flags)
+        call_flags = flags if had_real_o_binary else (flags & ~fake_binary)
+        return real_open(path, call_flags, mode)
+
+    class _SimpleRangeHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            rng = self.headers.get("Range")
+            start_s, end_s = rng[6:].split("-", 1)
+            start = int(start_s)
+            end = int(end_s) if end_s else len(payload) - 1
+            chunk = payload[start : end + 1]
+            self.send_response(206)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{len(payload)}")
+            self.send_header("Content-Length", str(len(chunk)))
+            self.end_headers()
+            self.wfile.write(chunk)
+
+    srv = HTTPServer(("127.0.0.1", 0), _SimpleRangeHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        host, port = srv.server_address
+        url = f"http://{host}:{port}/zm_bin.bin"
+
+        async def _run():
+            engine = DownloadEngine(segments=2)
+            task = DownloadTask(
+                id="zm_bin_1",
+                url=url,
+                filename="zm_bin.bin",
+                save_path=str(tmp_path),
+                total_size=len(payload),
+                accepts_ranges=True,
+                zero_merge=True,
+            )
+            with (
+                patch("os.O_BINARY", fake_binary, create=True),
+                patch("os.open", side_effect=_spy_open),
+            ):
+                await engine.start(task)
+            assert task.state == DownloadState.COMPLETED
+            assert (tmp_path / "zm_bin.bin").read_bytes() == payload
+            assert seen_flags and (seen_flags[0] & fake_binary) == fake_binary
+            await engine.close()
+
+        asyncio.run(_run())
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
 def test_live_hls_recording_and_stop(tmp_path):
     seg_bytes = {
         "seg0.ts": b"SEG0-" * 200,

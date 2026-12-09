@@ -4,7 +4,7 @@ Unit tests for FTP Plugin
 
 import pytest
 from pathlib import Path
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from plugins.ftp_plugin import FTPPlugin, FTPOptions
 from plugins.plugin_base import PluginContext, PluginError, PluginNetworkError
@@ -233,7 +233,7 @@ class TestFTPPlugin:
 
         with patch("aioftp.Client.context") as mock_context:
             mock_client = AsyncMock()
-            mock_client.list = AsyncMock(side_effect=Exception("Permission denied"))
+            mock_client.list = MagicMock(side_effect=Exception("Permission denied"))
             mock_context.return_value.__aenter__.return_value = mock_client
 
             with pytest.raises(PluginNetworkError, match="FTP directory listing failed"):

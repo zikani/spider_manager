@@ -458,7 +458,8 @@ class TestErrorHandling:
         engine = DownloadEngine(segments=1)
 
         mock_session = MagicMock()
-        mock_session.head = AsyncMock(side_effect=asyncio.TimeoutError)
+        mock_session.head = MagicMock(side_effect=asyncio.TimeoutError)
+        mock_session.get = MagicMock(side_effect=asyncio.TimeoutError)
 
         with patch.object(engine, "_get_session", return_value=mock_session):
             with pytest.raises((asyncio.TimeoutError, Exception)):
@@ -480,9 +481,10 @@ class TestErrorHandling:
 
         mock_session = MagicMock()
         mock_session.head = MagicMock(return_value=mock_cm)
+        mock_session.get = MagicMock(return_value=mock_cm)
 
         with patch.object(engine, "_get_session", return_value=mock_session):
-            with pytest.raises(Exception):
+            with pytest.raises(Exception, match="500 Error"):
                 await engine.probe("http://example.com/file.bin")
 
         await engine.close()
