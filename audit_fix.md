@@ -168,3 +168,24 @@ The method calls `resp.raise_for_status()` before checking `if resp.status == 41
 - The commit also adds a 682-line CI transcript under `public/assets/aistudio/`. This is build/test output, not a runtime asset; remove it from the public tree and store logs as CI artifacts instead.
 
 **Disposition:** SM-01 through SM-07 remain open unless separately fixed. The recorded Windows failure is a release gate; no root cause is inferred from the incomplete transcript. No tests were executed during this static review.
+
+
+## Latest commit re-audit — 9 Dec 2026
+
+**Commit:** `0628986815712ec3b2c6b81db3c005766ee29d59` — `test(browser-extension): fix test timeout and add async response handling`.
+
+### Review
+
+The browser-extension integration test now uses a one-shot `finish` helper that clears its timeout and prevents double settlement; it raises the response timeout from 2 to 5 seconds, writes the JavaScript harness to a temporary file rather than passing a long script via `node -e`, supplies `stdin=DEVNULL`, extends the subprocess timeout from 15 to 30 seconds, and reports rejected async errors through a catch handler. These changes directly address the earlier hanging/timeout test harness.
+
+**CI evidence:** The Build, Tests and Lint workflows for this exact commit all completed successfully. The committed 820-line test transcript is stale: it records the earlier 15-second browser-extension timeout and 1 failed test, whereas the actual workflow for this commit is green. Remove this log from `public/assets/aistudio/` and keep logs as CI artifacts.
+
+### Previous Windows zero-merge failure — status update
+
+The earlier transcript recorded a Windows failure in `test_zero_merge_direct_offset_download`. The newer transcript's only reported failure is the browser-extension timeout; the latest actual Tests workflow is successful. This means the zero-merge failure was not reproduced by the latest successful CI run, but this commit changes the browser-extension test harness rather than the zero-merge production path. Keep the zero-merge regression test and require repeated Windows runs before treating the underlying behavior as conclusively resolved.
+
+### Remaining confirmed finding SM-09 — HTTP 416 handling order
+
+The previous source finding in `_download_segment_offset()` remains applicable until the response handling is changed: `resp.raise_for_status()` occurs before the explicit `resp.status == 416` branch, so aiohttp raises before that branch can run. Validate remote representation and local offset before treating 416 as completion.
+
+**Disposition:** Latest CI is green and the browser-extension test fix is accepted. Do not treat the stale transcript as current CI status. SM-09 remains open; previous queue/persistence/RPC findings should be retained as open until their production implementations, not only targeted tests, are fully reconciled. No local test suite was run during this review.
