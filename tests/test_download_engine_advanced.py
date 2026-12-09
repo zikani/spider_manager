@@ -6,10 +6,7 @@ Tests HLS, DASH, yt-dlp, checksums, resume, error handling, and concurrency.
 import asyncio
 import hashlib
 import os
-import tempfile
-from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch, mock_open
-from dataclasses import dataclass
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 

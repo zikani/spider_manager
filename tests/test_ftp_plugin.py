@@ -4,7 +4,7 @@ Unit tests for FTP Plugin
 
 import pytest
 from pathlib import Path
-from unittest.mock import Mock, AsyncMock, patch, MagicMock
+from unittest.mock import AsyncMock, patch
 
 from plugins.ftp_plugin import FTPPlugin, FTPOptions
 from plugins.plugin_base import PluginContext, PluginError, PluginNetworkError
@@ -79,7 +79,7 @@ class TestFTPPlugin:
         with patch.object(plugin, "_get_file_size", new_callable=AsyncMock) as mock_size:
             mock_size.return_value = 512
 
-            result = await plugin.process(url, context)
+            await plugin.process(url, context)
 
             assert "ftp_options" in context.extra
             options = context.extra["ftp_options"]
@@ -95,7 +95,7 @@ class TestFTPPlugin:
         with patch.object(plugin, "_get_file_size", new_callable=AsyncMock) as mock_size:
             mock_size.return_value = 1024
 
-            result = await plugin.process(url, context)
+            await plugin.process(url, context)
 
             assert "ftp_options" in context.extra
             options = context.extra["ftp_options"]

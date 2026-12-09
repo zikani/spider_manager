@@ -4,8 +4,6 @@ import asyncio
 import hashlib
 import os
 
-import aiofiles
-
 
 async def verify_checksum_async(file_path: str, expected: str) -> None:
     """Verify a checksum without blocking the asyncio event loop."""

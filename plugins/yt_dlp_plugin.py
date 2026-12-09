@@ -27,7 +27,6 @@ import os
 import re
 import tempfile
 import time
-from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
 
@@ -39,9 +38,7 @@ from plugins.plugin_base import (
     PluginDependencyMissing,
     PluginError,
     PluginResult,
-    PluginStreamError,
     SpiderPlugin,
-    StreamSegment,
 )
 from plugins.wreq_client import (
     WREQ_AVAILABLE,
@@ -656,18 +653,8 @@ def _detect_stream_type(url: str) -> str:
     return ""
 
 
-def _audio_postprocessors(ext: str) -> list[dict]:
+def _audio_postprocessors(ext: str) -> list[dict[str, Any]]:
     """FFmpeg postprocessors for audio extraction."""
-    codec_map = {
-        "mp3": "libmp3lame",
-        "aac": "aac",
-        "opus": "libopus",
-        "flac": "flac",
-        "m4a": "aac",
-        "wav": "pcm_s16le",
-        "vorbis": "libvorbis",
-    }
-    codec = codec_map.get(ext, "libmp3lame")
     return [
         {
             "key": "FFmpegExtractAudio",
@@ -677,9 +664,9 @@ def _audio_postprocessors(ext: str) -> list[dict]:
     ]
 
 
-def _video_postprocessors(embed_subs: bool, embed_thumbnail: bool) -> list[dict]:
+def _video_postprocessors(embed_subs: bool, embed_thumbnail: bool) -> list[dict[str, Any]]:
     """FFmpeg postprocessors for video merging and embedding."""
-    pps = [{"key": "FFmpegVideoConvertor", "preferedformat": "mp4"}]
+    pps: list[dict[str, Any]] = [{"key": "FFmpegVideoConvertor", "preferedformat": "mp4"}]
     if embed_subs:
         pps.append({"key": "FFmpegEmbedSubtitle"})
     if embed_thumbnail:
@@ -694,9 +681,9 @@ def _video_postprocessors(embed_subs: bool, embed_thumbnail: bool) -> list[dict]
     return pps
 
 
-def _hls_postprocessors(ctx: PluginContext) -> list[dict]:
+def _hls_postprocessors(ctx: PluginContext) -> list[dict[str, Any]]:
     """Post-processors for HLS stream download (ffmpeg mux)."""
-    pps = []
+    pps: list[dict[str, Any]] = []
     if ctx.hls_use_mpegts:
         pps.append({"key": "FFmpegVideoConvertor", "preferedformat": "mp4"})
     if ctx.embed_subs:
@@ -712,8 +699,9 @@ class YtDlpPlugin(SpiderPlugin):
     subtitles, thumbnails, chapters, SponsorBlock, and more.
     """
 
-    _executor: concurrent.futures.ThreadPoolExecutor = concurrent.futures.ThreadPoolExecutor(
-        max_workers=4, thread_name_prefix="yt-dlp"
+    _max_workers: int = 4
+    _executor: Optional[concurrent.futures.ThreadPoolExecutor] = (
+        concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="yt-dlp")
     )
 
     _cache: dict[str, tuple[float, dict]] = {}
@@ -765,17 +753,27 @@ class YtDlpPlugin(SpiderPlugin):
         return 90
 
     @classmethod
+    def _ensure_executor(cls) -> concurrent.futures.ThreadPoolExecutor:
+        if cls._executor is None or getattr(cls._executor, "_shutdown", False):
+            cls._executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=cls._max_workers, thread_name_prefix="yt-dlp"
+            )
+        return cls._executor
+
+    @classmethod
     def set_workers(cls, n: int) -> None:
         """Hot-swap the thread-pool size (call before any downloads start)."""
-        cls._executor.shutdown(wait=False)
+        cls._max_workers = max(1, n)
+        if cls._executor is not None:
+            cls._executor.shutdown(wait=False)
         cls._executor = concurrent.futures.ThreadPoolExecutor(
-            max_workers=max(1, n), thread_name_prefix="yt-dlp"
+            max_workers=cls._max_workers, thread_name_prefix="yt-dlp"
         )
 
     async def _run(self, fn, *args):
         """Run a blocking function in the yt-dlp thread-pool."""
-        loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(self._executor, fn, *args)
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._ensure_executor(), fn, *args)
 
     def _cache_get(self, url: str) -> Optional[dict]:
         entry = self._cache.get(url)
@@ -1174,8 +1172,8 @@ class YtDlpPlugin(SpiderPlugin):
                 log.warning("[yt-dlp] preferred_formats failed: %s", exc)
                 return []
 
-        raw: list[dict] = await self._run(_extract)
-        return self._process_format_list(raw)
+        extracted_raw: list[dict] = await self._run(_extract)
+        return self._process_format_list(extracted_raw)
 
     def _process_format_list(self, raw: list[dict]) -> list[MediaFormat]:
         """Deduplicate, convert and sort a raw yt-dlp formats list."""
@@ -1306,6 +1304,7 @@ class YtDlpPlugin(SpiderPlugin):
             )
 
         cached = self._cache_get(url)
+        info: Optional[dict[str, Any]] = None
         if cached is not None:
             info = cached
         else:
@@ -1322,7 +1321,7 @@ class YtDlpPlugin(SpiderPlugin):
                 use_cookies=True,
             )
 
-            def _extract(extract_opts: dict) -> dict:
+            def _extract(extract_opts: dict) -> Optional[dict]:
                 with yt_dlp.YoutubeDL(extract_opts) as ydl:
                     return ydl.extract_info(url, download=False)
 
@@ -1389,6 +1388,7 @@ class YtDlpPlugin(SpiderPlugin):
 
             self._cache_put(url, info)
 
+        assert info is not None
         entry_type = info.get("_type", "video")
         if entry_type == "playlist" or "entries" in info:
             return await self._build_playlist_result(info, ctx)
@@ -1556,20 +1556,20 @@ class YtDlpPlugin(SpiderPlugin):
         except Exception as exc:
             log.debug("[yt-dlp] m3u8 format parse fallback to regex: %s", exc)
 
-        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
         formats = []
         current: dict[str, Any] = {}
 
         for line in lines:
             if line.startswith("#EXT-X-STREAM-INF:"):
                 current = {}
-                bw = re.search(r"BANDWIDTH=(\d+)", line)
-                if bw:
-                    current["bandwidth"] = int(bw.group(1))
-                res = re.search(r"RESOLUTION=(\d+)x(\d+)", line)
-                if res:
-                    current["width"] = int(res.group(1))
-                    current["height"] = int(res.group(2))
+                bw_m = re.search(r"BANDWIDTH=(\d+)", line)
+                if bw_m:
+                    current["bandwidth"] = int(bw_m.group(1))
+                res_m = re.search(r"RESOLUTION=(\d+)x(\d+)", line)
+                if res_m:
+                    current["width"] = int(res_m.group(1))
+                    current["height"] = int(res_m.group(2))
                 fps_m = re.search(r"FRAME-RATE=([\d.]+)", line)
                 if fps_m:
                     current["fps"] = float(fps_m.group(1))
@@ -1984,7 +1984,9 @@ class YtDlpPlugin(SpiderPlugin):
     @classmethod
     def shutdown(cls) -> None:
         """Shut down the thread-pool executor gracefully."""
-        cls._executor.shutdown(wait=True)
+        if cls._executor is not None:
+            cls._executor.shutdown(wait=True)
+            cls._executor = None
         log.debug("[yt-dlp] Executor shut down.")
 
     def __repr__(self) -> str:

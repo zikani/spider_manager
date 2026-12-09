@@ -1,22 +1,17 @@
 """Tutorial dialog - interactive tutorials and learning resources."""
 
 from PyQt6.QtWidgets import (
-    QDialog,
-    QVBoxLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QTextEdit,
     QProgressBar,
-    QFrame,
     QScrollArea,
-    QStackedWidget,
 )
-from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtCore import QUrl
 
-from config.constants import APP_NAME
 from ui.widgets.frameless_dialog import FramelessDialog
 
 
@@ -37,7 +32,7 @@ class TutorialDialog(FramelessDialog):
                 "content": """
                 <h2>Welcome to Spider Manager!</h2>
                 <p>This interactive tutorial will guide you through the basics of using Spider Manager.</p>
-                
+
                 <h3>What you'll learn:</h3>
                 <ul>
                     <li>Adding and managing downloads</li>
@@ -45,7 +40,7 @@ class TutorialDialog(FramelessDialog):
                     <li>Advanced features and tips</li>
                     <li>Customizing your experience</li>
                 </ul>
-                
+
                 <p><b>Navigation:</b> Use the Next/Previous buttons to navigate through the tutorial.</p>
                 """,
                 "action": "Start Tutorial",
@@ -55,7 +50,7 @@ class TutorialDialog(FramelessDialog):
                 "content": """
                 <h2>Adding Downloads</h2>
                 <p>There are several ways to add downloads to Spider Manager:</p>
-                
+
                 <h3>Method 1: Add URL Button</h3>
                 <ol>
                     <li>Click the "Add URL" button in the toolbar</li>
@@ -63,19 +58,19 @@ class TutorialDialog(FramelessDialog):
                     <li>Choose save location</li>
                     <li>Click "Add Download"</li>
                 </ol>
-                
+
                 <h3>Method 2: Drag & Drop</h3>
                 <ul>
                     <li>Drag URLs from your browser</li>
                     <li>Drop them onto the download window</li>
                 </ul>
-                
+
                 <h3>Method 3: Clipboard Monitoring</h3>
                 <ul>
                     <li>Enable clipboard monitoring in preferences</li>
                     <li>Copy URLs and they'll be detected automatically</li>
                 </ul>
-                
+
                 <p><b>Try it now:</b> Add a download using any of these methods!</p>
                 """,
                 "action": "Try Adding a Download",
@@ -84,7 +79,7 @@ class TutorialDialog(FramelessDialog):
                 "title": "Understanding the Interface",
                 "content": """
                 <h2>The Spider Manager Interface</h2>
-                
+
                 <h3>Main Components:</h3>
                 <ul>
                     <li><b>Title Bar:</b> Shows app info and window controls</li>
@@ -93,7 +88,7 @@ class TutorialDialog(FramelessDialog):
                     <li><b>Download List:</b> View and manage your downloads</li>
                     <li><b>Status Bar:</b> See overall statistics and status</li>
                 </ul>
-                
+
                 <h3>Download List Columns:</h3>
                 <ul>
                     <li><b>Name:</b> File name and icon</li>
@@ -103,7 +98,7 @@ class TutorialDialog(FramelessDialog):
                     <li><b>Time:</b> Estimated time remaining</li>
                     <li><b>Status:</b> Current download state</li>
                 </ul>
-                
+
                 <p><b>Tip:</b> Right-click on any download for more options!</p>
                 """,
                 "action": "Explore the Interface",
@@ -112,7 +107,7 @@ class TutorialDialog(FramelessDialog):
                 "title": "Managing Downloads",
                 "content": """
                 <h2>Download Management</h2>
-                
+
                 <h3>Basic Controls:</h3>
                 <ul>
                     <li><b>Play/Resume:</b> Start or resume paused downloads</li>
@@ -120,21 +115,21 @@ class TutorialDialog(FramelessDialog):
                     <li><b>Stop:</b> Cancel and remove downloads</li>
                     <li><b>Restart:</b> Retry failed downloads</li>
                 </ul>
-                
+
                 <h3>Queue Management:</h3>
                 <ul>
                     <li><b>Drag to reorder:</b> Change download priority</li>
                     <li><b>Move to top/bottom:</b> Quick priority changes</li>
                     <li><b>Batch operations:</b> Control multiple downloads</li>
                 </ul>
-                
+
                 <h3>Organization:</h3>
                 <ul>
                     <li><b>Categories:</b> Auto-organize by file type</li>
                     <li><b>Custom folders:</b> Set save locations</li>
                     <li><b>Search & filter:</b> Find downloads quickly</li>
                 </ul>
-                
+
                 <p><b>Practice:</b> Try pausing and resuming a download!</p>
                 """,
                 "action": "Practice Managing Downloads",
@@ -143,7 +138,7 @@ class TutorialDialog(FramelessDialog):
                 "title": "Advanced Features",
                 "content": """
                 <h2>Advanced Features</h2>
-                
+
                 <h3>Speed Control:</h3>
                 <ul>
                     <li><b>Global limits:</b> Set maximum bandwidth</li>
@@ -151,7 +146,7 @@ class TutorialDialog(FramelessDialog):
                     <li><b>Scheduler:</b> Time-based download windows</li>
                     <li><b>Concurrent downloads:</b> Control simultaneous tasks</li>
                 </ul>
-                
+
                 <h3>Media Support:</h3>
                 <ul>
                     <li><b>Video downloads:</b> YouTube, Vimeo, etc.</li>
@@ -159,14 +154,14 @@ class TutorialDialog(FramelessDialog):
                     <li><b>Format selection:</b> Choose quality and format</li>
                     <li><b>Subtitles:</b> Download when available</li>
                 </ul>
-                
+
                 <h3>Automation:</h3>
                 <ul>
                     <li><b>Clipboard monitoring:</b> Auto-detect URLs</li>
                     <li><b>Batch downloads:</b> Process multiple URLs</li>
                     <li><b>Scheduled downloads:</b> Set specific times</li>
                 </ul>
-                
+
                 <p><b>Explore:</b> Check out these features in the preferences!</p>
                 """,
                 "action": "Explore Advanced Features",
@@ -175,7 +170,7 @@ class TutorialDialog(FramelessDialog):
                 "title": "Customization and Settings",
                 "content": """
                 <h2>Customizing Spider Manager</h2>
-                
+
                 <h3>Preferences Categories:</h3>
                 <ul>
                     <li><b>General:</b> Basic app settings and behavior</li>
@@ -183,7 +178,7 @@ class TutorialDialog(FramelessDialog):
                     <li><b>Appearance:</b> Themes and interface options</li>
                     <li><b>Advanced:</b> Technical settings and plugins</li>
                 </ul>
-                
+
                 <h3>Popular Customizations:</h3>
                 <ul>
                     <li><b>Theme:</b> Choose dark or light mode</li>
@@ -192,14 +187,14 @@ class TutorialDialog(FramelessDialog):
                     <li><b>Segments:</b> Optimize download speed</li>
                     <li><b>Startup options:</b> Launch behavior</li>
                 </ul>
-                
+
                 <h3>Interface Tips:</h3>
                 <ul>
                     <li><b>Keyboard shortcuts:</b> Use F1 for help</li>
                     <li><b>Context menus:</b> Right-click for options</li>
                     <li><b>Tool tips:</b> Hover for information</li>
                 </ul>
-                
+
                 <p><b>Try it:</b> Open preferences and explore the settings!</p>
                 """,
                 "action": "Customize Your Settings",
@@ -209,7 +204,7 @@ class TutorialDialog(FramelessDialog):
                 "content": """
                 <h2>Congratulations! 🎉</h2>
                 <p>You've completed the Spider Manager tutorial!</p>
-                
+
                 <h3>What you've learned:</h3>
                 <ul>
                     <li>✅ Adding downloads multiple ways</li>
@@ -218,7 +213,7 @@ class TutorialDialog(FramelessDialog):
                     <li>✅ Using advanced features</li>
                     <li>✅ Customizing your experience</li>
                 </ul>
-                
+
                 <h3>Next Steps:</h3>
                 <ul>
                     <li><b>Practice:</b> Use your new skills regularly</li>
@@ -226,7 +221,7 @@ class TutorialDialog(FramelessDialog):
                     <li><b>Learn more:</b> Check the help documentation</li>
                     <li><b>Join community:</b> Connect with other users</li>
                 </ul>
-                
+
                 <h3>Need More Help?</h3>
                 <ul>
                     <li>Press F1 for comprehensive help</li>
@@ -234,7 +229,7 @@ class TutorialDialog(FramelessDialog):
                     <li>Join the community forums</li>
                     <li>Contact support for assistance</li>
                 </ul>
-                
+
                 <p><b>Happy downloading with Spider Manager!</b></p>
                 """,
                 "action": "Finish Tutorial",

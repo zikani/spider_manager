@@ -13,7 +13,7 @@ from core.protocol_handler import UnsupportedProtocolError, normalize_url
 class ClipboardMonitor(QObject):
     """Emits normalized URL strings when clipboard text looks linkable."""
 
-    url_detected = pyqtSignal(str)
+    url_detected = pyqtSignal(str)  # type: ignore[call-arg]
 
     def __init__(self, parent=None):
         super().__init__(parent)

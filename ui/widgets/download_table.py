@@ -5,8 +5,8 @@ download_table.py - QTableView with custom model backed by QueueManager.
 from __future__ import annotations
 
 import humanize
-from PyQt6.QtCore import Qt, QAbstractTableModel, QModelIndex, pyqtSlot, QSize, QPoint
-from PyQt6.QtGui import QColor, QIcon, QAction
+from PyQt6.QtCore import Qt, QAbstractTableModel, QModelIndex, pyqtSlot
+from PyQt6.QtGui import QColor, QAction
 from PyQt6.QtWidgets import QTableView, QHeaderView, QMenu
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
@@ -315,7 +315,7 @@ class DownloadModel(QAbstractTableModel):
         import time
 
         current_time = time.time()
-        total_download_time = 0
+        total_download_time: float = 0.0
         active_downloads = []
 
         for task in tasks:
@@ -325,7 +325,7 @@ class DownloadModel(QAbstractTableModel):
                 active_downloads.append(task)
                 total_download_time += current_time - task.started_at
 
-        avg_speed = 0
+        avg_speed: float = 0.0
         if total_download_time > 0:
             avg_speed = total_downloaded / total_download_time
 
@@ -401,9 +401,13 @@ class DownloadTable(QTableView):
         self.setModel(self._model)
         self.setAlternatingRowColors(True)
         self.setSelectionBehavior(QTableView.SelectionBehavior.SelectRows)
-        self.verticalHeader().setVisible(False)
-        self.horizontalHeader().setStretchLastSection(True)
-        self.horizontalHeader().setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
+        v_header = self.verticalHeader()
+        if v_header is not None:
+            v_header.setVisible(False)
+        h_header = self.horizontalHeader()
+        if h_header is not None:
+            h_header.setStretchLastSection(True)
+            h_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         self.setColumnWidth(0, 28)
         self.setColumnWidth(2, 80)
         self.setColumnWidth(3, 150)

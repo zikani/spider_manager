@@ -8,7 +8,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional
 from urllib.parse import urlparse
 
 from plugins.plugin_base import (
@@ -17,7 +17,6 @@ from plugins.plugin_base import (
     PluginResult,
     PluginContext,
     PluginError,
-    PluginAuthError,
     PluginNetworkError,
     DownloadMode,
 )
@@ -124,7 +123,8 @@ class FTPPlugin(SpiderPlugin):
         """Extract FTP options from URL and context"""
         parsed = urlparse(url)
         extra = ctx.extra or {}
-        nested = extra.get("ftp") if isinstance(extra.get("ftp"), dict) else {}
+        raw_ftp = extra.get("ftp")
+        nested: dict[str, Any] = raw_ftp if isinstance(raw_ftp, dict) else {}
 
         return FTPOptions(
             username=parsed.username or extra.get("ftp_username") or nested.get("username"),
@@ -161,7 +161,8 @@ class FTPPlugin(SpiderPlugin):
             options = self._extract_ftp_options(url, ctx)
 
             async with aioftp.Client.context(**self._client_kwargs(parsed, options)) as client:
-                size = await client.size(parsed.path or "/")
+                ftp_client: Any = client
+                size = await ftp_client.size(parsed.path or "/")
                 return int(size or 0)
 
         except ImportError:
@@ -195,7 +196,8 @@ class FTPPlugin(SpiderPlugin):
                         "is_directory": stat.get("type", "file") == "dir",
                     }
                 except Exception:
-                    size = await client.size(parsed.path or "/")
+                    ftp_client_meta: Any = client
+                    size = await ftp_client_meta.size(parsed.path or "/")
                     return {
                         "size": int(size or 0),
                         "modified_time": "",
@@ -270,7 +272,7 @@ class FTPPlugin(SpiderPlugin):
                     )
                     if hasattr(stream_ctx, "__aenter__"):
                         async with stream_ctx as stream:
-                            iterator = (
+                            iterator: Any = (
                                 stream.iter_by_block()
                                 if hasattr(stream, "iter_by_block")
                                 else stream

@@ -134,7 +134,7 @@ async def test_segment_merge():
 
     print(f"✓ Merged file created: {merged_path}")
     print(f"✓ Merged file size: {len(merged_data)} bytes")
-    print(f"✓ Data integrity verified")
+    print("✓ Data integrity verified")
 
     for seg in segments:
         assert not os.path.exists(seg.temp_path), f"Temp file not removed: {seg.temp_path}"
@@ -159,7 +159,7 @@ async def test_range_header_calculation():
     print(f"Segment range: {seg.start} - {seg.end}")
     print(f"Already downloaded: {seg.downloaded} bytes")
     print(f"Range header: {range_header}")
-    print(f"Expected: bytes=500-999")
+    print("Expected: bytes=500-999")
 
     assert range_header == "bytes=500-999", f"Range header incorrect: {range_header}"
     print("✓ Range header calculation correct")
@@ -173,7 +173,7 @@ async def test_range_header_calculation():
     print(f"\nSegment range: {seg2.start} - {seg2.end}")
     print(f"Already downloaded: {seg2.downloaded} bytes")
     print(f"Range header: {range_header2}")
-    print(f"Expected: bytes=1000-1999")
+    print("Expected: bytes=1000-1999")
 
     assert range_header2 == "bytes=1000-1999", f"Range header incorrect: {range_header2}"
     print("✓ Range header with no downloaded bytes correct")

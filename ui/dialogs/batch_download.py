@@ -3,15 +3,12 @@
 from pathlib import Path
 
 from PyQt6.QtWidgets import (
-    QDialog,
-    QVBoxLayout,
     QHBoxLayout,
     QLabel,
     QTextEdit,
     QPushButton,
     QLineEdit,
     QFileDialog,
-    QMessageBox,
 )
 
 from qasync import asyncSlot, asyncWrap

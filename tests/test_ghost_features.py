@@ -1,7 +1,6 @@
 """Comprehensive tests for Ghost Downloader 3 5-in-1 parity features."""
 
 import asyncio
-import json
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -9,7 +8,6 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import aiohttp
-import pytest
 
 from config.constants import DownloadState
 from core.aria2_rpc import Aria2RPCServer
@@ -19,14 +17,13 @@ from core.protocol_handler import normalize_url
 from core.queue_manager import QueueManager
 from plugins.browser_extension import BrowserExtensionPlugin
 from plugins.ed2k_plugin import (
-    ED2KPlugin,
     _md4_digest,
     compute_ed2k_hash,
     is_ed2k_url,
     parse_ed2k_uri,
 )
 from plugins.ftp_plugin import FTPPlugin
-from plugins.plugin_base import DownloadMode, PluginContext, PluginRegistry
+from plugins.plugin_base import PluginContext, PluginRegistry
 
 
 def test_ed2k_md4_rfc1320_and_parse(tmp_path):
@@ -424,29 +421,40 @@ def test_aria2_jsonrpc_server(tmp_path):
         queue._save_queue_now = AsyncMock()
         queue._try_dispatch = AsyncMock()
 
-        rpc = Aria2RPCServer(queue, host="127.0.0.1", port=0, secret="s3cr3t")
+        secret = "GhostRpcSecret-2026-StrongToken!"
+        rpc = Aria2RPCServer(
+            queue,
+            host="127.0.0.1",
+            port=0,
+            secret=secret,
+            allowed_dirs=[tmp_path],
+        )
         await rpc.start()
         try:
             endpoint = f"http://127.0.0.1:{rpc.port}/jsonrpc"
+            auth_hdr = {"Authorization": f"Bearer {secret}"}
             async with aiohttp.ClientSession() as session:
-                # 1. Rejected without token
+                # 1. Rejected without Bearer token
                 async with session.post(
                     endpoint,
                     json={"jsonrpc": "2.0", "id": "1", "method": "aria2.getVersion", "params": []},
                 ) as resp:
+                    assert resp.status == 401
                     data = await resp.json()
                     assert data["error"]["message"] == "Unauthorized"
 
                 # 2. Authorized getVersion
                 async with session.post(
                     endpoint,
+                    headers=auth_hdr,
                     json={
                         "jsonrpc": "2.0",
                         "id": "2",
                         "method": "aria2.getVersion",
-                        "params": ["token:s3cr3t"],
+                        "params": [],
                     },
                 ) as resp:
+                    assert resp.status == 200
                     data = await resp.json()
                     assert "version" in data["result"]
                     assert "eD2k" in data["result"]["enabledFeatures"]
@@ -454,37 +462,40 @@ def test_aria2_jsonrpc_server(tmp_path):
                 # 3. addUri + tellStatus + pause + unpause + multicall
                 async with session.post(
                     endpoint,
+                    headers=auth_hdr,
                     json={
                         "jsonrpc": "2.0",
                         "id": "3",
                         "method": "aria2.addUri",
                         "params": [
-                            "token:s3cr3t",
                             ["https://example.com/rpc_file.zip"],
                             {"dir": str(tmp_path), "out": "rpc_file.zip"},
                         ],
                     },
                 ) as resp:
+                    assert resp.status == 200
                     gid = (await resp.json())["result"]
                     assert gid
 
                 async with session.post(
                     endpoint,
+                    headers=auth_hdr,
                     json={
                         "jsonrpc": "2.0",
                         "id": "4",
                         "method": "system.multicall",
                         "params": [
                             [
-                                {"methodName": "aria2.tellStatus", "params": ["token:s3cr3t", gid]},
-                                {"methodName": "aria2.pause", "params": ["token:s3cr3t", gid]},
-                                {"methodName": "aria2.tellStatus", "params": ["token:s3cr3t", gid]},
-                                {"methodName": "aria2.unpause", "params": ["token:s3cr3t", gid]},
-                                {"methodName": "aria2.getGlobalStat", "params": ["token:s3cr3t"]},
+                                {"methodName": "aria2.tellStatus", "params": [gid]},
+                                {"methodName": "aria2.pause", "params": [gid]},
+                                {"methodName": "aria2.tellStatus", "params": [gid]},
+                                {"methodName": "aria2.unpause", "params": [gid]},
+                                {"methodName": "aria2.getGlobalStat", "params": []},
                             ]
                         ],
                     },
                 ) as resp:
+                    assert resp.status == 200
                     multi = (await resp.json())["result"]
                     assert multi[0][0]["gid"] == gid
                     assert multi[2][0]["status"] == "paused"

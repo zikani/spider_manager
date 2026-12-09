@@ -14,7 +14,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from core.download_engine import DownloadEngine, DownloadTask
+from core.download_engine import DownloadEngine, DownloadTask  # noqa: E402
 
 
 async def profile_segment_merge():

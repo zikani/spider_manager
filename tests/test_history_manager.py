@@ -2,9 +2,8 @@
 Tests for HistoryManager
 """
 
-import os
-import tempfile
 from datetime import datetime, timedelta
+from pathlib import Path
 
 import pytest
 import pytest_asyncio
@@ -13,13 +12,9 @@ from core.history_manager import HistoryEntry, HistoryFilter, HistoryManager
 
 
 @pytest.fixture
-def temp_db():
-    """Create a temporary database for testing."""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".db", delete=False) as f:
-        db_path = f.name
-    yield db_path
-    if os.path.exists(db_path):
-        os.unlink(db_path)
+def temp_db(tmp_path):
+    """Create a temporary database path for testing."""
+    return str(tmp_path / "history.db")
 
 
 @pytest_asyncio.fixture
@@ -185,25 +180,21 @@ class TestHistoryManager:
     async def test_export_to_csv(self, history_manager, sample_entry, temp_db):
         """Test exporting to CSV."""
         await history_manager.add_entry(sample_entry)
-        csv_path = temp_db.replace(".db", ".csv")
-        history_manager.export_to_csv(csv_path)
-        assert os.path.exists(csv_path)
-        with open(csv_path, encoding="utf-8") as f:
-            content = f.read()
+        csv_path = Path(temp_db).with_suffix(".csv")
+        history_manager.export_to_csv(str(csv_path))
+        assert csv_path.exists()
+        content = csv_path.read_text(encoding="utf-8")
         assert "file.zip" in content
-        os.unlink(csv_path)
 
     @pytest.mark.asyncio
     async def test_export_to_json(self, history_manager, sample_entry, temp_db):
         """Test exporting to JSON."""
         await history_manager.add_entry(sample_entry)
-        json_path = temp_db.replace(".db", ".json")
-        history_manager.export_to_json(json_path)
-        assert os.path.exists(json_path)
-        with open(json_path, encoding="utf-8") as f:
-            content = f.read()
+        json_path = Path(temp_db).with_suffix(".json")
+        history_manager.export_to_json(str(json_path))
+        assert json_path.exists()
+        content = json_path.read_text(encoding="utf-8")
         assert "file.zip" in content
-        os.unlink(json_path)
 
 
 class TestHistoryEntry:

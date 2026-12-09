@@ -103,7 +103,7 @@ class CategoryItem(QFrame):
 
 
 class CategoryPanel(QWidget):
-    filter_changed = pyqtSignal(str)
+    filter_changed = pyqtSignal(str)  # type: ignore[call-arg]
 
     def __init__(self, queue: QueueManager):
         super().__init__()
@@ -249,7 +249,7 @@ class CategoryPanel(QWidget):
             self._set_active(it)
             self.filter_changed.emit(it.filter_id)
 
-        item.mousePressEvent = handler
+        item.mousePressEvent = handler  # type: ignore[method-assign]
 
     def _set_active(self, item: CategoryItem):
         for it in self.category_items + self.type_items + [self.sched]:

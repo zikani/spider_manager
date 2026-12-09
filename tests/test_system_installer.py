@@ -4,9 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
-
-import pytest
 
 from core.system_installer import InstallOptions, SystemInstaller
 from scripts.deploy import ROOT_DIR, build_nuitka_command, deploy
@@ -43,7 +40,8 @@ def test_linux_install_and_uninstall_preserve_and_wipe_user_data(tmp_path):
     assert (install_dir / "spider-manager").is_file()
     assert (install_dir / "spider-manager-host").is_file()
     assert (install_dir / "spider-manager-uninstall").is_file()
-    assert (home / ".local" / "bin" / "spider-manager").is_symlink()
+    launcher = home / ".local" / "bin" / "spider-manager"
+    assert launcher.is_symlink() or (os.name == "nt" and launcher.is_file())
 
     desktop_entry = home / ".local" / "share" / "applications" / "spider-manager.desktop"
     uninstall_entry = (

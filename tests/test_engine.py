@@ -2,7 +2,6 @@ import asyncio
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 

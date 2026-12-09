@@ -12,8 +12,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from core.download_engine import DownloadEngine, DownloadTask
-from core.queue_manager import QueueManager
+from core.download_engine import DownloadEngine, DownloadTask  # noqa: E402
+from core.queue_manager import QueueManager  # noqa: E402
 
 
 @memory_profiler.profile

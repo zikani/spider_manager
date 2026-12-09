@@ -1,7 +1,6 @@
 """Changelog dialog - display version history and release notes."""
 
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -11,13 +10,12 @@ from PyQt6.QtWidgets import (
     QTabWidget,
     QWidget,
     QScrollArea,
-    QDateEdit,
 )
-from PyQt6.QtCore import Qt, QDate
+from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtCore import QUrl
 
-from config.constants import APP_NAME, APP_VERSION
+from config.constants import APP_NAME
 from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 
 
@@ -200,11 +198,11 @@ class ChangelogDialog(FramelessDialog):
                 <h2>Spider Manager 1.1.0 - Protocol Expansion</h2>
                 <p><b>Release Date:</b> October 31, 2026</p>
                 <p><b>Type:</b> Minor Release</p>
-                
+
                 <h3>Major Protocol Support</h3>
                 <p>This release adds comprehensive support for FTP, BitTorrent, and enhanced streaming protocols,
                 significantly expanding Spider Manager's download capabilities beyond HTTP/HTTPS.</p>
-                
+
                 <h3>New Download Protocols</h3>
                 <ul>
                     <li>Full FTP/FTPS support with authentication and resume capability</li>
@@ -212,7 +210,7 @@ class ChangelogDialog(FramelessDialog):
                     <li>Enhanced streaming detection for HLS and DASH protocols</li>
                     <li>Platform-specific detection for Netflix, Hulu, Amazon Prime</li>
                 </ul>
-                
+
                 <h3>Plugin Architecture</h3>
                 <ul>
                     <li>Plugin-based download handling for extensibility</li>
@@ -256,12 +254,12 @@ class ChangelogDialog(FramelessDialog):
                 <h2>Spider Manager 1.0.0 - Stable Release</h2>
                 <p><b>Release Date:</b> January 15, 2024</p>
                 <p><b>Type:</b> Stable Release</p>
-                
+
                 <h3>Major Highlights</h3>
                 <p>This is the first stable release of Spider Manager! After extensive beta testing,
                 we're excited to bring you a professional download manager with advanced features
                 and a modern interface.</p>
-                
+
                 <h3>Key Improvements from Beta</h3>
                 <ul>
                     <li>Improved download engine with better error handling</li>
@@ -270,7 +268,7 @@ class ChangelogDialog(FramelessDialog):
                     <li>Comprehensive help system and documentation</li>
                     <li>Stable plugin architecture for extensibility</li>
                 </ul>
-                
+
                 <h3>System Requirements</h3>
                 <ul>
                     <li>Python 3.11 or higher</li>
@@ -317,7 +315,7 @@ class ChangelogDialog(FramelessDialog):
                 <h2>Spider Manager 0.9.0 - Final Beta</h2>
                 <p><b>Release Date:</b> December 20, 2023</p>
                 <p><b>Type:</b> Beta Release</p>
-                
+
                 <h3>Beta Phase Complete</h3>
                 <p>This is the final beta release before the stable 1.0.0 version. All major
                 features are implemented and we're focusing on bug fixes and polish.</p>
@@ -346,7 +344,7 @@ class ChangelogDialog(FramelessDialog):
                 <h2>Spider Manager 0.8.0 - Feature Beta</h2>
                 <p><b>Release Date:</b> November 15, 2023</p>
                 <p><b>Type:</b> Beta Release</p>
-                
+
                 <h3>Major Feature Update</h3>
                 <p>Significant feature additions including plugin system and advanced scheduling.</p>
                 """,

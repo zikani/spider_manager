@@ -3,7 +3,6 @@ Protocol Options Dialog - Protocol-specific download options
 """
 
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -11,7 +10,6 @@ from PyQt6.QtWidgets import (
     QCheckBox,
     QSpinBox,
     QDoubleSpinBox,
-    QComboBox,
     QGroupBox,
     QPushButton,
     QTabWidget,
@@ -19,7 +17,6 @@ from PyQt6.QtWidgets import (
     QMessageBox,
 )
 from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QIcon
 
 from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 from utils.icon_manager import icons

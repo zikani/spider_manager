@@ -2,7 +2,7 @@
 downloads_window.py - Frameless window to show active downloads when minimized to tray.
 """
 
-from PyQt6.QtCore import Qt, pyqtSlot, QTimer
+from PyQt6.QtCore import pyqtSlot, QTimer
 from PyQt6.QtWidgets import (
     QHBoxLayout,
     QPushButton,

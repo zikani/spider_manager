@@ -6,8 +6,8 @@ Provides full-text search capabilities across download history with advanced fil
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
-from typing import List, Dict, Any, Optional, Callable
+from datetime import datetime
+from typing import List, Dict, Any, Optional
 from dataclasses import dataclass
 from enum import Enum
 
@@ -39,7 +39,7 @@ class SearchCriteria:
     url: str = ""
     category: str = ""
     state: str = ""
-    tags: List[str] = None
+    tags: Optional[List[str]] = None
     date_from: Optional[datetime] = None
     date_to: Optional[datetime] = None
     size_min: Optional[int] = None
@@ -91,7 +91,7 @@ class SearchEngine:
             List of matching HistoryEntry objects
         """
         # Get all entries first (could be optimized with database queries)
-        all_entries = self.history_manager.get_all_entries(limit=5000)
+        all_entries: Any = self.history_manager.get_all_entries(limit=5000)
 
         # Apply filters
         results = []
@@ -125,7 +125,7 @@ class SearchEngine:
         url: str = "",
         category: str = "",
         state: str = "",
-        tags: List[str] = None,
+        tags: Optional[List[str]] = None,
         date_from: Optional[datetime] = None,
         date_to: Optional[datetime] = None,
         size_min: Optional[int] = None,
@@ -315,7 +315,7 @@ class SearchEngine:
         suggestions = set()
 
         # Get recent entries for suggestions
-        recent_entries = self.history_manager.get_all_entries(limit=500)
+        recent_entries: Any = self.history_manager.get_all_entries(limit=500)
 
         for entry in recent_entries:
             # Filename suggestions

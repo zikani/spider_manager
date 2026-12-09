@@ -5,13 +5,10 @@ User-friendly dialog for advanced search across download history.
 
 from __future__ import annotations
 
-from datetime import datetime
-from typing import Optional, List
+from typing import List
 
 from PyQt6.QtCore import Qt, QDate, pyqtSignal
-from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QPushButton,
@@ -26,20 +23,17 @@ from PyQt6.QtWidgets import (
     QSpinBox,
     QDoubleSpinBox,
     QDateEdit,
-    QCheckBox,
     QTabWidget,
     QWidget,
     QMessageBox,
     QScrollArea,
 )
 
-from utils.icon_manager import icons
-from resources.icons.icons import Icons
 from utils.logger import get_logger
 from core.history_manager import HistoryManager, HistoryEntry
 from core.search_engine import SearchEngine, SearchCriteria
 from ui.widgets.frameless_dialog import FramelessDialog, FramelessInputDialog, FramelessMessageBox
-from utils.file_utils import format_size, format_speed
+from utils.file_utils import format_speed
 
 log = get_logger(__name__)
 
@@ -48,7 +42,7 @@ class SearchDialog(FramelessDialog):
     """User-friendly dialog for advanced search across download history."""
 
     # Signal to open selected entry in history
-    entry_selected = pyqtSignal(str)  # entry_id
+    entry_selected = pyqtSignal(str)  # type: ignore[call-arg]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -345,9 +339,10 @@ class SearchDialog(FramelessDialog):
 
         # Set column widths
         header = self.saved_searches_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Name
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # Criteria
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)  # Actions
+        if header is not None:
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Name
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # Criteria
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)  # Actions
 
         layout.addWidget(self.saved_searches_table)
 
@@ -444,18 +439,6 @@ class SearchDialog(FramelessDialog):
             size_max = (
                 self.size_max_input.value() * 1024 * 1024
                 if self.size_max_input.value() > 0
-                else None
-            )
-
-            # Get speed range (convert MB/s to bytes/s)
-            speed_min = (
-                self.speed_min_input.value() * 1024 * 1024
-                if self.speed_min_input.value() > 0
-                else None
-            )
-            speed_max = (
-                self.speed_max_input.value() * 1024 * 1024
-                if self.speed_max_input.value() > 0
                 else None
             )
 

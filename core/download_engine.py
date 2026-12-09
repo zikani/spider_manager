@@ -58,7 +58,7 @@ import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 from urllib.parse import urljoin, urlparse
 
 import aiofiles
@@ -105,7 +105,10 @@ try:
 except Exception:
     WREQ_AVAILABLE = False
     WreqPermanentError = RuntimeError  # type: ignore[misc,assignment]
-    match_identity_preset = lambda *_a, **_kw: None  # type: ignore[assignment]
+
+    def match_identity_preset(preset: Any = None, *args: Any, **kwargs: Any) -> Any:  # type: ignore[misc]
+        return None
+
     wreq_stream_download = None  # type: ignore[assignment]
 
 log = get_logger(__name__)
@@ -238,6 +241,9 @@ class DownloadTask:
     state_callback: Optional[Callable] = None
 
     _last_progress_time: float = field(default_factory=time.time)
+    _range_state: dict = field(default_factory=lambda: {"broken": False, "keeper": -1}, repr=False)
+    _plugin_name: str = field(default="", repr=False)
+    _protocol: str = field(default="", repr=False)
 
     @property
     def supports_resume(self) -> bool:
@@ -388,9 +394,9 @@ async def ffmpeg_concat_segments(
     """
     list_fd, list_path = tempfile.mkstemp(suffix=".txt", prefix="spider_concat_")
     try:
-        with os.fdopen(list_fd, "w") as f:
+        with os.fdopen(list_fd, "w", encoding="utf-8") as f:
             for p in segment_paths:
-                escaped = p.replace("'", "'\\''")
+                escaped = p.replace("\\", "/").replace("'", "'\\''")
                 f.write(f"file '{escaped}'\n")
 
         await _ffmpeg_run(
@@ -602,7 +608,7 @@ def _parse_hls_master(text: str, base_url: str) -> list[dict]:
             log.debug("[HLS] m3u8 master parse fallback to regex: %s", exc)
 
     current: dict = {}
-    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
 
     for line in lines:
         if line.startswith("#EXT-X-STREAM-INF:"):
@@ -977,7 +983,7 @@ class DownloadEngine:
         self.speed_limiter = speed_limiter or SpeedLimiter()
 
         self._active: dict[str, tuple[asyncio.Task, DownloadTask]] = {}
-        self._torrent_handles: dict[str, object] = {}
+        self._torrent_handles: dict[str, Any] = {}
         self._session: Optional[aiohttp.ClientSession] = None
 
         # Initialize protocol registry
@@ -1396,8 +1402,8 @@ class DownloadEngine:
         """Remove all temp/part files for a task."""
         for seg in task.segments:
             _safe_remove(seg.temp_path)
-        for seg in task.stream_segments:
-            _safe_remove(seg.temp_path)
+        for sseg in task.stream_segments:
+            _safe_remove(sseg.temp_path)
 
     def set_speed_limit(self, task_id_or_limit, limit_kbps: int | None = None):
         """
@@ -1475,7 +1481,7 @@ class DownloadEngine:
             from utils.file_categorizer import DownloadPathManager
 
             pm = DownloadPathManager(get_download_directory())
-            return pm.get_temp_path()
+            return str(pm.get_temp_path())
         except (ImportError, KeyError, AttributeError, OSError):
             return task.save_path
 
@@ -2464,10 +2470,10 @@ class DownloadEngine:
                     session, task, task.stream_segments, out_path, media_url, proxy, init_cache
                 )
 
-            for s in task.stream_segments:
-                _safe_remove(s.temp_path)
-            for s in audio_segments:
-                _safe_remove(s.temp_path)
+            for seg in task.stream_segments:
+                _safe_remove(seg.temp_path)
+            for seg in audio_segments:
+                _safe_remove(seg.temp_path)
 
             if task.expected_checksum and os.path.exists(out_path):
                 _verify_checksum(out_path, task.expected_checksum)
@@ -2484,10 +2490,10 @@ class DownloadEngine:
             raise
         except Exception as e:
             log.warning("[HLS] Native HLS pipeline failed (%s) — falling back to yt-dlp", e)
-            for s in task.stream_segments:
-                _safe_remove(s.temp_path)
-            for s in audio_segments:
-                _safe_remove(s.temp_path)
+            for seg in task.stream_segments:
+                _safe_remove(seg.temp_path)
+            for seg in audio_segments:
+                _safe_remove(seg.temp_path)
             task.stream_segments.clear()
             await self._run_ytdlp(task)
         finally:
@@ -3850,7 +3856,7 @@ class DownloadEngine:
                     return await resp.text()
             except asyncio.CancelledError:
                 raise
-            except Exception as e:
+            except Exception:
                 if attempt == DEFAULT_RETRY_COUNT - 1:
                     if WREQ_AVAILABLE:
                         try:

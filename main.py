@@ -37,7 +37,6 @@ if __name__ == "__main__" and "--native-host" not in sys.argv[1:]:
         pass
 
 from PyQt6.QtWidgets import QApplication
-from PyQt6.QtGui import QIcon
 from qasync import QEventLoop
 from utils.icon_manager import icons
 from utils.logger import setup_logging
@@ -81,6 +80,48 @@ def _cleanup_temp_files():
 
             log = get_logger(__name__)
             log.error(f"Error cleaning up temp files: {e}")
+
+
+async def run_app_shutdown(
+    *,
+    queue: QueueManager,
+    ipc_handler=None,
+    rpc_holder: dict | None = None,
+) -> None:
+    """
+    Deterministic application shutdown sequence:
+    1. Stop external acceptors (RPC + Extension IPC).
+    2. Stop queue dispatch, cancel/pause & await active runners, save final queue, close engine.
+    3. Tear down plugin background resources (libtorrent session, yt-dlp executor).
+    """
+    if rpc_holder is not None and rpc_holder.get("server") is not None:
+        try:
+            await rpc_holder["server"].stop()
+        except Exception:
+            pass
+        rpc_holder["server"] = None
+
+    if ipc_handler is not None:
+        try:
+            await ipc_handler.stop()
+        except Exception:
+            pass
+
+    await queue.shutdown()
+
+    try:
+        from plugins.torrent_plugin import TorrentPlugin
+
+        TorrentPlugin.shutdown_session()
+    except Exception:
+        pass
+
+    try:
+        from plugins.yt_dlp_plugin import YtDlpPlugin
+
+        YtDlpPlugin.shutdown()
+    except Exception:
+        pass
 
 
 def main():
@@ -173,7 +214,7 @@ def main():
     ipc_handler = ExtensionIPCHandler(queue, dialog_callback=window._on_intercepted_download)
     loop.call_soon(lambda: asyncio.create_task(ipc_handler.start()))
 
-    from core.aria2_rpc import Aria2RPCServer
+    from core.aria2_rpc import Aria2RPCServer, is_strong_rpc_secret
     from utils.logger import get_logger
 
     _log = get_logger(__name__)
@@ -183,16 +224,31 @@ def main():
         enabled = app_settings.get_aria2_rpc_enabled()
         port = app_settings.get_aria2_rpc_port()
         secret = app_settings.get_aria2_rpc_secret()
+        allowed_origins = app_settings.get_aria2_rpc_allowed_origins()
+        allowed_dirs = [app_settings.get_download_directory()]
         srv = rpc_holder["server"]
-        if srv and (not enabled or srv.port != port or srv.secret != secret):
+        if srv and (
+            not enabled
+            or not is_strong_rpc_secret(secret)
+            or srv.port != port
+            or srv.secret != secret
+            or srv.allowed_origins != frozenset(allowed_origins)
+        ):
             await srv.stop()
             rpc_holder["server"] = None
             srv = None
         if enabled and srv is None:
+            if not is_strong_rpc_secret(secret):
+                _log.warning(
+                    "aria2 JSON-RPC server disabled: a high-entropy secret (>=16 chars) is required"
+                )
+                return
             srv = Aria2RPCServer(
                 queue,
                 port=port,
                 secret=secret,
+                allowed_origins=allowed_origins,
+                allowed_dirs=allowed_dirs,
                 on_task_added=lambda _t: bridge.tasks_changed.emit(),
             )
             try:
@@ -204,23 +260,41 @@ def main():
     window.rpc_sync_callback = lambda: asyncio.create_task(sync_aria2_rpc())
     loop.call_soon(lambda: asyncio.create_task(sync_aria2_rpc()))
 
+    cleanup_done = False
+
     async def cleanup():
-        if rpc_holder["server"] is not None:
-            await rpc_holder["server"].stop()
-            rpc_holder["server"] = None
-        await ipc_handler.stop()
-        await queue.shutdown()
-        try:
-            from plugins.torrent_plugin import TorrentPlugin
+        nonlocal cleanup_done
+        if cleanup_done:
+            return
+        cleanup_done = True
+        await run_app_shutdown(
+            queue=queue,
+            ipc_handler=ipc_handler,
+            rpc_holder=rpc_holder,
+        )
 
-            TorrentPlugin.shutdown_session()
-        except Exception:
-            pass
+    cleanup_task_holder: dict[str, asyncio.Task | None] = {"task": None}
 
-    app.aboutToQuit.connect(lambda: asyncio.create_task(cleanup()))
+    def _schedule_cleanup():
+        if cleanup_task_holder["task"] is None and not loop.is_closed():
+            cleanup_task_holder["task"] = loop.create_task(cleanup())
+
+    app.aboutToQuit.connect(_schedule_cleanup)
 
     with loop:
-        loop.run_forever()
+        try:
+            loop.run_forever()
+        finally:
+            if not cleanup_done and not loop.is_closed():
+                _schedule_cleanup()
+                task = cleanup_task_holder["task"]
+                if task is not None and not task.done():
+                    loop.run_until_complete(task)
+                pending = [t for t in asyncio.all_tasks(loop) if not t.done()]
+                for t in pending:
+                    t.cancel()
+                if pending:
+                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
 
 
 if __name__ == "__main__":

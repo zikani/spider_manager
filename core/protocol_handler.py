@@ -317,7 +317,7 @@ class ProtocolRegistry:
             protocol = self.detect_protocol(url)
             # Try fallback to HTTP if HTTPS handler fails
             if protocol == "https" and self.is_protocol_supported("http"):
-                log.info(f"HTTPS handler not available, falling back to HTTP handler")
+                log.info("HTTPS handler not available, falling back to HTTP handler")
                 handler = self.get_handler("http")
                 if handler:
                     # Convert HTTPS URL to HTTP for fallback
@@ -337,7 +337,7 @@ class ProtocolRegistry:
 
             # Try fallback to HTTP if HTTPS handler fails
             if handler.protocol == "https" and self.is_protocol_supported("http"):
-                log.info(f"HTTPS handler failed, falling back to HTTP handler")
+                log.info("HTTPS handler failed, falling back to HTTP handler")
                 http_handler = self.get_handler("http")
                 if http_handler:
                     http_url = url.replace("https://", "http://", 1)

@@ -3,10 +3,9 @@ File Categorizer - Automatically categorize files by type for organized download
 Enhanced with custom rules, import/export, and priority-based categorization.
 """
 
-import os
 import json
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List
 from dataclasses import dataclass, asdict
 from enum import Enum
 
@@ -327,7 +326,7 @@ class EnhancedCategorizer:
         """Get all custom rules."""
         return self.custom_rules.copy()
 
-    def categorize(
+    def categorize_with_rules(
         self,
         filename: str,
         mime_type: Optional[str] = None,

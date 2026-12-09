@@ -6,7 +6,6 @@ from PyQt6.QtCore import QTime, Qt
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -17,12 +16,10 @@ from PyQt6.QtWidgets import (
     QTabWidget,
     QWidget,
     QFormLayout,
-    QTimeEdit,
     QGroupBox,
     QListWidget,
     QListWidgetItem,
     QTextEdit,
-    QStyle,
     QSlider,
 )
 from utils.icon_manager import icons
@@ -361,7 +358,7 @@ class PreferencesDialog(FramelessDialog):
         self.hf_mirror_edit.setPlaceholderText("https://hf-mirror.com")
         form.addRow(self.hf_mirror_check, self.hf_mirror_edit)
 
-        self.aria2_rpc_check = QCheckBox("Enable aria2 JSON-RPC 2.0 server")
+        self.aria2_rpc_check = QCheckBox("Enable aria2 JSON-RPC 2.0 server (Bearer auth required)")
         self.aria2_rpc_check.setChecked(app_settings.get_aria2_rpc_enabled())
         rpc_row = QHBoxLayout()
         self.aria2_port_spin = QSpinBox()
@@ -369,10 +366,21 @@ class PreferencesDialog(FramelessDialog):
         self.aria2_port_spin.setValue(app_settings.get_aria2_rpc_port())
         self.aria2_port_spin.setPrefix("Port ")
         self.aria2_secret_edit = QLineEdit(app_settings.get_aria2_rpc_secret())
-        self.aria2_secret_edit.setPlaceholderText("Optional RPC secret token")
+        self.aria2_secret_edit.setPlaceholderText("Required RPC secret (>=16 chars)")
+        self.aria2_gen_secret_btn = QPushButton("Generate")
+        self.aria2_gen_secret_btn.clicked.connect(
+            lambda: self.aria2_secret_edit.setText(app_settings.generate_aria2_rpc_secret())
+        )
         rpc_row.addWidget(self.aria2_port_spin)
         rpc_row.addWidget(self.aria2_secret_edit, stretch=1)
+        rpc_row.addWidget(self.aria2_gen_secret_btn)
         form.addRow(self.aria2_rpc_check, rpc_row)
+
+        self.aria2_origins_edit = QLineEdit(", ".join(app_settings.get_aria2_rpc_allowed_origins()))
+        self.aria2_origins_edit.setPlaceholderText(
+            "chrome-extension://<id>, moz-extension://<id> (optional)"
+        )
+        form.addRow("Allowed RPC CORS origins:", self.aria2_origins_edit)
 
         self._tabs.addTab(w, "Connection")
 
@@ -613,9 +621,18 @@ class PreferencesDialog(FramelessDialog):
         app_settings.set_github_mirror_url(self.github_mirror_edit.text().strip())
         app_settings.set_huggingface_mirror_enabled(self.hf_mirror_check.isChecked())
         app_settings.set_huggingface_mirror_url(self.hf_mirror_edit.text().strip())
-        app_settings.set_aria2_rpc_enabled(self.aria2_rpc_check.isChecked())
+        rpc_enabled = self.aria2_rpc_check.isChecked()
+        rpc_secret = self.aria2_secret_edit.text().strip()
+        if rpc_enabled:
+            from core.aria2_rpc import is_strong_rpc_secret
+
+            if not is_strong_rpc_secret(rpc_secret):
+                rpc_secret = app_settings.generate_aria2_rpc_secret()
+                self.aria2_secret_edit.setText(rpc_secret)
+        app_settings.set_aria2_rpc_enabled(rpc_enabled)
         app_settings.set_aria2_rpc_port(self.aria2_port_spin.value())
-        app_settings.set_aria2_rpc_secret(self.aria2_secret_edit.text().strip())
+        app_settings.set_aria2_rpc_secret(rpc_secret)
+        app_settings.set_aria2_rpc_allowed_origins(self.aria2_origins_edit.text().strip())
 
         proxy_mode = self.proxy_mode_combo.currentData()
         app_settings.set_proxy_mode(proxy_mode if isinstance(proxy_mode, str) else "none")

@@ -145,9 +145,9 @@ class MediaFormat:
         if self.resolution != "unknown":
             parts.append(f"({self.resolution})")
         if self.filesize:
-            from utils.file_utils import human_size
+            from utils.file_utils import format_size
 
-            parts.append(human_size(self.filesize))
+            parts.append(format_size(self.filesize))
         return " ".join(parts)
 
 
@@ -258,7 +258,7 @@ class PluginResult:
         Return a dict of kwargs ready to pass to QueueManager.create_task().
         Merges cookies into the headers dict automatically.
         """
-        from utils.mime_detector import category_from_filename
+        from config.constants import category_for_filename
 
         merged_headers = dict(self.headers)
         if self.cookies:
@@ -267,10 +267,10 @@ class PluginResult:
         if self.referrer:
             merged_headers.setdefault("Referer", self.referrer)
 
-        kwargs = {
+        kwargs: dict[str, Any] = {
             "url": self.url,
             "filename": self.filename,
-            "category": category_from_filename(self.filename),
+            "category": category_for_filename(self.filename),
             "referrer": self.referrer,
             "headers": merged_headers,
             "expected_checksum": self.expected_checksum,

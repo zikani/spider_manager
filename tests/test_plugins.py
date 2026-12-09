@@ -3,8 +3,7 @@ Tests for the plugin system.
 Tests plugin capability flags, error handling, stream processing, and download mode detection.
 """
 
-from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 from urllib.parse import urljoin
 
 import pytest

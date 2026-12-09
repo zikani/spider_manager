@@ -2,12 +2,10 @@
 scheduler_dialog.py - Time-window based download scheduler UI.
 """
 
-from PyQt6.QtCore import Qt, QTime
+from PyQt6.QtCore import QTime
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
-    QLabel,
     QCheckBox,
     QTimeEdit,
     QPushButton,

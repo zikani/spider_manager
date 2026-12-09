@@ -413,7 +413,7 @@ class HistoryManager:
         async with aiosqlite.connect(self.db_path) as conn:
             # Single query to get all stats at once
             cursor = await conn.execute("""
-                SELECT 
+                SELECT
                     COUNT(*) as total,
                     SUM(CASE WHEN state = 'completed' THEN 1 ELSE 0 END) as completed,
                     SUM(CASE WHEN state = 'error' THEN 1 ELSE 0 END) as failed,
@@ -423,7 +423,14 @@ class HistoryManager:
                 FROM history
             """)
             row = await cursor.fetchone()
-            total, completed, failed, cancelled, total_downloaded, total_size = row
+            total, completed, failed, cancelled, total_downloaded, total_size = row or (
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            )
 
             return {
                 "total_entries": total,

@@ -101,6 +101,7 @@ class FramelessDialog(QDialog):
         self.body_layout.setSpacing(10)
         container_layout.addWidget(self._body_widget, stretch=1)
 
+        self._size_grip: QSizeGrip | None = None
         if self._resizable:
             grip_row = QHBoxLayout()
             grip_row.setContentsMargins(0, 0, 4, 4)
@@ -111,13 +112,11 @@ class FramelessDialog(QDialog):
                 self._size_grip, 0, Qt.AlignmentFlag.AlignBottom | Qt.AlignmentFlag.AlignRight
             )
             container_layout.addLayout(grip_row)
-        else:
-            self._size_grip = None
 
-        self._title_bar.mousePressEvent = self._title_mouse_press
-        self._title_bar.mouseMoveEvent = self._title_mouse_move
-        self._title_bar.mouseReleaseEvent = self._title_mouse_release
-        self._title_bar.mouseDoubleClickEvent = self._title_double_click
+        self._title_bar.mousePressEvent = self._title_mouse_press  # type: ignore[method-assign]
+        self._title_bar.mouseMoveEvent = self._title_mouse_move  # type: ignore[method-assign]
+        self._title_bar.mouseReleaseEvent = self._title_mouse_release  # type: ignore[method-assign]
+        self._title_bar.mouseDoubleClickEvent = self._title_double_click  # type: ignore[method-assign]
 
         apply_theme_to_window(self)
 
@@ -135,10 +134,10 @@ class FramelessDialog(QDialog):
             self._tool_window = True
         self._apply_frameless_flags(flags)
 
-    def setWindowTitle(self, title: str) -> None:
+    def setWindowTitle(self, title: str | None) -> None:
         super().setWindowTitle(title)
         if hasattr(self, "_title_bar_label") and self._title_bar_label is not None:
-            self._title_bar_label.setText(title)
+            self._title_bar_label.setText(title or "")
 
     def setWindowIcon(self, icon) -> None:
         super().setWindowIcon(icon)

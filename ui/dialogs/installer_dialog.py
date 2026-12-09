@@ -12,7 +12,7 @@ from __future__ import annotations
 import shutil
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QThread, QUrl, pyqtSignal
+from PyQt6.QtCore import QThread, QUrl, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
 from PyQt6.QtWidgets import (
     QButtonGroup,
@@ -44,8 +44,8 @@ from utils.icon_manager import icons
 
 
 class _InstallerWorker(QThread):
-    progress = pyqtSignal(int, str, str)
-    finished_result = pyqtSignal(object)
+    progress = pyqtSignal(int, str, str)  # type: ignore[call-arg]
+    finished_result = pyqtSignal(object)  # type: ignore[call-arg]
 
     def __init__(
         self,

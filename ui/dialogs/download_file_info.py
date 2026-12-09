@@ -4,11 +4,8 @@ download_file_info.py - Detailed add download dialog (IDM style).
 
 import asyncio
 import os
-from pathlib import Path
-
-from PyQt6.QtCore import Qt, QSize
+from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -17,12 +14,10 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QCheckBox,
     QFileDialog,
-    QFrame,
     QGroupBox,
     QListWidget,
     QListWidgetItem,
 )
-from PyQt6.QtGui import QIcon, QPixmap
 
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
@@ -38,7 +33,7 @@ class DownloadFileInfoDialog(FramelessDialog):
         url: str,
         filename: str,
         size_bytes: int,
-        category: str = None,
+        category: str | None = None,
         stream_type: str = "",
         formats: list | None = None,
         duration_sec: float = 0.0,
@@ -59,7 +54,7 @@ class DownloadFileInfoDialog(FramelessDialog):
             "torrent",
             "magnet",
         )
-        self.protocol_options = {}
+        self.protocol_options: dict = {}
 
         resolved_name = (filename or "").strip()
         if self.is_torrent and url.lower().startswith("magnet:"):

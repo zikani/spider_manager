@@ -1,7 +1,6 @@
 """Check updates dialog - check for application updates."""
 
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -9,7 +8,6 @@ from PyQt6.QtWidgets import (
     QTextEdit,
     QProgressBar,
     QFrame,
-    QGroupBox,
 )
 from PyQt6.QtCore import Qt, QTimer, QThread, pyqtSignal
 from PyQt6.QtGui import QDesktopServices
@@ -22,9 +20,9 @@ from ui.widgets.frameless_dialog import FramelessDialog
 class UpdateChecker(QThread):
     """Thread for checking updates in background."""
 
-    update_available = pyqtSignal(dict)
-    update_unavailable = pyqtSignal(str)
-    check_failed = pyqtSignal(str)
+    update_available = pyqtSignal(dict)  # type: ignore[call-arg]
+    update_unavailable = pyqtSignal(str)  # type: ignore[call-arg]
+    check_failed = pyqtSignal(str)  # type: ignore[call-arg]
 
     def __init__(self):
         super().__init__()
@@ -144,9 +142,9 @@ class CheckUpdatesDialog(FramelessDialog):
         <h3>Update Available: v{update_info['version']}</h3>
         <p><b>Release Date:</b> {update_info['release_date']}</p>
         <p><b>Description:</b> {update_info['description']}</p>
-        
+
         {update_info['release_notes']}
-        
+
         <p><b>Current Version:</b> {APP_VERSION}</p>
         <p><b>New Version:</b> {update_info['version']}</p>
         """

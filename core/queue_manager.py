@@ -4,21 +4,26 @@ Manages the global download queue with priority scheduling and concurrency contr
 """
 
 import asyncio
-import uuid
-import json
+import threading
 import time
+import uuid
 from pathlib import Path
 from collections import deque
 from collections.abc import Callable
 from typing import Optional
-
-import aiofiles
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
 from config.constants import DEFAULT_CONCURRENT, DownloadState
 from core.download_engine import DownloadEngine, DownloadTask
 from utils.logger import get_logger
+from utils.persistence import (
+    atomic_write_json,
+    dict_to_task,
+    load_queue_snapshot_from_disk,
+    serialize_queue_snapshot,
+    task_to_dict,
+)
 
 log = get_logger(__name__)
 
@@ -31,10 +36,10 @@ class QueueManager(QObject):
     - Category-based filtering
     """
 
-    download_completed = pyqtSignal(str)
-    download_failed = pyqtSignal(str)
-    queue_finished = pyqtSignal()
-    tasks_loaded = pyqtSignal()
+    download_completed = pyqtSignal(str)  # type: ignore[call-arg]
+    download_failed = pyqtSignal(str)  # type: ignore[call-arg]
+    queue_finished = pyqtSignal()  # type: ignore[call-arg]
+    tasks_loaded = pyqtSignal()  # type: ignore[call-arg]
 
     def __init__(
         self,
@@ -48,14 +53,23 @@ class QueueManager(QObject):
         self._scheduler_allows_dispatch = scheduler_allows_dispatch or (lambda: True)
         self._queue: deque[DownloadTask] = deque()
         self._active: dict[str, DownloadTask] = {}
+        self._runner_tasks: dict[str, asyncio.Task] = {}
         self._completed: list[DownloadTask] = []
         self._lock = asyncio.Lock()
+        self._save_io_lock = asyncio.Lock()
+        self._disk_thread_lock = threading.Lock()
+        self._snapshot_seq: int = 0
+        self._last_written_seq: int = 0
+        self._dispatch_lock = asyncio.Lock()
         self._dispatch_task: Optional[asyncio.Task] = None
-        self._dispatch_pending: bool = False
+        self._shutting_down: bool = False
+        self._shutdown_complete: bool = False
+        self._clearing: bool = False
+        self._clear_generation: int = 0
         # Debouncing for queue persistence
         self._save_pending: bool = False
         self._save_task: Optional[asyncio.Task] = None
-        self._last_save_time: float = 0.0
+        self._last_save_time: float = time.time()
         self._save_debounce_delay: float = 5.0  # seconds
         self._max_save_interval: float = 30.0  # seconds
         # Cache for all_tasks to avoid repeated list conversions
@@ -64,54 +78,50 @@ class QueueManager(QObject):
         self._load_queue()
 
     def _load_queue(self):
-        """Internal helper to load queue from disk."""
+        """Internal helper to load queue from disk using canonical persistence."""
         config_path = Path.home() / ".spider_manager" / "queue.json"
-        if not config_path.exists():
+        loaded_queue, loaded_completed = load_queue_snapshot_from_disk(config_path)
+        if not loaded_queue and not loaded_completed:
             return
-        try:
-            with open(config_path, "r") as f:
-                content = f.read().strip()
-                if not content:
-                    log.debug("Queue file is empty, skipping load")
-                    return
-                data = json.loads(content)
-            for d in data.get("queue", []):
-                self._queue.append(self._dict_to_task(d))
-            for d in data.get("active", []):
-                t = self._dict_to_task(d)
-                t.state = DownloadState.PAUSED
-                self._queue.append(t)
-            for d in data.get("completed", []):
-                self._completed.append(self._dict_to_task(d))
-            self._invalidate_cache()
-            self.tasks_loaded.emit()
-            log.debug("Queue loaded from disk, emitted tasks_loaded signal")
-        except Exception as e:
-            log.warning("Failed to load queue from %s: %s", config_path, e)
+        self._queue.extend(loaded_queue)
+        self._completed.extend(loaded_completed)
+        self._invalidate_cache()
+        self.tasks_loaded.emit()
+        log.debug("Queue loaded from disk, emitted tasks_loaded signal")
 
     def save_queue(self):
         """Request queue save with debouncing."""
+        if self._shutting_down:
+            return
         self._schedule_save()
 
     async def _save_queue_now(self):
-        """Immediately save the current queue to a JSON file."""
-        data = {
-            "queue": [self._task_to_dict(t) for t in self._queue],
-            "active": [self._task_to_dict(t) for t in self._active.values()],
-            "completed": [self._task_to_dict(t) for t in self._completed],
-        }
-        config_dir = Path.home() / ".spider_manager"
-        config_dir.mkdir(exist_ok=True)
+        """Immediately capture a lock-consistent snapshot and persist atomically."""
+        async with self._lock:
+            self._snapshot_seq += 1
+            seq = self._snapshot_seq
+            data = serialize_queue_snapshot(
+                self._queue,
+                self._active.values(),
+                self._completed,
+            )
+        config_path = Path.home() / ".spider_manager" / "queue.json"
 
-        async with aiofiles.open(config_dir / "queue.json", "w") as f:
-            await f.write(json.dumps(data, indent=4))
+        def _write_if_latest() -> None:
+            with self._disk_thread_lock:
+                if seq < self._last_written_seq:
+                    return
+                atomic_write_json(config_path, data)
+                self._last_written_seq = seq
 
+        async with self._save_io_lock:
+            await asyncio.to_thread(_write_if_latest)
         self._last_save_time = time.time()
-        log.debug("Queue saved to disk")
+        log.debug("Queue saved atomically to disk (seq=%d)", seq)
 
     def _schedule_save(self):
         """Schedule a debounced save operation."""
-        if self._save_pending:
+        if self._save_pending or self._shutting_down:
             return
 
         try:
@@ -129,6 +139,8 @@ class QueueManager(QObject):
             try:
                 await asyncio.sleep(delay)
                 await self._save_queue_now()
+            except asyncio.CancelledError:
+                pass
             except Exception as e:
                 log.error("Error saving queue: %s", e)
             finally:
@@ -137,127 +149,10 @@ class QueueManager(QObject):
         self._save_task = loop.create_task(_save_wrapper())
 
     def _task_to_dict(self, task: DownloadTask):
-        from core.download_engine import DownloadSegment
-
-        return {
-            "id": task.id,
-            "url": task.url,
-            "filename": task.filename,
-            "save_path": task.save_path,
-            "total_size": task.total_size,
-            "downloaded": task.downloaded,
-            "state": task.state,
-            "category": task.category,
-            "download_mode": task.download_mode,
-            "stream_manifest_url": task.stream_manifest_url,
-            "stream_type": task.stream_type,
-            "stream_duration_sec": task.stream_duration_sec,
-            "is_live": task.is_live,
-            "preferred_quality": task.preferred_quality,
-            "selected_format_id": task.selected_format_id,
-            "secondary_url": task.secondary_url,
-            "secondary_headers": task.secondary_headers,
-            "stream_expires_at": task.stream_expires_at,
-            "source_user_agent": task.source_user_agent,
-            "source_url": task.source_url,
-            "client_profile": task.client_profile,
-            "original_url": task.original_url,
-            "clip_start": task.clip_start,
-            "clip_end": task.clip_end,
-            "subtitle_langs": task.subtitle_langs,
-            "embed_subtitles": task.embed_subtitles,
-            "zero_merge": task.zero_merge,
-            "ftp_options": task.ftp_options,
-            "torrent_info_hash": task.torrent_info_hash,
-            "torrent_files": task.torrent_files,
-            "torrent_trackers": task.torrent_trackers,
-            "torrent_selected_files": task.torrent_selected_files,
-            "speed": task.speed,
-            "peak_speed": task.peak_speed,
-            "eta": task.eta,
-            "error": task.error,
-            "retry_count": task.retry_count,
-            "expected_checksum": task.expected_checksum,
-            "accepts_ranges": task.accepts_ranges,
-            "referrer": task.referrer,
-            "headers": task.headers,
-            "created_at": task.created_at,
-            "started_at": task.started_at,
-            "completed_at": task.completed_at,
-            "segments": [
-                {
-                    "index": s.index,
-                    "start": s.start,
-                    "end": s.end,
-                    "downloaded": s.downloaded,
-                    "temp_path": s.temp_path,
-                    "complete": s.complete,
-                }
-                for s in task.segments
-            ],
-        }
+        return task_to_dict(task)
 
     def _dict_to_task(self, d: dict):
-        from core.download_engine import DownloadSegment
-
-        task = DownloadTask(
-            id=d["id"],
-            url=d["url"],
-            filename=d["filename"],
-            save_path=d["save_path"],
-            total_size=d["total_size"],
-            downloaded=d["downloaded"],
-            state=d["state"],
-            category=d.get("category", "Other"),
-            download_mode=d.get("download_mode", "direct"),
-            stream_manifest_url=d.get("stream_manifest_url", ""),
-            stream_type=d.get("stream_type", ""),
-            stream_duration_sec=d.get("stream_duration_sec", 0.0),
-            is_live=d.get("is_live", False),
-            preferred_quality=d.get("preferred_quality", ""),
-            selected_format_id=d.get("selected_format_id", ""),
-            secondary_url=d.get("secondary_url", ""),
-            secondary_headers=dict(d.get("secondary_headers") or {}),
-            stream_expires_at=float(d.get("stream_expires_at", 0.0) or 0.0),
-            source_user_agent=d.get("source_user_agent", ""),
-            source_url=d.get("source_url", ""),
-            client_profile=d.get("client_profile", ""),
-            original_url=d.get("original_url", ""),
-            clip_start=d.get("clip_start", ""),
-            clip_end=d.get("clip_end", ""),
-            subtitle_langs=d.get("subtitle_langs", ""),
-            embed_subtitles=d.get("embed_subtitles"),
-            zero_merge=d.get("zero_merge"),
-            ftp_options=dict(d.get("ftp_options") or {}),
-            torrent_info_hash=d.get("torrent_info_hash", ""),
-            torrent_files=list(d.get("torrent_files") or []),
-            torrent_trackers=list(d.get("torrent_trackers") or []),
-            torrent_selected_files=list(d.get("torrent_selected_files") or []),
-            speed=d.get("speed", 0.0),
-            peak_speed=d.get("peak_speed", 0.0),
-            eta=d.get("eta", 0),
-            error=d.get("error", ""),
-            retry_count=d.get("retry_count", 0),
-            expected_checksum=d.get("expected_checksum", ""),
-            accepts_ranges=d.get("accepts_ranges", True),
-            referrer=d.get("referrer", ""),
-            headers=d.get("headers", {}),
-            created_at=d.get("created_at", 0.0),
-            started_at=d.get("started_at"),
-            completed_at=d.get("completed_at"),
-        )
-        task.segments = [
-            DownloadSegment(
-                index=s["index"],
-                start=s["start"],
-                end=s["end"],
-                downloaded=s["downloaded"],
-                temp_path=s["temp_path"],
-                complete=s["complete"],
-            )
-            for s in d.get("segments", [])
-        ]
-        return task
+        return dict_to_task(d)
 
     def set_max_concurrent(self, n: int) -> None:
         self.max_concurrent = max(1, min(10, n))
@@ -310,8 +205,10 @@ class QueueManager(QObject):
 
     async def add(self, task: DownloadTask) -> str:
         async with self._lock:
+            if self._shutting_down:
+                raise RuntimeError("QueueManager is shutting down and cannot accept new tasks")
             self._queue.append(task)
-        self._invalidate_cache()
+            self._invalidate_cache()
         self.save_queue()
         await self._try_dispatch()
         return task.id
@@ -321,69 +218,83 @@ class QueueManager(QObject):
         if task:
             await self.engine.pause(task)
         else:
-            task = self._find(task_id)
-            if task and task.state != DownloadState.PAUSED:
-                task.state = DownloadState.PAUSED
+            async with self._lock:
+                task = self._find(task_id)
+                if task and task.state != DownloadState.PAUSED:
+                    task.state = DownloadState.PAUSED
         self._invalidate_cache()
         self.save_queue()
 
     async def resume(self, task_id: str):
-        task = self._find(task_id)
-        if not task or task.state not in [DownloadState.PAUSED, DownloadState.QUEUED]:
-            return
-
-        task.state = DownloadState.QUEUED
-
         async with self._lock:
+            if self._shutting_down:
+                return
+            task = self._find(task_id)
+            if not task or task.state not in [DownloadState.PAUSED, DownloadState.QUEUED]:
+                return
+
+            task.state = DownloadState.QUEUED
             self._queue = deque(t for t in self._queue if t.id != task_id)
             if task_id in self._active:
                 del self._active[task_id]
             self._queue.appendleft(task)
+            self._invalidate_cache()
 
-        self._invalidate_cache()
         self.save_queue()
         await self._try_dispatch()
 
     async def cancel(self, task_id: str):
-        task = self._find(task_id)
-        if not task:
-            return
-        was_active = task_id in self._active
+        async with self._lock:
+            task = self._find(task_id)
+            if not task:
+                return
+            runner = self._runner_tasks.get(task_id)
         await self.engine.cancel(task)
+        if runner is not None and not runner.done():
+            runner.cancel()
+            try:
+                await runner
+            except asyncio.CancelledError:
+                pass
         async with self._lock:
             self._active.pop(task_id, None)
+            self._runner_tasks.pop(task_id, None)
             self._queue = deque(t for t in self._queue if t.id != task_id)
-            if not was_active:
+            if not self._clearing and not any(t.id == task_id for t in self._completed):
                 self._completed.append(task)
-        self._invalidate_cache()
+            self._invalidate_cache()
         self.save_queue()
+        if not self._shutting_down and not self._clearing:
+            await self._try_dispatch()
 
     async def retry(self, task_id: str):
         """Retry a failed or cancelled download."""
-        task = self._find(task_id)
-        if not task:
-            log.warning("Task not found for retry: %s", task_id)
-            return
-
-        task.state = DownloadState.QUEUED
-        task.error = ""
-        task.downloaded = 0
-        task.speed = 0
-        task.retry_count = getattr(task, "retry_count", 0) + 1
-
-        for segment in task.segments:
-            segment.downloaded = 0
-            segment.complete = False
-
         async with self._lock:
+            if self._shutting_down:
+                return
+            task = self._find(task_id)
+            if not task:
+                log.warning("Task not found for retry: %s", task_id)
+                return
+
+            task.state = DownloadState.QUEUED
+            task.error = ""
+            task.downloaded = 0
+            task.speed = 0
+            task.retry_count = getattr(task, "retry_count", 0) + 1
+
+            for segment in task.segments:
+                segment.downloaded = 0
+                segment.complete = False
+
             self._completed = [t for t in self._completed if t.id != task_id]
             self._queue = deque(t for t in self._queue if t.id != task_id)
             if task_id in self._active:
                 del self._active[task_id]
 
             self._queue.appendleft(task)
+            self._invalidate_cache()
 
-        self._invalidate_cache()
         self.save_queue()
         log.info("Retrying task: %s (attempt %d)", task.filename, task.retry_count)
         await self._try_dispatch()
@@ -445,79 +356,102 @@ class QueueManager(QObject):
 
     async def wake_dispatch(self) -> None:
         """Retry dispatch (e.g. when download schedule window opens)."""
-        if self._dispatch_pending:
-            return
-
-        self._dispatch_pending = True
-
-        try:
-            if self._dispatch_task is None:
-                self._dispatch_task = asyncio.create_task(self._try_dispatch())
-            elif self._dispatch_task.done():
-                try:
-                    await self._dispatch_task
-                except Exception:
-                    pass
-                self._dispatch_task = asyncio.create_task(self._try_dispatch())
-            else:
+        async with self._dispatch_lock:
+            if self._shutting_down or self._clearing:
                 return
-
-            if self._dispatch_task:
-                await self._dispatch_task
-        finally:
-            self._dispatch_pending = False
+            self._dispatch_task = asyncio.create_task(self._try_dispatch())
+            await self._dispatch_task
 
     async def _try_dispatch(self):
         async with self._lock:
+            if self._shutting_down or self._clearing:
+                return
+            if self.max_concurrent <= 0:
+                return
+            scanned = 0
+            initial_len = len(self._queue)
             while (
-                self._queue
+                scanned < initial_len
+                and self._queue
                 and len(self._active) < self.max_concurrent
                 and self._scheduler_allows_dispatch()
             ):
-                for _ in range(len(self._queue)):
-                    task = self._queue[0]
-                    if task.state != DownloadState.PAUSED:
-                        self._queue.popleft()
-                        self._active[task.id] = task
-                        asyncio.create_task(self._run_task(task))
-                    else:
-                        self._queue.popleft()
-                        self._queue.append(task)
+                scanned += 1
+                task = self._queue.popleft()
+                if task.state != DownloadState.PAUSED:
+                    self._active[task.id] = task
+                    clear_epoch = self._clear_generation
+                    runner = asyncio.create_task(self._run_task(task, clear_epoch))
+                    self._runner_tasks[task.id] = runner
                 else:
-                    break
+                    self._queue.append(task)
+            if scanned > 0:
+                self._invalidate_cache()
 
-    async def _run_task(self, task: DownloadTask):
+    async def _run_task(self, task: DownloadTask, clear_epoch: int | None = None):
+        should_dispatch = False
         try:
-            # Check if this is a plugin-based download (FTP, torrent)
+            # Check if this is a plugin-based download (FTP, torrent, eD2k)
             if hasattr(task, "_plugin_name") and task._plugin_name:
                 await self._run_plugin_task(task)
             else:
                 await self.engine.start(task)
+        except asyncio.CancelledError:
+            if task.state == DownloadState.DOWNLOADING:
+                task.state = (
+                    DownloadState.PAUSED if self._shutting_down else DownloadState.CANCELLED
+                )
+            raise
         finally:
             async with self._lock:
-                if task.id in self._active:
-                    if task.state == DownloadState.PAUSED:
-                        del self._active[task.id]
-                        task_in_queue = any(t.id == task.id for t in self._queue)
-                        if not task_in_queue:
+                self._runner_tasks.pop(task.id, None)
+                stale_clear = clear_epoch is not None and clear_epoch != self._clear_generation
+                if not stale_clear and not self._clearing and task.id in self._active:
+                    del self._active[task.id]
+                    if task.state == DownloadState.PAUSED or (
+                        self._shutting_down
+                        and task.state
+                        not in (
+                            DownloadState.COMPLETED,
+                            DownloadState.ERROR,
+                            DownloadState.CANCELLED,
+                        )
+                    ):
+                        task.state = DownloadState.PAUSED
+                        if not any(t.id == task.id for t in self._queue):
                             self._queue.appendleft(task)
                         log.debug("Paused task moved back to queue: %s", task.filename)
                     else:
-                        del self._active[task.id]
                         terminal = task.state in (
                             DownloadState.COMPLETED,
                             DownloadState.ERROR,
                             DownloadState.CANCELLED,
                         )
-                        if terminal:
+                        if terminal and not any(t.id == task.id for t in self._completed):
                             self._completed.append(task)
                             if task.state == DownloadState.COMPLETED:
                                 self.download_completed.emit(task.id)
                             elif task.state == DownloadState.ERROR:
                                 self.download_failed.emit(task.id)
 
-                            if not self._queue and not self._active:
-                                self.queue_finished.emit()
+                        if not self._queue and not self._active and not self._shutting_down:
+                            self.queue_finished.emit()
+                elif not stale_clear and not self._clearing:
+                    self._active.pop(task.id, None)
+
+                self._invalidate_cache()
+                should_dispatch = (
+                    not stale_clear
+                    and not self._clearing
+                    and not self._shutting_down
+                    and bool(self._queue)
+                    and len(self._active) < self.max_concurrent
+                    and self._scheduler_allows_dispatch()
+                )
+
+            self.save_queue()
+            if should_dispatch:
+                await self._try_dispatch()
 
     async def _run_plugin_task(self, task: DownloadTask):
         """Handle plugin-based download (FTP, torrent)."""
@@ -559,8 +493,8 @@ class QueueManager(QObject):
             if result.download_mode:
                 task.download_mode = (
                     result.download_mode.value
-                    if hasattr(result.download_mode, "value")
-                    else result.download_mode
+                    if isinstance(result.download_mode, DownloadMode)
+                    else str(result.download_mode)
                 )
 
             if result.download_mode in (
@@ -602,28 +536,61 @@ class QueueManager(QObject):
     async def resume_all(self):
         """Resume all paused downloads."""
         async with self._lock:
+            if self._shutting_down:
+                return
             paused_tasks = [t for t in self._queue if t.state == DownloadState.PAUSED]
             for task in paused_tasks:
                 task.state = DownloadState.QUEUED
                 self._queue = deque(t for t in self._queue if t.id != task.id)
                 self._queue.appendleft(task)
-        self._invalidate_cache()
+            self._invalidate_cache()
         await self._try_dispatch()
 
     async def pause_all(self):
         """Pause all active downloads."""
-        active_tasks = list(self._active.values())
+        async with self._lock:
+            active_tasks = list(self._active.values())
         for task in active_tasks:
             await self.engine.pause(task)
 
     async def clear_all(self):
-        """Clear all tasks from queue, active, and completed lists."""
+        """Cancel all active work, await completion, and clear queue/active/completed state."""
         async with self._lock:
+            self._clearing = True
+            self._clear_generation += 1
             self._queue.clear()
-            self._active.clear()
             self._completed.clear()
-        self._invalidate_cache()
-        self.save_queue()
+            active_tasks = list(self._active.values())
+            runners = list(self._runner_tasks.values())
+
+        try:
+            for task in active_tasks:
+                try:
+                    await self.engine.cancel(task)
+                except Exception as exc:
+                    log.warning("Error cancelling task %s during clear_all: %s", task.id, exc)
+
+            for runner in runners:
+                if not runner.done():
+                    runner.cancel()
+            if runners:
+                await asyncio.gather(*runners, return_exceptions=True)
+        finally:
+            async with self._lock:
+                self._queue.clear()
+                self._active.clear()
+                self._runner_tasks.clear()
+                self._completed.clear()
+                self._clearing = False
+                self._invalidate_cache()
+
+        if self._save_task and not self._save_task.done():
+            self._save_task.cancel()
+            try:
+                await self._save_task
+            except asyncio.CancelledError:
+                pass
+        await self._save_queue_now()
 
     async def move_to_top(self, task_id: str):
         """Move task to top of queue."""
@@ -685,6 +652,8 @@ class QueueManager(QObject):
     async def restart_failed(self):
         """Restart all failed downloads."""
         async with self._lock:
+            if self._shutting_down:
+                return
             restarted_ids: set[str] = set()
             for task in self._completed:
                 if task.state == DownloadState.ERROR:
@@ -694,7 +663,7 @@ class QueueManager(QObject):
                     self._queue.append(task)
                     restarted_ids.add(task.id)
             self._completed = [t for t in self._completed if t.id not in restarted_ids]
-        self._invalidate_cache()
+            self._invalidate_cache()
         self.save_queue()
         await self._try_dispatch()
 
@@ -705,16 +674,57 @@ class QueueManager(QObject):
                 pass
 
     async def shutdown(self):
-        """Cleanup pending tasks and save queue before shutdown."""
-        # Cancel pending save task
+        """Stop accepting work, stop/await active downloads, persist final state, and close engine."""
+        async with self._lock:
+            if self._shutdown_complete:
+                return
+            self._shutting_down = True
+            active_tasks = list(self._active.values())
+            runners = list(self._runner_tasks.values())
+
+        if self._dispatch_task and not self._dispatch_task.done():
+            self._dispatch_task.cancel()
+            try:
+                await self._dispatch_task
+            except asyncio.CancelledError:
+                pass
+
+        for task in active_tasks:
+            try:
+                await self.engine.pause(task)
+            except Exception as exc:
+                log.warning("Error stopping task %s on shutdown: %s", task.id, exc)
+
+        for runner in runners:
+            if not runner.done():
+                runner.cancel()
+        if runners:
+            await asyncio.gather(*runners, return_exceptions=True)
+
+        async with self._lock:
+            for task in list(self._active.values()):
+                task.state = DownloadState.PAUSED
+                if not any(t.id == task.id for t in self._queue):
+                    self._queue.appendleft(task)
+            self._active.clear()
+            self._runner_tasks.clear()
+            self._invalidate_cache()
+
+        # Cancel pending debounced save task
         if self._save_task and not self._save_task.done():
             self._save_task.cancel()
             try:
                 await self._save_task
             except asyncio.CancelledError:
                 pass
-        # Save queue immediately
+        # Save deterministic final snapshot immediately
         await self._save_queue_now()
+
+        # Close HTTP session / engine resources
+        await self.engine.close()
+
+        async with self._lock:
+            self._shutdown_complete = True
 
     def get_stats(self) -> dict:
         active = list(self._active.values())

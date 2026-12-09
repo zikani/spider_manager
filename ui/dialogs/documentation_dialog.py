@@ -1,13 +1,10 @@
 """Documentation dialog - links to online documentation and resources."""
 
 from PyQt6.QtWidgets import (
-    QDialog,
-    QVBoxLayout,
     QHBoxLayout,
     QLabel,
     QPushButton,
     QTextEdit,
-    QFrame,
     QScrollArea,
 )
 from PyQt6.QtCore import Qt
@@ -41,7 +38,7 @@ class DocumentationDialog(FramelessDialog):
         content.setHtml("""
         <h3>Online Documentation</h3>
         <p>Access comprehensive documentation and guides online:</p>
-        
+
         <h4>📚 User Guides</h4>
         <ul>
             <li><a href="#">Getting Started Guide</a> - Learn the basics</li>
@@ -49,7 +46,7 @@ class DocumentationDialog(FramelessDialog):
             <li><a href="#">Configuration Guide</a> - Settings and preferences</li>
             <li><a href="#">Plugin Development</a> - Create custom plugins</li>
         </ul>
-        
+
         <h4>🔧 Technical Documentation</h4>
         <ul>
             <li><a href="#">API Reference</a> - Developer documentation</li>
@@ -57,7 +54,7 @@ class DocumentationDialog(FramelessDialog):
             <li><a href="#">Command Line Interface</a> - CLI usage</li>
             <li><a href="#">Integration Guide</a> - Third-party integrations</li>
         </ul>
-        
+
         <h4>📖 Tutorials</h4>
         <ul>
             <li><a href="#">Video Tutorials</a> - Visual learning</li>
@@ -65,7 +62,7 @@ class DocumentationDialog(FramelessDialog):
             <li><a href="#">Best Practices</a> - Optimize your workflow</li>
             <li><a href="#">Troubleshooting Guide</a> - Common solutions</li>
         </ul>
-        
+
         <h4>🌐 Community Resources</h4>
         <ul>
             <li><a href="#">Wiki</a> - Community-maintained knowledge base</li>
@@ -73,7 +70,7 @@ class DocumentationDialog(FramelessDialog):
             <li><a href="#">Forums</a> - Community discussions</li>
             <li><a href="#">Blog</a> - Tips and announcements</li>
         </ul>
-        
+
         <h3>Offline Resources</h3>
         <p>Documentation available within the application:</p>
         <ul>
@@ -81,7 +78,7 @@ class DocumentationDialog(FramelessDialog):
             <li><b>Context Help</b> - F1 for contextual assistance</li>
             <li><b>Tool Tips</b> - Hover over UI elements</li>
         </ul>
-        
+
         <h3>Documentation Formats</h3>
         <p>Documentation available in multiple formats:</p>
         <ul>

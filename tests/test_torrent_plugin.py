@@ -5,11 +5,10 @@ Unit tests for BitTorrent Plugin
 import sys
 
 import pytest
-from pathlib import Path
-from unittest.mock import Mock, AsyncMock, patch, MagicMock
+from unittest.mock import Mock, AsyncMock, patch
 
 from plugins.torrent_plugin import TorrentPlugin, TorrentOptions
-from plugins.plugin_base import PluginContext, PluginError, PluginDependencyMissing
+from plugins.plugin_base import PluginContext, PluginDependencyMissing
 
 
 class TestTorrentPlugin:

@@ -2,7 +2,8 @@
 User preferences via QSettings (JSON-compatible IniFormat on Windows).
 """
 
-import os
+import secrets
+import tempfile
 from pathlib import Path
 
 from PyQt6.QtCore import QSettings
@@ -153,7 +154,7 @@ def set_ignore_sites(sites: str) -> None:
 
 def get_temp_directory() -> str:
     temp = _settings().value("temp_directory", "", type=str)
-    return temp if temp and Path(temp).exists() else str(Path(os.environ.get("TEMP", "/tmp")))
+    return temp if temp and Path(temp).exists() else tempfile.gettempdir()
 
 
 def set_temp_directory(path: str) -> None:
@@ -586,13 +587,45 @@ def set_aria2_rpc_port(port: int) -> None:
 
 
 def get_aria2_rpc_secret() -> str:
-    """Get optional bearer secret token for aria2 JSON-RPC requests."""
+    """Get required high-entropy bearer secret token for aria2 JSON-RPC requests."""
     return _settings().value("aria2_rpc_secret", "", type=str) or ""
 
 
 def set_aria2_rpc_secret(secret: str) -> None:
-    """Set optional bearer secret token for aria2 JSON-RPC requests."""
+    """Set bearer secret token for aria2 JSON-RPC requests."""
     _settings().setValue("aria2_rpc_secret", (secret or "").strip())
+
+
+def generate_aria2_rpc_secret() -> str:
+    """Generate a high-entropy URL-safe secret token for the aria2 RPC server."""
+    return secrets.token_urlsafe(24)
+
+
+def get_aria2_rpc_allowed_origins() -> list[str]:
+    """Get explicitly allowed CORS origins (e.g., chrome-extension://<id>) for aria2 RPC."""
+    import json
+
+    raw = (_settings().value("aria2_rpc_allowed_origins", "", type=str) or "").strip()
+    if not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+        if isinstance(parsed, list):
+            return [str(item).strip() for item in parsed if str(item).strip()]
+    except Exception:
+        pass
+    return [part.strip() for part in raw.replace("\n", ",").split(",") if part.strip()]
+
+
+def set_aria2_rpc_allowed_origins(origins: list[str] | str) -> None:
+    """Persist explicitly allowed CORS origins for the aria2 RPC listener."""
+    import json
+
+    if isinstance(origins, str):
+        items = [part.strip() for part in origins.replace("\n", ",").split(",") if part.strip()]
+    else:
+        items = [str(part).strip() for part in (origins or []) if str(part).strip()]
+    _settings().setValue("aria2_rpc_allowed_origins", json.dumps(items))
 
 
 def get_ed2k_web_gateway() -> str:
@@ -643,6 +676,7 @@ def get_settings() -> dict:
         "aria2_rpc_enabled": get_aria2_rpc_enabled(),
         "aria2_rpc_port": get_aria2_rpc_port(),
         "aria2_rpc_secret": get_aria2_rpc_secret(),
+        "aria2_rpc_allowed_origins": get_aria2_rpc_allowed_origins(),
         "ed2k_web_gateway": get_ed2k_web_gateway(),
         "zero_merge_direct": get_zero_merge_direct(),
     }

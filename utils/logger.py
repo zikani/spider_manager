@@ -61,7 +61,7 @@ def setup_logging(level: int | None = None) -> None:
     console = logging.StreamHandler(sys.stderr)
     console.setFormatter(formatter)
     console.setLevel(level)
-    console._spider_tag = _HANDLER_TAG
+    setattr(console, "_spider_tag", _HANDLER_TAG)
     root.addHandler(console)
 
     try:
@@ -75,7 +75,7 @@ def setup_logging(level: int | None = None) -> None:
         )
         file_handler.setFormatter(formatter)
         file_handler.setLevel(level)
-        file_handler._spider_tag = _HANDLER_TAG
+        setattr(file_handler, "_spider_tag", _HANDLER_TAG)
         root.addHandler(file_handler)
     except OSError as e:
         root.warning("Could not initialise log file: %s", e)

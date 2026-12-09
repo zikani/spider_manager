@@ -1,7 +1,6 @@
 """Send feedback dialog - user feedback and suggestions."""
 
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -294,7 +293,7 @@ Include System Info: {self.include_system.isChecked()}
             )
             return
 
-        feedback = self._generate_feedback()
+        self._generate_feedback()
 
         reply = FramelessMessageBox.question(
             self,

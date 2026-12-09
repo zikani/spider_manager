@@ -6,13 +6,11 @@ User-friendly dialog for viewing and managing download history.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional, List
+from typing import List
 
-from PyQt6.QtCore import Qt, QDate, pyqtSignal
-from PyQt6.QtGui import QAction, QIcon
+from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtGui import QAction
 from PyQt6.QtWidgets import (
-    QDialog,
-    QVBoxLayout,
     QHBoxLayout,
     QPushButton,
     QLineEdit,
@@ -21,18 +19,11 @@ from PyQt6.QtWidgets import (
     QTableWidgetItem,
     QHeaderView,
     QLabel,
-    QProgressBar,
     QFileDialog,
     QMessageBox,
     QMenu,
-    QDateEdit,
-    QCheckBox,
-    QGroupBox,
-    QSplitter,
 )
 
-from utils.icon_manager import icons
-from resources.icons.icons import Icons
 from utils.logger import get_logger
 from core.history_manager import HistoryManager, HistoryEntry, HistoryFilter
 from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
@@ -45,7 +36,7 @@ class HistoryDialog(FramelessDialog):
     """User-friendly dialog for viewing and managing download history."""
 
     # Signal to reopen a download
-    reopen_download = pyqtSignal(str)  # entry_id
+    reopen_download = pyqtSignal(str)  # type: ignore[call-arg]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -455,7 +446,8 @@ class HistoryDialog(FramelessDialog):
         from PyQt6.QtWidgets import QApplication
 
         clipboard = QApplication.clipboard()
-        clipboard.setText(text)
+        if clipboard is not None:
+            clipboard.setText(text)
         log.debug("Copied to clipboard: %s", text)
 
     def _open_file_location(self, entry: HistoryEntry):

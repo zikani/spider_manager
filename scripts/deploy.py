@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import argparse
 import importlib.util
-import io
 import os
 import platform
 import re
@@ -141,7 +140,7 @@ def ensure_icons(root: Path = ROOT_DIR) -> tuple[Path, Path]:
                     painter.end()
 
                     buf = QBuffer()
-                    if buf.open(QIODevice.OpenModeFlag.WriteOnly) and image.save(buf, b"PNG"):
+                    if buf.open(QIODevice.OpenModeFlag.WriteOnly) and image.save(buf, "PNG"):
                         png_path.write_bytes(bytes(buf.data()))
                         buf.close()
 

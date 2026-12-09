@@ -9,8 +9,8 @@ import os
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from plugins.browser_extension import BrowserExtensionPlugin, ExtensionIPCHandler
-from utils.logger import get_logger
+from plugins.browser_extension import BrowserExtensionPlugin, ExtensionIPCHandler  # noqa: E402
+from utils.logger import get_logger  # noqa: E402
 
 log = get_logger(__name__)
 
@@ -37,14 +37,13 @@ class TestBrowserExtensionPlugin:
         message = {"url": "https://example.com", "filename": "test.txt"}
         try:
             BrowserExtensionPlugin.send_message(message)
-        except Exception as e:
+        except Exception:
             pass
 
     def test_read_message_format(self):
         """Test that read_message can parse correct format."""
         test_data = json.dumps({"url": "https://example.com"}).encode("utf-8")
-        length = len(test_data)
-
+        assert len(test_data) > 0
         assert hasattr(BrowserExtensionPlugin, "read_message")
 
 
@@ -58,7 +57,7 @@ class TestExtensionIPCHandler:
         mock_queue = Mock()
         handler = ExtensionIPCHandler(mock_queue)
         assert handler.queue_manager == mock_queue
-        assert handler.running == False
+        assert not handler.running
 
     def test_pipe_name_constant(self):
         """Test that the handler uses the correct pipe name."""
@@ -244,12 +243,13 @@ class TestNativeMessagingIntegration:
 
         script = r"""
 const fs = require("fs");
+const path = require("path");
 const vm = require("vm");
 const assert = require("assert");
 
 const root = process.cwd();
-const bgCode = fs.readFileSync(`${root}/extension/background.js`, "utf8");
-const popupCode = fs.readFileSync(`${root}/extension/popup.js`, "utf8");
+const bgCode = fs.readFileSync(path.join(root, "extension", "background.js"), "utf8");
+const popupCode = fs.readFileSync(path.join(root, "extension", "popup.js"), "utf8");
 
 function makeChromeEnv(sessionStore = {}) {
     const messageListeners = [];

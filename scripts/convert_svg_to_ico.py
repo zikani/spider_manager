@@ -3,6 +3,7 @@ Convert SVG to ICO format for Windows executable icon.
 Requires: cairosvg (pip install cairosvg)
 """
 
+import io
 import sys
 from pathlib import Path
 
@@ -15,7 +16,7 @@ except ImportError as e:
     sys.exit(1)
 
 
-def svg_to_ico(svg_path: Path, ico_path: Path, sizes: list[int] = None):
+def svg_to_ico(svg_path: Path, ico_path: Path, sizes: list[int] | None = None):
     """Convert SVG to ICO with multiple sizes."""
     if sizes is None:
         sizes = [16, 32, 48, 64, 128, 256]
@@ -35,8 +36,6 @@ def svg_to_ico(svg_path: Path, ico_path: Path, sizes: list[int] = None):
 
 
 if __name__ == "__main__":
-    import io
-
     svg_file = Path("resources/icons/brand/spider_logo.svg")
     ico_file = Path("resources/icons/brand/spider_logo.ico")
 

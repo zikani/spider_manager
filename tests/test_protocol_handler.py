@@ -3,7 +3,6 @@ import pytest
 from core.protocol_handler import (
     UnsupportedProtocolError,
     normalize_url,
-    ProtocolHandler,
     ProtocolRegistry,
     HTTPHandler,
     HTTPSHandler,

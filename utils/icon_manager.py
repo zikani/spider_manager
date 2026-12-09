@@ -1,11 +1,11 @@
 import os
 from PyQt6.QtGui import QIcon
-from PyQt6.QtCore import QSize
 
 
 class IconManager:
     _instance = None
-    _icon_cache = {}
+    _icon_cache: dict[str, QIcon] = {}
+    base_path: str = ""
 
     def __new__(cls):
         if cls._instance is None:

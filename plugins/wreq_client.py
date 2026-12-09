@@ -16,7 +16,6 @@ Implements Ghost-Downloader-3's full wreq TLS/HTTP2 fingerprinting & anti-bot cl
 
 from __future__ import annotations
 
-import asyncio
 import datetime
 import fnmatch
 import io
@@ -26,7 +25,7 @@ import urllib.parse
 import urllib.request
 from email.message import Message
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping, Optional
+from typing import Any, Awaitable, Callable, Mapping
 
 import certifi
 
@@ -1022,6 +1021,7 @@ def _build_ytdlp_wreq_handler_class():
             default_os, default_os_ver = _DEFAULT_OS_FOR_CLIENT.get(fam, ("windows", "10"))
             for _name, ver, prof in entries:
                 ver_str = ".".join(str(x) for x in ver)
+                os_choices: list[tuple[str, str | None]]
                 if fam == "safari":
                     os_choices = [("macos", "15")]
                 elif fam in ("safari-ios", "safari-ipad"):
@@ -1029,7 +1029,11 @@ def _build_ytdlp_wreq_handler_class():
                 elif fam in ("okhttp", "firefox-android"):
                     os_choices = [("android", "14")]
                 else:
-                    os_choices = [(default_os, default_os_ver), ("macos", "15"), ("linux", None)]
+                    os_choices = [
+                        (default_os, default_os_ver),
+                        ("macos", "15"),
+                        ("linux", None),
+                    ]
 
                 for os_name, os_ver in os_choices:
                     target = ImpersonateTarget(

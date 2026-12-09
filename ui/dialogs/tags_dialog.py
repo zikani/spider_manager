@@ -9,9 +9,8 @@ from pathlib import Path
 from typing import Optional, List
 
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPalette
+from PyQt6.QtGui import QColor
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QPushButton,
@@ -27,13 +26,9 @@ from PyQt6.QtWidgets import (
     QMessageBox,
     QFileDialog,
     QSplitter,
-    QScrollArea,
     QWidget,
-    QFrame,
 )
 
-from utils.icon_manager import icons
-from resources.icons.icons import Icons
 from utils.logger import get_logger
 from core.tag_manager import TagManager, Tag
 from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
@@ -45,7 +40,7 @@ class TagsDialog(FramelessDialog):
     """User-friendly dialog for managing download tags."""
 
     # Signal when tags are modified
-    tags_modified = pyqtSignal()
+    tags_modified = pyqtSignal()  # type: ignore[call-arg]
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -143,10 +138,11 @@ class TagsDialog(FramelessDialog):
 
         # Set column widths
         header = self.tag_table.horizontalHeader()
-        header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Name
-        header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # Color
-        header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)  # Usage
-        header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)  # Actions
+        if header is not None:
+            header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)  # Name
+            header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)  # Color
+            header.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)  # Usage
+            header.setSectionResizeMode(3, QHeaderView.ResizeMode.ResizeToContents)  # Actions
 
         layout.addWidget(self.tag_table)
 

@@ -2,7 +2,7 @@
 system_tray.py - Enhanced system tray manager for Spider Manager.
 """
 
-from PyQt6.QtGui import QIcon, QPainter, QPixmap, QFont, QColor
+from PyQt6.QtGui import QIcon, QPainter, QFont, QColor
 from PyQt6.QtWidgets import QSystemTrayIcon, QMenu
 from PyQt6.QtCore import Qt, pyqtSignal, QObject
 from utils.icon_manager import icons
@@ -12,12 +12,12 @@ from resources.icons.icons import Icons
 class SystemTrayManager(QObject):
     """Handles all system tray functionality including menu, notifications, and speed display."""
 
-    show_window_requested = pyqtSignal()
-    quit_requested = pyqtSignal()
-    add_url_requested = pyqtSignal()
-    pause_all_requested = pyqtSignal()
-    resume_all_requested = pyqtSignal()
-    show_downloads_requested = pyqtSignal()
+    show_window_requested = pyqtSignal()  # type: ignore[call-arg]
+    quit_requested = pyqtSignal()  # type: ignore[call-arg]
+    add_url_requested = pyqtSignal()  # type: ignore[call-arg]
+    pause_all_requested = pyqtSignal()  # type: ignore[call-arg]
+    resume_all_requested = pyqtSignal()  # type: ignore[call-arg]
+    show_downloads_requested = pyqtSignal()  # type: ignore[call-arg]
 
     def __init__(self, parent_window):
         super().__init__(parent_window)
@@ -62,7 +62,7 @@ class SystemTrayManager(QObject):
 
         self.menu.addSeparator()
 
-        settings_action = self.menu.addAction(icons.get_icon(Icons.SETTINGS), "Settings")
+        self.menu.addAction(icons.get_icon(Icons.SETTINGS), "Settings")
 
         exit_action = self.menu.addAction(icons.get_icon(Icons.STOP), "Exit")
         exit_action.triggered.connect(self.quit_requested.emit)

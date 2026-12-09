@@ -5,8 +5,8 @@ main_window.py - QMainWindow shell, layout orchestration.
 import asyncio
 from pathlib import Path
 
-from PyQt6.QtCore import Qt, QEvent, QTimer, QUrl, pyqtSlot, QSize, pyqtSignal
-from PyQt6.QtGui import QAction, QDesktopServices, QIcon
+from PyQt6.QtCore import Qt, QEvent, QTimer, QUrl, pyqtSlot, pyqtSignal
+from PyQt6.QtGui import QAction, QDesktopServices
 from PyQt6.QtWidgets import (
     QFileDialog,
     QMainWindow,
@@ -56,7 +56,7 @@ from ui.widgets.toolbar import DownloadToolbar
 
 class SpiderMainWindow(QMainWindow):
     # Signal for handling intercepted downloads from browser extension
-    intercepted_download = pyqtSignal(dict)
+    intercepted_download = pyqtSignal(dict)  # type: ignore[call-arg]
 
     def __init__(
         self,
@@ -850,9 +850,9 @@ class SpiderMainWindow(QMainWindow):
         if not url:
             from ui.dialogs.add_download import AddDownloadDialog
 
-            dlg = AddDownloadDialog(dlg_parent, self._engine, self._queue, self._bridge)
-            if await asyncWrap(dlg.exec) == AddDownloadDialog.DialogCode.Accepted:
-                added_task = getattr(dlg, "added_task", None)
+            add_dlg = AddDownloadDialog(dlg_parent, self._engine, self._queue, self._bridge)
+            if await asyncWrap(add_dlg.exec) == AddDownloadDialog.DialogCode.Accepted:
+                added_task = getattr(add_dlg, "added_task", None)
                 if added_task and getattr(added_task, "download_mode", "") == "torrent":
                     prog_dlg = DownloadProgressDialog(
                         dlg_parent, added_task, self._bridge, self._queue
@@ -1122,12 +1122,12 @@ class SpiderMainWindow(QMainWindow):
             f"stream_type={download_info.get('stream_type')!r} "
             f"download_mode={download_info.get('download_mode')!r}"
         )
-        url = download_info.get("url")
-        filename = download_info.get("filename")
-        referrer = download_info.get("referrer", "")
-        save_path = download_info.get("save_path")
-        headers = download_info.get("headers", {})
-        is_streaming = download_info.get("is_streaming", False)
+        url = str(download_info.get("url") or "")
+        filename = str(download_info.get("filename") or "")
+        referrer = str(download_info.get("referrer") or "")
+        save_path = str(download_info.get("save_path") or "")
+        headers = dict(download_info.get("headers") or {})
+        is_streaming = bool(download_info.get("is_streaming", False))
         hls_info = download_info.get("hls_info")
         video_info = download_info.get("video_info")
         extra_meta = {
@@ -1150,8 +1150,8 @@ class SpiderMainWindow(QMainWindow):
                 referrer,
                 headers,
                 is_streaming,
-                hls_info,
-                video_info,
+                hls_info if isinstance(hls_info, dict) else None,
+                video_info if isinstance(video_info, dict) else None,
                 extra_meta,
             )
         )
@@ -1164,16 +1164,15 @@ class SpiderMainWindow(QMainWindow):
         referrer: str,
         headers: dict,
         is_streaming: bool = False,
-        hls_info: dict = None,
-        video_info: dict = None,
-        extra_meta: dict = None,
+        hls_info: dict | None = None,
+        video_info: dict | None = None,
+        extra_meta: dict | None = None,
     ):
         """Handle intercepted download by showing dialog and adding to queue."""
         try:
             from plugins.yt_dlp_plugin import YtDlpPlugin
             from plugins.ftp_plugin import FTPPlugin
             from plugins.torrent_plugin import TorrentPlugin
-            from plugins.plugin_base import PluginRegistry
             from utils.logger import get_logger
 
             log = get_logger(__name__)
@@ -1458,14 +1457,13 @@ class SpiderMainWindow(QMainWindow):
         referrer: str,
         headers: dict,
         protocol: str,
-        category: str = None,
+        category: str | None = None,
         detached: bool = False,
     ):
         """Handle plugin-based download (FTP, torrent) by adding to queue."""
         dlg_parent = None if detached else self
         try:
-            from plugins.plugin_base import PluginRegistry, PluginContext
-            from core.queue_manager import DownloadState
+            from plugins.plugin_base import PluginRegistry
 
             # Get the appropriate plugin
             registry = PluginRegistry.instance()
@@ -1689,8 +1687,8 @@ class SpiderMainWindow(QMainWindow):
         save_path: str,
         referrer: str,
         headers: dict,
-        hls_info: dict = None,
-        video_info: dict = None,
+        hls_info: dict | None = None,
+        video_info: dict | None = None,
         total_size: int = 0,
         preferred_quality: str = "",
         selected_format_id: str = "",
@@ -1774,7 +1772,7 @@ class SpiderMainWindow(QMainWindow):
         save_path: str,
         referrer: str,
         headers: dict,
-        protocol_options: dict = None,
+        protocol_options: dict | None = None,
         selected_files: list | None = None,
         torrent_info: dict | None = None,
         total_size: int = 0,
@@ -1868,14 +1866,13 @@ class SpiderMainWindow(QMainWindow):
         save_path: str,
         referrer: str,
         headers: dict,
-        hls_info: dict = None,
-        video_info: dict = None,
+        hls_info: dict | None = None,
+        video_info: dict | None = None,
     ):
         """Handle streaming download using yt-dlp (legacy method - kept for fallback)."""
         try:
             import yt_dlp
             import shutil
-            from config.settings import get_download_directory
 
             ffmpeg_available = shutil.which("ffmpeg") is not None
 
@@ -1904,7 +1901,7 @@ class SpiderMainWindow(QMainWindow):
             import concurrent.futures
 
             with concurrent.futures.ThreadPoolExecutor() as executor:
-                await asyncio.get_event_loop().run_in_executor(executor, run_ytdlp)
+                await asyncio.get_running_loop().run_in_executor(executor, run_ytdlp)
 
             await asyncWrap(
                 FramelessMessageBox.information,
@@ -2005,7 +2002,6 @@ class SpiderMainWindow(QMainWindow):
 
         task = self._queue._find(task_id)
         if task:
-            from core.download_engine import DownloadState
 
             if task.state == DownloadState.PAUSED:
                 asyncio.create_task(self._queue.resume(task_id))

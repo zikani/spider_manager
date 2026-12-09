@@ -9,7 +9,6 @@ import asyncio
 from pathlib import Path
 from PyQt6.QtCore import Qt, QTimer, pyqtSlot, pyqtSignal
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -30,12 +29,10 @@ from PyQt6.QtCore import QUrl
 from core.download_engine import DownloadTask, DownloadState
 from ui.download_bridge import DownloadBridge
 from ui.widgets.frameless_dialog import FramelessDialog
-from utils.icon_manager import icons
-from resources.icons.icons import Icons
 
 
 class DownloadProgressDialog(FramelessDialog):
-    speed_limit_changed = pyqtSignal(int)
+    speed_limit_changed = pyqtSignal(int)  # type: ignore[call-arg]
 
     def __init__(self, parent, task: DownloadTask, bridge: DownloadBridge, queue_manager=None):
         super().__init__(parent, show_minimize=True, resizable=True)

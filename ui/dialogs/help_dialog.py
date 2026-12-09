@@ -1,16 +1,13 @@
 """Help dialog - comprehensive user guide and documentation."""
 
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
-    QLabel,
     QTextEdit,
     QPushButton,
     QTabWidget,
     QWidget,
     QScrollArea,
-    QFrame,
 )
 from PyQt6.QtCore import Qt
 
@@ -65,7 +62,7 @@ class HelpDialog(FramelessDialog):
         content.setReadOnly(True)
         content.setHtml("""
         <h2>Welcome to {app_name} v{version}</h2>
-        
+
         <h3>Quick Start</h3>
         <ol>
             <li><b>Add Downloads:</b> Click the "Add URL" button or press Ctrl+N</li>
@@ -73,12 +70,12 @@ class HelpDialog(FramelessDialog):
             <li><b>Start Downloading:</b> Downloads begin automatically</li>
             <li><b>Monitor Progress:</b> Watch real-time speed and progress</li>
         </ol>
-        
+
         <h3>Adding Downloads</h3>
         <p><b>Single URL:</b> Paste or type the URL and click "Add Download"</p>
         <p><b>Multiple URLs:</b> Use "Batch Download" to add many URLs at once</p>
         <p><b>Clipboard:</b> Enable clipboard monitoring to auto-detect URLs</p>
-        
+
         <h3>Managing Downloads</h3>
         <ul>
             <li>Right-click downloads for more options</li>
@@ -86,7 +83,7 @@ class HelpDialog(FramelessDialog):
             <li>Use categories to organize by file type</li>
             <li>Set speed limits for bandwidth control</li>
         </ul>
-        
+
         <h3>Basic Controls</h3>
         <ul>
             <li><b>Play/Resume:</b> Start or resume paused downloads</li>
@@ -112,7 +109,7 @@ class HelpDialog(FramelessDialog):
         content.setReadOnly(True)
         content.setHtml("""
         <h2>Features Overview</h2>
-        
+
         <h3>Download Management</h3>
         <ul>
             <li><b>Multi-segment Downloads:</b> Faster speeds with parallel connections</li>
@@ -120,7 +117,7 @@ class HelpDialog(FramelessDialog):
             <li><b>Queue Management:</b> Organize and prioritize downloads</li>
             <li><b>Batch Operations:</b> Add multiple URLs simultaneously</li>
         </ul>
-        
+
         <h3>Speed Control</h3>
         <ul>
             <li><b>Global Speed Limits:</b> Set maximum bandwidth usage</li>
@@ -128,7 +125,7 @@ class HelpDialog(FramelessDialog):
             <li><b>Scheduler:</b> Time-based download windows</li>
             <li><b>Concurrent Downloads:</b> Control simultaneous downloads</li>
         </ul>
-        
+
         <h3>Media Support</h3>
         <ul>
             <li><b>Video Downloads:</b> YouTube, Vimeo, and more</li>
@@ -136,7 +133,7 @@ class HelpDialog(FramelessDialog):
             <li><b>Format Selection:</b> Choose quality and format</li>
             <li><b>Subtitle Support:</b> Download subtitles when available</li>
         </ul>
-        
+
         <h3>Organization</h3>
         <ul>
             <li><b>Categories:</b> Auto-categorize by file type</li>
@@ -144,7 +141,7 @@ class HelpDialog(FramelessDialog):
             <li><b>Search & Filter:</b> Find downloads quickly</li>
             <li><b>Statistics:</b> Track download history and performance</li>
         </ul>
-        
+
         <h3>Advanced Features</h3>
         <ul>
             <li><b>Plugin System:</b> Extensible download handlers</li>
@@ -170,7 +167,7 @@ class HelpDialog(FramelessDialog):
         content.setReadOnly(True)
         content.setHtml("""
         <h2>Keyboard Shortcuts</h2>
-        
+
         <h3>File Operations</h3>
         <table border="1" cellpadding="5" cellspacing="0" width="100%">
             <tr><th><b>Shortcut</b></th><th><b>Action</b></th></tr>
@@ -179,7 +176,7 @@ class HelpDialog(FramelessDialog):
             <tr><td><code>Ctrl+O</code></td><td>Open download folder</td></tr>
             <tr><td><code>Delete</code></td><td>Remove selected downloads</td></tr>
         </table>
-        
+
         <h3>Download Controls</h3>
         <table border="1" cellpadding="5" cellspacing="0" width="100%">
             <tr><th><b>Shortcut</b></th><th><b>Action</b></th></tr>
@@ -188,7 +185,7 @@ class HelpDialog(FramelessDialog):
             <tr><td><code>Ctrl+R</code></td><td>Resume all downloads</td></tr>
             <tr><td><code>Ctrl+S</code></td><td>Stop selected downloads</td></tr>
         </table>
-        
+
         <h3>Navigation</h3>
         <table border="1" cellpadding="5" cellspacing="0" width="100%">
             <tr><th><b>Shortcut</b></th><th><b>Action</b></th></tr>
@@ -197,7 +194,7 @@ class HelpDialog(FramelessDialog):
             <tr><td><code>Ctrl+2</code></td><td>Switch to Downloading</td></tr>
             <tr><td><code>Ctrl+3</code></td><td>Switch to Completed</td></tr>
         </table>
-        
+
         <h3>Application</h3>
         <table border="1" cellpadding="5" cellspacing="0" width="100%">
             <tr><th><b>Shortcut</b></th><th><b>Action</b></th></tr>
@@ -206,7 +203,7 @@ class HelpDialog(FramelessDialog):
             <tr><td><code>Ctrl+Q</code></td><td>Quit application</td></tr>
             <tr><td><code>F11</code></td><td>Toggle fullscreen</td></tr>
         </table>
-        
+
         <h3>Mouse Actions</h3>
         <ul>
             <li><b>Double-click:</b> Start/pause download or open file</li>
@@ -232,9 +229,9 @@ class HelpDialog(FramelessDialog):
         content.setReadOnly(True)
         content.setHtml("""
         <h2>Troubleshooting</h2>
-        
+
         <h3>Common Issues</h3>
-        
+
         <h4>Downloads Not Starting</h4>
         <ul>
             <li>Check internet connection</li>
@@ -243,7 +240,7 @@ class HelpDialog(FramelessDialog):
             <li>Ensure speed limits aren't set to 0</li>
             <li>Try restarting the application</li>
         </ul>
-        
+
         <h4>Slow Download Speeds</h4>
         <ul>
             <li>Check if speed limits are enabled</li>
@@ -252,7 +249,7 @@ class HelpDialog(FramelessDialog):
             <li>Check if proxy settings are correct</li>
             <li>Test download speed with browser</li>
         </ul>
-        
+
         <h4>Failed Downloads</h4>
         <ul>
             <li>Check if URL is still valid</li>
@@ -261,7 +258,7 @@ class HelpDialog(FramelessDialog):
             <li>Try restarting failed downloads</li>
             <li>Check antivirus isn't blocking downloads</li>
         </ul>
-        
+
         <h4>Video/Media Issues</h4>
         <ul>
             <li>Ensure yt-dlp is up to date</li>
@@ -270,7 +267,7 @@ class HelpDialog(FramelessDialog):
             <li>Verify cookies are configured if needed</li>
             <li>Check if video is private or deleted</li>
         </ul>
-        
+
         <h3>Performance Tips</h3>
         <ul>
             <li><b>Segment Count:</b> Higher values improve speed but use more connections</li>
@@ -279,7 +276,7 @@ class HelpDialog(FramelessDialog):
             <li><b>Categories:</b> Organize files to avoid clutter</li>
             <li><b>Cleanup:</b> Regularly remove completed downloads</li>
         </ul>
-        
+
         <h3>Getting Help</h3>
         <p>If you continue to experience issues:</p>
         <ul>
@@ -288,7 +285,7 @@ class HelpDialog(FramelessDialog):
             <li>Report bugs on <a href="#">GitHub</a></li>
             <li>Contact support at support@spidermanager.com</li>
         </ul>
-        
+
         <h3>Advanced Debugging</h3>
         <p>For technical issues, you can:</p>
         <ul>

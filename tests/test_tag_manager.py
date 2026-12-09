@@ -3,20 +3,15 @@ Tests for TagManager
 """
 
 import pytest
-import tempfile
 import os
 
 from core.tag_manager import TagManager, Tag
 
 
 @pytest.fixture
-def temp_db():
-    """Create a temporary database for testing."""
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".db", delete=False) as f:
-        db_path = f.name
-    yield db_path
-    if os.path.exists(db_path):
-        os.unlink(db_path)
+def temp_db(tmp_path):
+    """Create a temporary database path for testing."""
+    return str(tmp_path / "tags.db")
 
 
 @pytest.fixture
@@ -110,26 +105,24 @@ class TestTagManager:
         assert stats["total_tags"] == 1
         assert stats["total_usage"] == 0
 
-    def test_export_tags(self, tag_manager, sample_tag, temp_db):
+    def test_export_tags(self, tag_manager, sample_tag, tmp_path):
         """Test exporting tags to JSON."""
         tag_manager.create_tag(sample_tag)
-        json_path = temp_db.replace(".db", ".json")
+        json_path = str(tmp_path / "tags.json")
         tag_manager.export_tags(json_path)
         assert os.path.exists(json_path)
-        os.unlink(json_path)
 
-    def test_import_tags(self, tag_manager, sample_tag, temp_db):
+    def test_import_tags(self, tag_manager, sample_tag, tmp_path):
         """Test importing tags from JSON."""
         tag_manager.create_tag(sample_tag)
-        json_path = temp_db.replace(".db", ".json")
+        json_path = str(tmp_path / "tags.json")
         tag_manager.export_tags(json_path)
 
         # Create new manager and import
-        new_manager = TagManager(db_path=temp_db + "_new")
+        new_manager = TagManager(db_path=str(tmp_path / "tags_new.db"))
         count = new_manager.import_tags(json_path, overwrite=False)
         assert count == 1
         new_manager.close()
-        os.unlink(json_path)
 
 
 class TestTag:

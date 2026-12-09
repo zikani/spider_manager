@@ -5,14 +5,11 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QDialog,
-    QVBoxLayout,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QFileDialog,
-    QMessageBox,
     QComboBox,
     QListWidget,
     QListWidgetItem,

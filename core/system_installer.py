@@ -16,9 +16,9 @@ import stat
 import subprocess
 import sys
 import time
-from dataclasses import dataclass, field, asdict
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
+from typing import Callable
 
 from config.constants import APP_NAME, APP_VERSION, APP_DESCRIPTION
 from utils.logger import get_logger
@@ -197,7 +197,11 @@ class SystemInstaller:
     def _browser_manifest_paths(self) -> list[tuple[str, Path]]:
         if self.platform_name == "windows":
             app_data = os.environ.get("LOCALAPPDATA")
-            base = Path(app_data) if app_data else (self.home_dir / "AppData" / "Local")
+            base = (
+                Path(app_data)
+                if app_data and self.home_dir == Path.home()
+                else (self.home_dir / "AppData" / "Local")
+            )
             return [
                 ("chrome", base / "SpiderManager" / "NativeMessaging" / f"{HOST_NAME}.chrome.json"),
                 (
@@ -258,7 +262,11 @@ class SystemInstaller:
 
     def _windows_start_menu_dir(self) -> Path:
         app_data = os.environ.get("APPDATA")
-        base = Path(app_data) if app_data else (self.home_dir / "AppData" / "Roaming")
+        base = (
+            Path(app_data)
+            if app_data and self.home_dir == Path.home()
+            else (self.home_dir / "AppData" / "Roaming")
+        )
         return base / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Spider Manager"
 
     def _mac_launch_agent_path(self) -> Path:
@@ -744,7 +752,10 @@ class SystemInstaller:
                     if desk.is_symlink():
                         desk.unlink()
                 if not desk.exists():
-                    desk.symlink_to(install_dir)
+                    try:
+                        desk.symlink_to(install_dir)
+                    except OSError:
+                        desk.mkdir(parents=True, exist_ok=True)
                 created.append(str(desk))
             return created
 
@@ -802,29 +813,41 @@ class SystemInstaller:
 
         if self.platform_name == "windows" and not self.dry_run:
             try:
-                import winreg  # type: ignore
+                import winreg  # type: ignore[import-not-found]
 
-                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, r"Software\SpiderManager") as k:
-                    winreg.SetValueEx(k, "InstallLocation", 0, winreg.REG_SZ, str(install_dir))
-                    winreg.SetValueEx(k, "DisplayVersion", 0, winreg.REG_SZ, APP_VERSION)
+                with winreg.CreateKey(  # type: ignore[attr-defined]
+                    winreg.HKEY_CURRENT_USER,  # type: ignore[attr-defined]
+                    r"Software\SpiderManager",
+                ) as k:
+                    winreg.SetValueEx(  # type: ignore[attr-defined]
+                        k, "InstallLocation", 0, winreg.REG_SZ, str(install_dir)  # type: ignore[attr-defined]
+                    )
+                    winreg.SetValueEx(  # type: ignore[attr-defined]
+                        k, "DisplayVersion", 0, winreg.REG_SZ, APP_VERSION  # type: ignore[attr-defined]
+                    )
 
                 uninst_key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\SpiderManager"
-                with winreg.CreateKey(winreg.HKEY_CURRENT_USER, uninst_key) as k:
-                    winreg.SetValueEx(k, "DisplayName", 0, winreg.REG_SZ, APP_NAME)
-                    winreg.SetValueEx(k, "DisplayVersion", 0, winreg.REG_SZ, APP_VERSION)
-                    winreg.SetValueEx(k, "Publisher", 0, winreg.REG_SZ, "Spider Manager Team")
-                    winreg.SetValueEx(k, "InstallLocation", 0, winreg.REG_SZ, str(install_dir))
-                    winreg.SetValueEx(
+                with winreg.CreateKey(  # type: ignore[attr-defined]
+                    winreg.HKEY_CURRENT_USER, uninst_key  # type: ignore[attr-defined]
+                ) as k:
+                    reg_sz = winreg.REG_SZ  # type: ignore[attr-defined]
+                    winreg.SetValueEx(k, "DisplayName", 0, reg_sz, APP_NAME)  # type: ignore[attr-defined]
+                    winreg.SetValueEx(k, "DisplayVersion", 0, reg_sz, APP_VERSION)  # type: ignore[attr-defined]
+                    winreg.SetValueEx(k, "Publisher", 0, reg_sz, "Spider Manager Team")  # type: ignore[attr-defined]
+                    winreg.SetValueEx(k, "InstallLocation", 0, reg_sz, str(install_dir))  # type: ignore[attr-defined]
+                    winreg.SetValueEx(  # type: ignore[attr-defined]
                         k,
                         "DisplayIcon",
                         0,
-                        winreg.REG_SZ,
+                        reg_sz,
                         str(install_dir / "resources" / "icons" / "brand" / "spider_logo.ico"),
                     )
-                    winreg.SetValueEx(
-                        k, "UninstallString", 0, winreg.REG_SZ, f"{exec_cmd} --uninstall"
+                    winreg.SetValueEx(  # type: ignore[attr-defined]
+                        k, "UninstallString", 0, reg_sz, f"{exec_cmd} --uninstall"
                     )
-                    winreg.SetValueEx(k, "ModifyPath", 0, winreg.REG_SZ, f"{exec_cmd} --install")
+                    winreg.SetValueEx(  # type: ignore[attr-defined]
+                        k, "ModifyPath", 0, reg_sz, f"{exec_cmd} --install"
+                    )
 
                 for subkey, desc in (
                     (r"Software\Classes\magnet", "URL:Magnet Protocol"),
@@ -832,19 +855,27 @@ class SystemInstaller:
                     (r"Software\Classes\.spider", ""),
                     (r"Software\Classes\SpiderManager.Assoc", "Spider Manager Download"),
                 ):
-                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, subkey) as k:
+                    with winreg.CreateKey(  # type: ignore[attr-defined]
+                        winreg.HKEY_CURRENT_USER, subkey  # type: ignore[attr-defined]
+                    ) as k:
                         if subkey.endswith(("magnet", "Assoc")):
-                            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, desc)
+                            winreg.SetValueEx(k, "", 0, reg_sz, desc)  # type: ignore[attr-defined]
                             if subkey.endswith("magnet"):
-                                winreg.SetValueEx(k, "URL Protocol", 0, winreg.REG_SZ, "")
+                                winreg.SetValueEx(  # type: ignore[attr-defined]
+                                    k, "URL Protocol", 0, reg_sz, ""
+                                )
                         else:
-                            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, "SpiderManager.Assoc")
+                            winreg.SetValueEx(  # type: ignore[attr-defined]
+                                k, "", 0, reg_sz, "SpiderManager.Assoc"
+                            )
                 for cmd_key in (
                     r"Software\Classes\magnet\shell\open\command",
                     r"Software\Classes\SpiderManager.Assoc\shell\open\command",
                 ):
-                    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, cmd_key) as k:
-                        winreg.SetValueEx(k, "", 0, winreg.REG_SZ, f'{exec_cmd} "%1"')
+                    with winreg.CreateKey(  # type: ignore[attr-defined]
+                        winreg.HKEY_CURRENT_USER, cmd_key  # type: ignore[attr-defined]
+                    ) as k:
+                        winreg.SetValueEx(k, "", 0, reg_sz, f'{exec_cmd} "%1"')  # type: ignore[attr-defined]
             except Exception as exc:
                 raise RuntimeError(f"Windows registry error: {exc}") from exc
             actions.append(
@@ -896,8 +927,16 @@ class SystemInstaller:
                         ]
                     )
                     for rp in reg_paths:
-                        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, rp) as k:
-                            winreg.SetValueEx(k, "", 0, winreg.REG_SZ, str(manifest_path))
+                        with winreg.CreateKey(  # type: ignore[attr-defined]
+                            winreg.HKEY_CURRENT_USER, rp  # type: ignore[attr-defined]
+                        ) as k:
+                            winreg.SetValueEx(  # type: ignore[attr-defined]
+                                k,
+                                "",
+                                0,
+                                winreg.REG_SZ,  # type: ignore[attr-defined]
+                                str(manifest_path),
+                            )
                 except Exception as exc:
                     log.debug("Windows native messaging registry write failed: %s", exc)
         return created
@@ -910,24 +949,42 @@ class SystemInstaller:
             link_path = bin_dir / "spider-manager"
             if link_path.is_symlink() or link_path.exists():
                 link_path.unlink()
-            link_path.symlink_to(exec_cmd)
+            try:
+                link_path.symlink_to(exec_cmd)
+            except OSError:
+                link_path.write_text(
+                    f'#!/usr/bin/env sh\nexec "{exec_cmd}" "$@"\n',
+                    encoding="utf-8",
+                )
+                link_path.chmod(
+                    link_path.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+                )
             created.append(str(link_path))
         elif self.platform_name == "windows" and not self.dry_run:
             try:
-                import winreg  # type: ignore
+                import winreg  # type: ignore[import-not-found]
 
-                with winreg.OpenKey(
-                    winreg.HKEY_CURRENT_USER, "Environment", 0, winreg.KEY_ALL_ACCESS
+                with winreg.OpenKey(  # type: ignore[attr-defined]
+                    winreg.HKEY_CURRENT_USER,  # type: ignore[attr-defined]
+                    "Environment",
+                    0,
+                    winreg.KEY_ALL_ACCESS,  # type: ignore[attr-defined]
                 ) as k:
                     try:
-                        cur, _ = winreg.QueryValueEx(k, "Path")
+                        cur, _ = winreg.QueryValueEx(k, "Path")  # type: ignore[attr-defined]
                     except FileNotFoundError:
                         cur = ""
                     parts = [p for p in cur.split(";") if p]
                     target = str(install_dir)
                     if target.lower() not in [p.lower() for p in parts]:
                         parts.append(target)
-                        winreg.SetValueEx(k, "Path", 0, winreg.REG_EXPAND_SZ, ";".join(parts))
+                        winreg.SetValueEx(  # type: ignore[attr-defined]
+                            k,
+                            "Path",
+                            0,
+                            winreg.REG_EXPAND_SZ,  # type: ignore[attr-defined]
+                            ";".join(parts),
+                        )
             except Exception as exc:
                 log.debug("Windows PATH update failed: %s", exc)
         return created
@@ -971,12 +1028,15 @@ class SystemInstaller:
             )
             created.append(str(plist))
         elif self.platform_name == "windows" and not self.dry_run:
-            import winreg  # type: ignore
+            import winreg  # type: ignore[import-not-found]
 
-            with winreg.CreateKey(
-                winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run"
+            with winreg.CreateKey(  # type: ignore[attr-defined]
+                winreg.HKEY_CURRENT_USER,  # type: ignore[attr-defined]
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
             ) as k:
-                winreg.SetValueEx(k, "SpiderManager", 0, winreg.REG_SZ, exec_cmd)
+                winreg.SetValueEx(  # type: ignore[attr-defined]
+                    k, "SpiderManager", 0, winreg.REG_SZ, exec_cmd  # type: ignore[attr-defined]
+                )
         return created
 
     def _remove_autostart(self) -> list[str]:
@@ -993,15 +1053,15 @@ class SystemInstaller:
                 removed.append(str(p))
         elif self.platform_name == "windows" and not self.dry_run:
             try:
-                import winreg  # type: ignore
+                import winreg  # type: ignore[import-not-found]
 
-                with winreg.OpenKey(
-                    winreg.HKEY_CURRENT_USER,
+                with winreg.OpenKey(  # type: ignore[attr-defined]
+                    winreg.HKEY_CURRENT_USER,  # type: ignore[attr-defined]
                     r"Software\Microsoft\Windows\CurrentVersion\Run",
                     0,
-                    winreg.KEY_ALL_ACCESS,
+                    winreg.KEY_ALL_ACCESS,  # type: ignore[attr-defined]
                 ) as k:
-                    winreg.DeleteValue(k, "SpiderManager")
+                    winreg.DeleteValue(k, "SpiderManager")  # type: ignore[attr-defined]
                     removed.append("HKCU\\...\\Run\\SpiderManager")
             except Exception:
                 pass
@@ -1122,7 +1182,10 @@ class SystemInstaller:
 
     def _win_cleanup_registry(self, install_dir: Path) -> None:
         try:
-            import winreg  # type: ignore
+            from typing import Any
+            import winreg as _winreg
+
+            winreg: Any = _winreg
 
             for root_key in (
                 r"Software\SpiderManager",
@@ -1151,7 +1214,10 @@ class SystemInstaller:
 
     @staticmethod
     def _win_delete_tree(hive, subkey: str) -> None:
-        import winreg  # type: ignore
+        from typing import Any
+        import winreg as _winreg
+
+        winreg: Any = _winreg
 
         try:
             with winreg.OpenKey(hive, subkey, 0, winreg.KEY_ALL_ACCESS) as key:

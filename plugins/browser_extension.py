@@ -530,7 +530,7 @@ class ExtensionIPCHandler:
                     except Exception:
                         pass
                     # Schedule callback on the event loop after this task yields
-                    loop = asyncio.get_event_loop()
+                    loop = asyncio.get_running_loop()
                     loop.call_soon(self.dialog_callback, download_info)
                     return
                 else:

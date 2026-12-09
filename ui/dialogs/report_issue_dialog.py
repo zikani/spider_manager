@@ -1,7 +1,6 @@
 """Report issue dialog - bug reporting and issue tracking."""
 
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -250,7 +249,7 @@ Allow Contact: {self.allow_contact.isChecked()}
             )
             return
 
-        report = self._generate_report()
+        self._generate_report()
 
         reply = FramelessMessageBox.question(
             self,

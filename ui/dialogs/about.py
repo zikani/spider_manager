@@ -3,7 +3,6 @@
 import sys
 import platform
 from PyQt6.QtWidgets import (
-    QDialog,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -16,9 +15,9 @@ from PyQt6.QtWidgets import (
     QApplication,
 )
 from PyQt6.QtCore import Qt, QUrl
-from PyQt6.QtGui import QDesktopServices, QFont, QPixmap
+from PyQt6.QtGui import QDesktopServices, QFont
 
-from config.constants import APP_NAME, APP_VERSION, APP_DESCRIPTION, APP_AUTHOR, APP_URL
+from config.constants import APP_NAME, APP_VERSION, APP_DESCRIPTION, APP_URL
 from ui.widgets.frameless_dialog import FramelessDialog
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
@@ -163,11 +162,11 @@ class AboutDialog(FramelessDialog):
         content.setReadOnly(True)
         content.setHtml("""
         <h2>Credits</h2>
-        
+
         <h3>Development Team</h3>
         <p><b>Spider Manager Team</b><br>
         Lead developers, UI/UX design, and core functionality</p>
-        
+
         <h3>Technologies Used</h3>
         <ul>
             <li><b>Python 3.11+</b> - Core programming language</li>
@@ -176,7 +175,7 @@ class AboutDialog(FramelessDialog):
             <li><b>asyncio</b> - Async programming</li>
             <li><b>yt-dlp</b> - Media extraction</li>
         </ul>
-        
+
         <h3>Third-Party Libraries</h3>
         <ul>
             <li><b>qasync</b> - Qt-asyncio integration</li>
@@ -185,13 +184,13 @@ class AboutDialog(FramelessDialog):
             <li><b>psutil</b> - System information</li>
             <li><b>humanize</b> - Human-readable formatting</li>
         </ul>
-        
+
         <h3>Icons and Assets</h3>
         <p>Custom icon set designed for Spider Manager with modern, clean aesthetics.</p>
-        
+
         <h3>Acknowledgments</h3>
         <p>Special thanks to the open-source community and PyQt developers for making this project possible.</p>
-        
+
         <h3>License</h3>
         <p>This software is released under the MIT License. See the License dialog for full details.</p>
         """)
