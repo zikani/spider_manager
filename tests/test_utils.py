@@ -121,13 +121,19 @@ class TestMimeDetector:
 
 
 class TestUrlParser:
-    def test_is_valid_url_accepts_http_https(self):
+    def test_is_valid_url_accepts_supported_protocols(self):
         assert url_parser.is_valid_url("http://example.com/x")
         assert url_parser.is_valid_url("https://example.com/x")
+        assert url_parser.is_valid_url("ftp://example.com/x")
+        assert url_parser.is_valid_url("ftps://example.com/x")
+        assert url_parser.is_valid_url(
+            "ed2k://|file|test.bin|1024|0123456789ABCDEF0123456789ABCDEF|/"
+        )
         assert url_parser.is_valid_url("example.com/x")
 
     def test_is_valid_url_rejects_unsupported_or_empty(self):
-        assert not url_parser.is_valid_url("ftp://example.com/x")
+        assert not url_parser.is_valid_url("gopher://example.com/x")
+        assert not url_parser.is_valid_url("javascript:alert(1)")
         assert not url_parser.is_valid_url("")
         assert not url_parser.is_valid_url("https://")
 

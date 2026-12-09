@@ -108,7 +108,7 @@ class FTPPlugin(SpiderPlugin):
             result = PluginResult(
                 url=url,
                 filename=filename,
-                download_mode=DownloadMode.DIRECT,
+                download_mode=DownloadMode.FTP,
                 size=size,
                 plugin_name=self.name,
             )
@@ -123,14 +123,34 @@ class FTPPlugin(SpiderPlugin):
     def _extract_ftp_options(self, url: str, ctx: PluginContext) -> FTPOptions:
         """Extract FTP options from URL and context"""
         parsed = urlparse(url)
+        extra = ctx.extra or {}
+        nested = extra.get("ftp") if isinstance(extra.get("ftp"), dict) else {}
 
         return FTPOptions(
-            username=parsed.username or ctx.extra.get("ftp_username"),
-            password=parsed.password or ctx.extra.get("ftp_password"),
-            passive_mode=ctx.extra.get("ftp_passive", True),
-            use_tls=parsed.scheme.lower() == "ftps",
-            timeout=ctx.extra.get("ftp_timeout", 30.0),
+            username=parsed.username or extra.get("ftp_username") or nested.get("username"),
+            password=parsed.password or extra.get("ftp_password") or nested.get("password"),
+            passive_mode=bool(extra.get("ftp_passive", nested.get("passive", True))),
+            use_tls=bool(
+                parsed.scheme.lower() == "ftps"
+                or extra.get("ftp_use_tls", nested.get("use_tls", False))
+            ),
+            timeout=float(extra.get("ftp_timeout", nested.get("timeout", 30.0)) or 30.0),
         )
+
+    @staticmethod
+    def _client_kwargs(parsed, options: FTPOptions) -> dict:
+        import ssl
+
+        kwargs: dict = {
+            "host": parsed.hostname,
+            "port": parsed.port or (990 if parsed.scheme.lower() == "ftps" else 21),
+            "username": options.username or "anonymous",
+            "password": options.password or "anonymous@",
+            "passive": options.passive_mode,
+        }
+        if options.use_tls:
+            kwargs["ssl"] = ssl.create_default_context()
+        return kwargs
 
     async def _get_file_size(self, url: str, ctx: PluginContext) -> int:
         """Get file size from FTP server"""
@@ -140,16 +160,9 @@ class FTPPlugin(SpiderPlugin):
             parsed = urlparse(url)
             options = self._extract_ftp_options(url, ctx)
 
-            async with aioftp.Client.context(
-                host=parsed.hostname,
-                port=parsed.port or 21,
-                username=options.username or "anonymous",
-                password=options.password or "anonymous@",
-                passive=options.passive_mode,
-            ) as client:
-                # Get file size using SIZE command
-                size = await client.size(parsed.path)
-                return size
+            async with aioftp.Client.context(**self._client_kwargs(parsed, options)) as client:
+                size = await client.size(parsed.path or "/")
+                return int(size or 0)
 
         except ImportError:
             raise PluginError(
@@ -173,26 +186,18 @@ class FTPPlugin(SpiderPlugin):
             parsed = urlparse(url)
             options = self._extract_ftp_options(url, ctx)
 
-            async with aioftp.Client.context(
-                host=parsed.hostname,
-                port=parsed.port or 21,
-                username=options.username or "anonymous",
-                password=options.password or "anonymous@",
-                passive=options.passive_mode,
-            ) as client:
-                # Try to get file info
+            async with aioftp.Client.context(**self._client_kwargs(parsed, options)) as client:
                 try:
-                    stat = await client.stat(parsed.path)
+                    stat = await client.stat(parsed.path or "/")
                     return {
-                        "size": stat.get("size", 0),
+                        "size": int(stat.get("size", 0) or 0),
                         "modified_time": stat.get("modify", ""),
                         "is_directory": stat.get("type", "file") == "dir",
                     }
                 except Exception:
-                    # Fallback to size command
-                    size = await client.size(parsed.path)
+                    size = await client.size(parsed.path or "/")
                     return {
-                        "size": size,
+                        "size": int(size or 0),
                         "modified_time": "",
                         "is_directory": False,
                     }
@@ -214,20 +219,13 @@ class FTPPlugin(SpiderPlugin):
             parsed = urlparse(url)
             options = self._extract_ftp_options(url, ctx)
 
-            async with aioftp.Client.context(
-                host=parsed.hostname,
-                port=parsed.port or 21,
-                username=options.username or "anonymous",
-                password=options.password or "anonymous@",
-                passive=options.passive_mode,
-            ) as client:
-                # List directory contents
+            async with aioftp.Client.context(**self._client_kwargs(parsed, options)) as client:
                 files = []
                 async for path, info in client.list(parsed.path or "/"):
                     files.append(
                         {
                             "name": Path(str(path)).name,
-                            "size": info.get("size", 0),
+                            "size": int(info.get("size", 0) or 0),
                             "modified_time": info.get("modify", ""),
                             "is_directory": info.get("type", "file") == "dir",
                         }
@@ -245,19 +243,10 @@ class FTPPlugin(SpiderPlugin):
         ctx: PluginContext,
         resume: bool = False,
         progress_callback=None,
+        should_stop=None,
     ) -> Path:
         """
         Download file from FTP server to local path.
-
-        Args:
-            url: FTP URL
-            local_path: Local file path to save to
-            ctx: Plugin context
-            resume: Whether to resume interrupted download
-            progress_callback: Optional callback for progress updates
-
-        Returns:
-            Path to downloaded file
         """
         try:
             import aioftp
@@ -266,34 +255,47 @@ class FTPPlugin(SpiderPlugin):
             parsed = urlparse(url)
             options = self._extract_ftp_options(url, ctx)
 
-            # Check if resuming
             start_pos = 0
             if resume and local_path.exists():
                 start_pos = local_path.stat().st_size
                 log.info("[FTP] Resuming download from byte %d", start_pos)
 
-            async with aioftp.Client.context(
-                host=parsed.hostname,
-                port=parsed.port or 21,
-                username=options.username or "anonymous",
-                password=options.password or "anonymous@",
-                passive=options.passive_mode,
-            ) as client:
-                # Open file for writing
-                mode = "ab" if resume else "wb"
+            local_path.parent.mkdir(parents=True, exist_ok=True)
+            async with aioftp.Client.context(**self._client_kwargs(parsed, options)) as client:
+                mode = "ab" if (resume and start_pos > 0) else "wb"
                 async with aiofiles.open(local_path, mode) as f:
-                    # Download with progress callback
-                    async for block in client.download_stream(
-                        parsed.path,
+                    stream_ctx = client.download_stream(
+                        parsed.path or "/",
                         offset=start_pos,
-                    ):
-                        await f.write(block)
-                        if progress_callback:
-                            progress_callback(len(block))
+                    )
+                    if hasattr(stream_ctx, "__aenter__"):
+                        async with stream_ctx as stream:
+                            iterator = (
+                                stream.iter_by_block()
+                                if hasattr(stream, "iter_by_block")
+                                else stream
+                            )
+                            async for block in iterator:
+                                if should_stop and should_stop():
+                                    raise asyncio.CancelledError()
+                                await f.write(block)
+                                if progress_callback:
+                                    progress_callback(len(block))
+                    elif hasattr(stream_ctx, "__aiter__"):
+                        async for block in stream_ctx:
+                            if should_stop and should_stop():
+                                raise asyncio.CancelledError()
+                            await f.write(block)
+                            if progress_callback:
+                                progress_callback(len(block))
+                    else:
+                        await stream_ctx
 
                 log.info("[FTP] Downloaded %s to %s", url, local_path)
                 return local_path
 
+        except asyncio.CancelledError:
+            raise
         except ImportError:
             raise PluginError(
                 "aioftp package is required for FTP support. "

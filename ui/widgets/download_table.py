@@ -479,6 +479,14 @@ class DownloadTable(QTableView):
             stop_action.triggered.connect(lambda checked, t=task: self._stop_task(t))
             menu.addAction(stop_action)
 
+            if getattr(task, "is_live", False):
+                stop_live_action = QAction("Stop Live Recording & Save", self)
+                stop_live_action.setIcon(icons.get_icon(Icons.STATUS_COMPLETE))
+                stop_live_action.triggered.connect(
+                    lambda checked, t=task: self._stop_live_recording(t)
+                )
+                menu.addAction(stop_live_action)
+
         menu.addSeparator()
         show_progress_action = QAction("Show Progress Dialog", self)
         show_progress_action.setIcon(icons.get_icon(Icons.STATUS_COMPLETE))
@@ -672,12 +680,17 @@ class DownloadTable(QTableView):
         if self._queue:
             asyncio.create_task(self._queue.cancel(task.id))
 
+    def _stop_live_recording(self, task):
+        """Gracefully stop live HLS recording and save captured video."""
+        if self._queue:
+            self._queue.stop_live_recording(task.id)
+
     def _show_properties_window(self, task):
         """Show download properties window."""
         if self._parent_window and task:
             from ui.dialogs.properties_window import PropertiesWindow
 
-            properties_dlg = PropertiesWindow(self._parent_window, task)
+            properties_dlg = PropertiesWindow(self._parent_window, task, queue=self._queue)
             properties_dlg.exec()
 
     def _format_eta(self, seconds):

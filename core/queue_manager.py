@@ -161,6 +161,13 @@ class QueueManager(QObject):
             "source_user_agent": task.source_user_agent,
             "source_url": task.source_url,
             "client_profile": task.client_profile,
+            "original_url": task.original_url,
+            "clip_start": task.clip_start,
+            "clip_end": task.clip_end,
+            "subtitle_langs": task.subtitle_langs,
+            "embed_subtitles": task.embed_subtitles,
+            "zero_merge": task.zero_merge,
+            "ftp_options": task.ftp_options,
             "torrent_info_hash": task.torrent_info_hash,
             "torrent_files": task.torrent_files,
             "torrent_trackers": task.torrent_trackers,
@@ -215,6 +222,13 @@ class QueueManager(QObject):
             source_user_agent=d.get("source_user_agent", ""),
             source_url=d.get("source_url", ""),
             client_profile=d.get("client_profile", ""),
+            original_url=d.get("original_url", ""),
+            clip_start=d.get("clip_start", ""),
+            clip_end=d.get("clip_end", ""),
+            subtitle_langs=d.get("subtitle_langs", ""),
+            embed_subtitles=d.get("embed_subtitles"),
+            zero_merge=d.get("zero_merge"),
+            ftp_options=dict(d.get("ftp_options") or {}),
             torrent_info_hash=d.get("torrent_info_hash", ""),
             torrent_files=list(d.get("torrent_files") or []),
             torrent_trackers=list(d.get("torrent_trackers") or []),
@@ -381,6 +395,43 @@ class QueueManager(QObject):
             self._invalidate_cache()
             self.save_queue()
 
+    def stop_live_recording(self, task_id: str) -> bool:
+        """Stop live HLS recording for a task and mux captured segments."""
+        task = self._find(task_id)
+        if not task:
+            return False
+        self.engine.stop_live_recording(task)
+        return True
+
+    async def update_task_connection(
+        self,
+        task_id: str,
+        *,
+        url: str | None = None,
+        headers: dict | None = None,
+        referrer: str | None = None,
+        reset_segments: bool = False,
+    ) -> bool:
+        """Update URL/headers/referrer for a task without wiping existing .part files."""
+        task = self._find(task_id)
+        if not task:
+            return False
+        was_active = task.state == DownloadState.DOWNLOADING
+        if was_active:
+            await self.pause(task_id)
+        self.engine.update_task_source(
+            task,
+            url=url,
+            headers=headers,
+            referrer=referrer,
+            reset_segments=reset_segments,
+        )
+        self._invalidate_cache()
+        self.save_queue()
+        if was_active:
+            await self.resume(task_id)
+        return True
+
     def _find(self, task_id: str) -> Optional[DownloadTask]:
         if task_id in self._active:
             return self._active[task_id]
@@ -493,11 +544,11 @@ class QueueManager(QObject):
                     "filename": task.filename,
                     "referrer": task.referrer,
                     "headers": task.headers,
+                    "ftp": dict(task.ftp_options or {}),
                 },
             )
 
-            # Process with plugin
-            task.state = DownloadState.DOWNLOADING
+            # Process with plugin (set state QUEUED before handing off to engine.start so engine starts it)
             result = await plugin.process(task.url, ctx)
 
             # Apply PluginResult fields to task
@@ -512,15 +563,25 @@ class QueueManager(QObject):
                     else result.download_mode
                 )
 
-            # If result indicates torrent mode, route to engine.start() instead of marking complete
-            if result.download_mode == DownloadMode.TORRENT:
+            if result.download_mode in (
+                DownloadMode.TORRENT,
+                DownloadMode.FTP,
+                DownloadMode.ED2K,
+                DownloadMode.DIRECT,
+                DownloadMode.YTDLP,
+                DownloadMode.STREAM_HLS,
+                DownloadMode.STREAM_DASH,
+            ):
                 log.info(
-                    "Plugin returned TORRENT mode, routing to engine.start() for %s", task.filename
+                    "Plugin returned %s mode, routing to engine.start() for %s",
+                    result.download_mode,
+                    task.filename,
                 )
+                task.state = DownloadState.QUEUED
                 await self.engine.start(task)
                 return
 
-            # For other plugin downloads (FTP), mark as complete
+            # Fallback for custom/unmapped modes
             task.state = DownloadState.COMPLETED
             task.downloaded = task.total_size
             self.download_completed.emit(task.id)

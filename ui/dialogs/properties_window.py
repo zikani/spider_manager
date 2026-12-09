@@ -2,13 +2,18 @@
 properties_window.py - Modern frameless download properties dialog.
 """
 
+import asyncio
 import time
 import humanize
 from PyQt6.QtCore import Qt, pyqtSlot
 from PyQt6.QtWidgets import (
+    QDialog,
+    QFormLayout,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QGroupBox,
     QGridLayout,
@@ -17,16 +22,17 @@ from PyQt6.QtWidgets import (
 )
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
-from core.download_engine import DownloadTask
+from core.download_engine import DownloadState, DownloadTask
 from ui.widgets.frameless_dialog import FramelessDialog
 
 
 class PropertiesWindow(FramelessDialog):
     """Modern frameless download properties dialog."""
 
-    def __init__(self, parent, task: DownloadTask):
+    def __init__(self, parent, task: DownloadTask, queue=None):
         super().__init__(parent, resizable=True)
         self.task = task
+        self._queue = queue
         self.setWindowTitle("Download Properties")
         self.setMinimumSize(520, 460)
         self.setModal(True)
@@ -288,6 +294,12 @@ class PropertiesWindow(FramelessDialog):
         self.refresh_btn.clicked.connect(self._refresh_data)
         button_layout.addWidget(self.refresh_btn)
 
+        self.edit_conn_btn = QPushButton("Edit URL / Headers…")
+        self.edit_conn_btn.setIcon(icons.get_icon(Icons.OPTIONS_DOTS))
+        self.edit_conn_btn.setEnabled(getattr(self.task, "state", "") != DownloadState.COMPLETED)
+        self.edit_conn_btn.clicked.connect(self._open_edit_connection_dialog)
+        button_layout.addWidget(self.edit_conn_btn)
+
         button_layout.addStretch()
 
         self.close_btn = QPushButton("Close")
@@ -297,6 +309,73 @@ class PropertiesWindow(FramelessDialog):
         button_layout.addWidget(self.close_btn)
 
         layout.addLayout(button_layout)
+
+    def _open_edit_connection_dialog(self):
+        dlg = FramelessDialog(self, resizable=True)
+        dlg.setWindowTitle("Edit URL & Headers (Keep Downloaded Progress)")
+        dlg.setMinimumWidth(520)
+        form = QFormLayout()
+
+        url_edit = QLineEdit(self.task.url)
+        ref_edit = QLineEdit(getattr(self.task, "referrer", "") or "")
+        hdrs_edit = QPlainTextEdit()
+        hdrs_edit.setMaximumHeight(140)
+        hdrs_edit.setPlaceholderText("Key: Value (one header per line)")
+        existing_lines = [
+            f"{k}: {v}"
+            for k, v in (getattr(self.task, "headers", None) or {}).items()
+            if isinstance(v, (str, int, float))
+        ]
+        hdrs_edit.setPlainText("\n".join(existing_lines))
+
+        form.addRow("Download URL:", url_edit)
+        form.addRow("Referrer:", ref_edit)
+        form.addRow("HTTP Headers:", hdrs_edit)
+        dlg.body_layout.addLayout(form)
+
+        row = QHBoxLayout()
+        row.addStretch()
+        cancel_b = QPushButton("Cancel")
+        cancel_b.clicked.connect(dlg.reject)
+        save_b = QPushButton("Apply (Preserve .part files)")
+        save_b.setObjectName("primary")
+        save_b.clicked.connect(dlg.accept)
+        row.addWidget(cancel_b)
+        row.addWidget(save_b)
+        dlg.body_layout.addLayout(row)
+
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            new_url = url_edit.text().strip()
+            new_ref = ref_edit.text().strip()
+            new_hdrs: dict[str, str] = {}
+            for line in hdrs_edit.toPlainText().splitlines():
+                if ":" in line:
+                    k, v = line.split(":", 1)
+                    if k.strip():
+                        new_hdrs[k.strip()] = v.strip()
+            # Keep non-string structured options such as torrent_options / ftp
+            for k, v in (getattr(self.task, "headers", None) or {}).items():
+                if not isinstance(v, (str, int, float)):
+                    new_hdrs[k] = v
+
+            if self._queue is not None:
+                asyncio.ensure_future(
+                    self._queue.update_task_connection(
+                        self.task.id,
+                        url=new_url,
+                        headers=new_hdrs,
+                        referrer=new_ref,
+                        reset_segments=False,
+                    )
+                )
+            else:
+                if new_url:
+                    self.task.url = new_url
+                self.task.headers = new_hdrs
+                self.task.referrer = new_ref
+
+            self.url_label.setText(new_url or self.task.url)
+            self._refresh_data()
 
     def _calculate_average_speed(self) -> float:
         if not self.task.started_at or self.task.downloaded == 0:

@@ -65,7 +65,7 @@ class BrowserExtensionPlugin(SpiderPlugin):
         if is_torrent_or_magnet_url(url):
             return True
         url_lower = url.strip().lower()
-        return url_lower.startswith(("http://", "https://", "ftp://", "ftps://"))
+        return url_lower.startswith(("http://", "https://", "ftp://", "ftps://", "ed2k://"))
 
     async def process(self, url: str, ctx: PluginContext) -> PluginResult:
         raise PluginError("BrowserExtensionPlugin does not support direct processing.")
@@ -322,10 +322,18 @@ class ExtensionIPCHandler:
                 if from_hash is not None:
                     url = from_hash
 
-                # Accept HTTP, HTTPS, FTP, FTPS, magnet, torrent URLs, local/file:// .torrent files, and bare info-hashes
+                # Accept HTTP, HTTPS, FTP, FTPS, magnet, torrent, ed2k URLs, local/file:// .torrent files, and bare info-hashes
                 url_lower = url.lower()
                 is_torrent_source = is_torrent_or_magnet_url(url)
-                valid_schemes = ("http://", "https://", "ftp://", "ftps://", "magnet:", "torrent:")
+                valid_schemes = (
+                    "http://",
+                    "https://",
+                    "ftp://",
+                    "ftps://",
+                    "magnet:",
+                    "torrent:",
+                    "ed2k://",
+                )
                 if not (url_lower.startswith(valid_schemes) or is_torrent_source):
                     log.error(f"Invalid URL scheme received from extension: {url}")
                     return
@@ -334,14 +342,14 @@ class ExtensionIPCHandler:
                 from config.settings import get_download_directory
                 from plugins.torrent_plugin import parse_magnet_uri_basic
 
-                # Normalize HTTP/HTTPS/torrent/magnet URLs; allow FTP/FTPS through without HTTP-only rejection
+                # Normalize HTTP/HTTPS/torrent/magnet/ed2k URLs; allow FTP/FTPS through without HTTP-only rejection
                 if url_lower.startswith(("http://", "https://")):
                     if not is_valid_url(url):
                         log.error(f"URL validation failed: {url}")
                         return
                     url = normalize_url(url)
                     url_lower = url.lower()
-                elif is_torrent_source:
+                elif is_torrent_source or url_lower.startswith("ed2k://"):
                     try:
                         url = normalize_url(url)
                         url_lower = url.lower()
@@ -364,12 +372,22 @@ class ExtensionIPCHandler:
                     or "bittorrent" in content_type.lower()
                 )
                 magnet_meta = parse_magnet_uri_basic(url) if url_lower.startswith("magnet:") else {}
+                ed2k_meta = {}
+                if url_lower.startswith("ed2k://"):
+                    try:
+                        from plugins.ed2k_plugin import parse_ed2k_uri
+
+                        ed2k_meta = parse_ed2k_uri(url)
+                    except Exception:
+                        ed2k_meta = {}
 
                 filename = message.get("filename") or ""
                 if (
                     not filename or filename in ("download", "torrent_download")
                 ) and magnet_meta.get("dn"):
                     filename = magnet_meta["dn"]
+                if (not filename or filename == "download") and ed2k_meta.get("filename"):
+                    filename = ed2k_meta["filename"]
                 if not filename:
                     filename = (
                         f"magnet_{magnet_meta['info_hash'][:12]}"
@@ -380,6 +398,10 @@ class ExtensionIPCHandler:
                     stream_type = "magnet" if url_lower.startswith("magnet:") else "torrent"
                 if is_torrent and (not download_mode or download_mode == "direct"):
                     download_mode = "torrent"
+                elif url_lower.startswith("ed2k://") and (
+                    not download_mode or download_mode == "direct"
+                ):
+                    download_mode = "ed2k"
 
                 headers = {}
                 if cookie_string:

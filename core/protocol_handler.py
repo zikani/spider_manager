@@ -134,6 +134,12 @@ def normalize_url(url: str) -> str:
     if scheme == "torrent":
         return "torrent:" + u[len("torrent:") :]
 
+    # Allow ed2k links
+    if scheme == "ed2k" or u.lower().startswith("ed2k://"):
+        from plugins.ed2k_plugin import normalize_ed2k_url
+
+        return normalize_ed2k_url(u)
+
     # Allow local, UNC, Windows drive, and file:// .torrent paths
     if _is_local_torrent_path(u):
         if u.startswith("~/"):
@@ -145,9 +151,11 @@ def normalize_url(url: str) -> str:
         parsed = urlparse(u)
         scheme = (parsed.scheme or "").lower()
 
-    if scheme not in ("http", "https"):
-        raise UnsupportedProtocolError(f"Only HTTP and HTTPS are supported (got {scheme!r})")
-    netloc = parsed.netloc.lower()
+    if scheme not in ("http", "https", "ftp", "ftps"):
+        raise UnsupportedProtocolError(
+            f"Unsupported protocol {scheme!r} (expected http, https, ftp, ftps, magnet, torrent, or ed2k)"
+        )
+    netloc = parsed.netloc.lower() if scheme in ("http", "https") else parsed.netloc
     if not netloc:
         raise ValueError("URL has no host")
     normalized = urlunparse(
@@ -243,6 +251,9 @@ class ProtocolRegistry:
         u = _clean_raw_source(url)
         if not u:
             return "http"
+
+        if u.lower().startswith("ed2k://"):
+            return "ed2k"
 
         if _extract_bare_magnet_uri(u) is not None or u.lower().startswith("magnet:"):
             return "magnet"
@@ -506,12 +517,60 @@ class MagnetHandler(ProtocolHandler):
         }
 
 
+class FTPHandler(ProtocolHandler):
+    """FTP/FTPS protocol handler backed by FTPPlugin."""
+
+    @property
+    def protocol(self) -> str:
+        return "ftp"
+
+    @property
+    def supported_schemes(self) -> list[str]:
+        return ["ftp", "ftps"]
+
+    def can_handle(self, url: str) -> bool:
+        return (url or "").strip().lower().startswith(("ftp://", "ftps://"))
+
+    async def download(self, url: str, options: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "url": url,
+            "protocol": "ftp",
+            "status": "pending",
+            "message": "FTP/FTPS download handled by FTPPlugin via download engine",
+        }
+
+
+class ED2KHandler(ProtocolHandler):
+    """eD2k protocol handler backed by ED2KPlugin."""
+
+    @property
+    def protocol(self) -> str:
+        return "ed2k"
+
+    @property
+    def supported_schemes(self) -> list[str]:
+        return ["ed2k"]
+
+    def can_handle(self, url: str) -> bool:
+        return (url or "").strip().lower().startswith("ed2k://")
+
+    async def download(self, url: str, options: Dict[str, Any]) -> Dict[str, Any]:
+        return {
+            "url": url,
+            "protocol": "ed2k",
+            "status": "pending",
+            "message": "eD2k download handled by ED2KPlugin via download engine",
+        }
+
+
 def register_default_handlers(registry: ProtocolRegistry) -> None:
     """
-    Register default protocol handlers (HTTP, HTTPS, Torrent, Magnet).
+    Register default protocol handlers (HTTP, HTTPS, FTP, FTPS, Torrent, Magnet, eD2k).
     """
     registry.register(HTTPHandler())
     registry.register(HTTPSHandler())
+    registry.register(FTPHandler())
     registry.register(TorrentHandler())
     registry.register(MagnetHandler())
-    log.info("Registered default protocol handlers: http, https, torrent, magnet")
+    registry.register(ED2KHandler())
+    log.info("Registered default protocol handlers: http, https, ftp, ftps, torrent, magnet, ed2k")

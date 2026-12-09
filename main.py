@@ -157,12 +157,15 @@ def main():
     window.show()
 
     from core.protocol_handler import is_torrent_or_magnet_url
+    from plugins.ed2k_plugin import is_ed2k_url
 
     for arg in sys.argv[1:]:
         if not arg or arg.startswith("-"):
             continue
-        if is_torrent_or_magnet_url(arg) or arg.lower().startswith(
-            ("http://", "https://", "ftp://", "ftps://")
+        if (
+            is_torrent_or_magnet_url(arg)
+            or is_ed2k_url(arg)
+            or arg.lower().startswith(("http://", "https://", "ftp://", "ftps://"))
         ):
             loop.call_soon(lambda src=arg: window._open_add_download(initial_url=src))
             break
@@ -170,7 +173,41 @@ def main():
     ipc_handler = ExtensionIPCHandler(queue, dialog_callback=window._on_intercepted_download)
     loop.call_soon(lambda: asyncio.create_task(ipc_handler.start()))
 
+    from core.aria2_rpc import Aria2RPCServer
+    from utils.logger import get_logger
+
+    _log = get_logger(__name__)
+    rpc_holder: dict[str, Aria2RPCServer | None] = {"server": None}
+
+    async def sync_aria2_rpc():
+        enabled = app_settings.get_aria2_rpc_enabled()
+        port = app_settings.get_aria2_rpc_port()
+        secret = app_settings.get_aria2_rpc_secret()
+        srv = rpc_holder["server"]
+        if srv and (not enabled or srv.port != port or srv.secret != secret):
+            await srv.stop()
+            rpc_holder["server"] = None
+            srv = None
+        if enabled and srv is None:
+            srv = Aria2RPCServer(
+                queue,
+                port=port,
+                secret=secret,
+                on_task_added=lambda _t: bridge.tasks_changed.emit(),
+            )
+            try:
+                await srv.start()
+                rpc_holder["server"] = srv
+            except Exception as exc:
+                _log.warning("Failed to start aria2 JSON-RPC server on port %d: %s", port, exc)
+
+    window.rpc_sync_callback = lambda: asyncio.create_task(sync_aria2_rpc())
+    loop.call_soon(lambda: asyncio.create_task(sync_aria2_rpc()))
+
     async def cleanup():
+        if rpc_holder["server"] is not None:
+            await rpc_holder["server"].stop()
+            rpc_holder["server"] = None
         await ipc_handler.stop()
         await queue.shutdown()
         try:

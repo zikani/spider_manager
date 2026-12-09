@@ -54,6 +54,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -195,6 +196,14 @@ class DownloadTask:
     source_user_agent: str = ""
     source_url: str = ""
     client_profile: str = ""
+    original_url: str = ""
+    clip_start: str = ""
+    clip_end: str = ""
+    subtitle_langs: str = ""
+    embed_subtitles: Optional[bool] = None
+    zero_merge: Optional[bool] = None
+    ftp_options: dict = field(default_factory=dict)
+    stop_live_requested: bool = False
 
     torrent_info_hash: str = ""
     torrent_peers: int = 0
@@ -229,6 +238,11 @@ class DownloadTask:
     state_callback: Optional[Callable] = None
 
     _last_progress_time: float = field(default_factory=time.time)
+
+    @property
+    def supports_resume(self) -> bool:
+        """Backward-compatible alias for UI dialogs inspecting task resume capability."""
+        return self.accepts_ranges
 
     @property
     def progress(self) -> float:
@@ -1078,9 +1092,84 @@ class DownloadEngine:
                     "torrent_info": meta,
                 }
 
+        if protocol in ("ftp", "ftps"):
+            from plugins.ftp_plugin import FTPPlugin
+            from plugins.plugin_base import PluginContext
+
+            norm = normalize_url(url)
+            parsed_ftp = urlparse(norm)
+            ftp_plugin = FTPPlugin()
+            ctx = PluginContext.from_settings()
+            if headers:
+                ctx.extra["headers"] = dict(headers)
+                if isinstance(headers.get("ftp"), dict):
+                    ctx.extra["ftp"] = dict(headers["ftp"])
+            meta = await ftp_plugin.get_metadata(norm, ctx)
+            raw_fname = (
+                extract_filename(norm) or (parsed_ftp.path or "").split("/")[-1] or "download"
+            )
+            return {
+                "size": int(meta.get("size") or 0),
+                "filename": sanitize_filename(raw_fname),
+                "resumable": True,
+                "content_type": "application/octet-stream",
+                "url": norm,
+                "accepts_ranges": True,
+                "is_ftp": True,
+            }
+
+        if protocol == "ed2k":
+            from plugins.ed2k_plugin import parse_ed2k_uri
+
+            norm = normalize_url(url)
+            meta = parse_ed2k_uri(norm)
+            return {
+                "size": int(meta.get("size") or 0),
+                "filename": sanitize_filename(meta.get("filename") or "ed2k_download"),
+                "resumable": bool(meta.get("web_sources")),
+                "content_type": "application/octet-stream",
+                "url": norm,
+                "accepts_ranges": bool(meta.get("web_sources")),
+                "is_ed2k": True,
+                "ed2k_info": meta,
+            }
+
         if not self._protocol_registry.is_protocol_supported(protocol):
             raise UnsupportedProtocolError(f"Protocol '{protocol}' is not supported")
 
+        from core.mirror_accelerator import apply_mirror_url
+
+        original_url = url
+        mirrored_url = apply_mirror_url(url)
+        probe_candidates = [mirrored_url] if mirrored_url != url else [url]
+        if mirrored_url != url:
+            probe_candidates.append(url)
+
+        last_exc: Exception | None = None
+        for idx, candidate_url in enumerate(probe_candidates):
+            try:
+                res = await self._probe_http(candidate_url, headers=headers)
+                if idx == 0 and mirrored_url != original_url:
+                    res["original_url"] = original_url
+                return res
+            except WreqPermanentError:
+                if idx == len(probe_candidates) - 1:
+                    raise
+                last_exc = WreqPermanentError("Mirror probe permanently failed")
+            except Exception as exc:
+                last_exc = exc
+                if idx < len(probe_candidates) - 1:
+                    log.info(
+                        "[probe] Mirror probe failed (%s), falling back to original URL %s",
+                        exc,
+                        original_url,
+                    )
+        if last_exc is not None:
+            raise last_exc
+        raise RuntimeError(f"Probe failed for {url}")
+
+    async def _probe_http(self, url: str, headers: dict | None = None) -> dict:
+        """Probe a single HTTP/HTTPS URL via HEAD + ranged GET + wreq fallback."""
         proxy = current_proxy()
 
         # If a host-specific Identity Preset matches (e.g. Baidu Netdisk *.pcs.baidu.com),
@@ -1177,11 +1266,19 @@ class DownloadEngine:
             return
 
         from core.protocol_handler import is_torrent_or_magnet_url
+        from plugins.ed2k_plugin import is_ed2k_url
 
         mode = task.download_mode
+        url_low = (task.url or "").strip().lower()
         if mode == "direct" and is_torrent_or_magnet_url(task.url):
             mode = "torrent"
             task.download_mode = "torrent"
+        elif mode == "direct" and url_low.startswith(("ftp://", "ftps://")):
+            mode = "ftp"
+            task.download_mode = "ftp"
+        elif mode == "direct" and is_ed2k_url(task.url):
+            mode = "ed2k"
+            task.download_mode = "ed2k"
         elif mode == "direct" and (
             task.stream_type == "hls" or (urlparse(task.url).path or "").lower().endswith(".m3u8")
         ):
@@ -1198,6 +1295,8 @@ class DownloadEngine:
             "ytdlp_split": self._run_ytdlp_split,
             "blob": self._run_blob,
             "torrent": self._run_torrent,
+            "ftp": self._run_ftp,
+            "ed2k": self._run_ed2k,
         }.get(mode, self._run_direct)(task)
 
         t = asyncio.create_task(coro)
@@ -1233,6 +1332,42 @@ class DownloadEngine:
         task.retry_count += 1
         self._active.pop(task.id, None)
         await self.start(task)
+
+    def stop_live_recording(self, task: DownloadTask) -> None:
+        """Gracefully stop live HLS capture and mux already-recorded segments."""
+        task.stop_live_requested = True
+        task._fire_state()
+
+    def update_task_source(
+        self,
+        task: DownloadTask,
+        *,
+        url: str | None = None,
+        headers: dict | None = None,
+        referrer: str | None = None,
+        reset_segments: bool = False,
+    ) -> None:
+        """Update URL/headers/referrer for a task without discarding partial progress."""
+        if url is not None and url.strip():
+            new_url = url.strip()
+            if task.original_url and task.url != task.original_url:
+                task.original_url = new_url
+            task.url = new_url
+            if task.source_url:
+                task.source_url = new_url
+            if task.stream_manifest_url and new_url.lower().endswith((".m3u8", ".mpd")):
+                task.stream_manifest_url = new_url
+        if headers is not None:
+            task.headers = dict(headers)
+        if referrer is not None:
+            task.referrer = referrer
+        if reset_segments:
+            self._cleanup_temp_files(task)
+            task.segments.clear()
+            task.downloaded = 0
+        task._range_state = {"broken": False, "keeper": -1}
+        task.error = ""
+        task._fire_state()
 
     async def cancel(self, task: DownloadTask):
         """Cancel and clean up all temp files for the task."""
@@ -1368,13 +1503,56 @@ class DownloadEngine:
             state["keeper"] = seg_index
 
     async def _run_direct(self, task: DownloadTask):
-        """Full direct-download pipeline: plan → parallel segments → merge → verify."""
+        """Full direct-download pipeline: plan → parallel segments → merge (or zero-merge) → verify."""
+        from config import settings as app_settings
+        from core.mirror_accelerator import apply_mirror_url
         from core.resume_handler import hydrate_partial_segments
+
+        if not task.original_url:
+            rewritten = apply_mirror_url(task.url)
+            if rewritten != task.url:
+                task.original_url = task.url
+                task.url = rewritten
 
         session = await self._get_session()
 
         if not task.segments:
             task.segments = self._plan_segments(task)
+
+        has_part_files = any(os.path.exists(s.temp_path) for s in task.segments)
+        use_zero_merge = bool(
+            (
+                task.zero_merge
+                if task.zero_merge is not None
+                else app_settings.get_zero_merge_direct()
+            )
+            and task.total_size > 0
+            and task.accepts_ranges
+            and len(task.segments) > 1
+            and not has_part_files
+        )
+
+        if use_zero_merge:
+            try:
+                await self._run_direct_zero_merge(session, task)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as zm_exc:
+                if task.downloaded == 0 and task.original_url and task.url != task.original_url:
+                    log.warning(
+                        "[direct] Mirror failed (%s), retrying with original URL %s",
+                        zm_exc,
+                        task.original_url,
+                    )
+                    task.url = task.original_url
+                    await self._run_direct_zero_merge(session, task)
+                    return
+                task.state = DownloadState.ERROR
+                task.error = str(zm_exc)
+                log.error("[direct:zero-merge] %s failed: %s", task.filename, zm_exc)
+                return
+
         hydrate_partial_segments(task)
 
         if task.total_size > 0 and all(s.complete for s in task.segments):
@@ -1391,7 +1569,25 @@ class DownloadEngine:
         try:
             pending = [s for s in task.segments if not s.complete]
             if pending:
-                await asyncio.gather(*[self._download_segment(session, task, s) for s in pending])
+                try:
+                    await asyncio.gather(
+                        *[self._download_segment(session, task, s) for s in pending]
+                    )
+                except Exception as first_err:
+                    if task.downloaded == 0 and task.original_url and task.url != task.original_url:
+                        log.warning(
+                            "[direct] Mirror failed (%s), falling back to original URL %s",
+                            first_err,
+                            task.original_url,
+                        )
+                        task.url = task.original_url
+                        task._range_state = {"broken": False, "keeper": -1}
+                        pending = [s for s in task.segments if not s.complete]
+                        await asyncio.gather(
+                            *[self._download_segment(session, task, s) for s in pending]
+                        )
+                    else:
+                        raise
 
             if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
                 return
@@ -1419,6 +1615,191 @@ class DownloadEngine:
                 await speed_task
             except asyncio.CancelledError:
                 pass
+
+    async def _run_direct_zero_merge(
+        self,
+        session: aiohttp.ClientSession,
+        task: DownloadTask,
+    ) -> None:
+        """
+        Zero-merge direct download: pre-allocates `task.full_path` and writes
+        concurrent byte-range segments directly at their final file offsets.
+        """
+        os.makedirs(task.save_path, exist_ok=True)
+        final_path = task.full_path
+
+        if not os.path.exists(final_path):
+            for s in task.segments:
+                s.downloaded = 0
+                s.complete = False
+            task.downloaded = 0
+
+        fd = os.open(final_path, os.O_RDWR | os.O_CREAT, 0o666)
+        write_lock = threading.Lock()
+        try:
+            if task.total_size > 0:
+                cur_size = os.fstat(fd).st_size
+                if cur_size != task.total_size:
+                    os.ftruncate(fd, task.total_size)
+
+            task.downloaded = sum(s.downloaded for s in task.segments)
+            if task.total_size > 0 and all(s.complete for s in task.segments):
+                if task.expected_checksum:
+                    _verify_checksum(final_path, task.expected_checksum)
+                task.state = DownloadState.COMPLETED
+                task.completed_at = time.time()
+                task._fire_state()
+                return
+
+            task.state = DownloadState.DOWNLOADING
+            task.started_at = task.started_at or time.time()
+            speed_task = asyncio.create_task(self._speed_loop(task))
+            try:
+                pending = [s for s in task.segments if not s.complete]
+                await asyncio.gather(
+                    *[
+                        self._download_segment_offset(session, task, s, fd, write_lock)
+                        for s in pending
+                    ]
+                )
+            finally:
+                speed_task.cancel()
+                try:
+                    await speed_task
+                except asyncio.CancelledError:
+                    pass
+
+            if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+                return
+
+            incomplete = [s for s in task.segments if not s.complete]
+            range_broken = bool((getattr(task, "_range_state", None) or {}).get("broken"))
+            if incomplete and task.total_size > 0 and not range_broken:
+                task.state = DownloadState.ERROR
+                task.error = f"{len(incomplete)} segment(s) incomplete"
+                return
+
+            if range_broken:
+                keeper_idx = (getattr(task, "_range_state", None) or {}).get("keeper", -1)
+                keeper = next((s for s in task.segments if s.index == keeper_idx), None)
+                if keeper and keeper.downloaded > 0:
+                    os.ftruncate(fd, keeper.downloaded)
+                    task.total_size = keeper.downloaded
+                    task.downloaded = keeper.downloaded
+        finally:
+            os.close(fd)
+
+        actual = os.path.getsize(final_path)
+        if task.total_size > 0 and actual != task.total_size:
+            raise RuntimeError(
+                f"Size mismatch after zero-merge write: expected {task.total_size:,} B, "
+                f"got {actual:,} B for {task.filename}"
+            )
+        if task.expected_checksum:
+            _verify_checksum(final_path, task.expected_checksum)
+
+        task.state = DownloadState.COMPLETED
+        task.completed_at = time.time()
+        task._fire_state()
+        log.info("[direct:zero-merge] Complete without temp parts: %s", task.filename)
+
+    @staticmethod
+    def _write_at_offset(fd: int, offset: int, data: bytes, lock: threading.Lock) -> None:
+        if hasattr(os, "pwrite"):
+            written = 0
+            while written < len(data):
+                n = os.pwrite(fd, data[written:], offset + written)
+                if n <= 0:
+                    raise OSError("Short pwrite")
+                written += n
+            return
+        with lock:
+            os.lseek(fd, offset, os.SEEK_SET)
+            written = 0
+            while written < len(data):
+                n = os.write(fd, data[written:])
+                if n <= 0:
+                    raise OSError("Short write")
+                written += n
+
+    async def _download_segment_offset(
+        self,
+        session: aiohttp.ClientSession,
+        task: DownloadTask,
+        seg: DownloadSegment,
+        fd: int,
+        write_lock: threading.Lock,
+    ) -> None:
+        """Download one byte-range segment directly at its file offset (zero-merge)."""
+        if seg.complete:
+            return
+        range_state = self._range_state(task)
+        if self._range_state_aborted(range_state, seg.index):
+            return
+
+        already = max(0, int(seg.downloaded or 0))
+        headers = dict(task.headers)
+        if seg.end > 0:
+            range_start = seg.start + already
+            if range_start > seg.end:
+                seg.complete = True
+                return
+            headers["Range"] = f"bytes={range_start}-{seg.end}"
+
+        proxy = current_proxy()
+
+        for attempt in range(DEFAULT_RETRY_COUNT):
+            try:
+                async with session.get(task.url, headers=headers, proxy=proxy) as resp:
+                    resp.raise_for_status()
+                    if resp.status == 416:
+                        seg.complete = True
+                        return
+
+                    self._note_range_response(
+                        range_state, seg.index, resp.status, "Range" in headers
+                    )
+                    if self._range_state_aborted(range_state, seg.index):
+                        return
+
+                    if resp.status == 200 and "Range" in headers:
+                        # Range ignored — keeper writes full stream sequentially from offset 0
+                        task.downloaded = max(0, task.downloaded - seg.downloaded)
+                        seg.downloaded = 0
+                        write_base = 0
+                    else:
+                        if resp.status != 206 and already > 0:
+                            task.downloaded = max(0, task.downloaded - seg.downloaded)
+                            seg.downloaded = 0
+                        write_base = seg.start
+
+                    async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
+                        if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+                            return
+                        if self._range_state_aborted(range_state, seg.index):
+                            return
+                        offset = write_base + seg.downloaded
+                        self._write_at_offset(fd, offset, chunk, write_lock)
+                        await self.speed_limiter.consume(len(chunk))
+                        seg.downloaded += len(chunk)
+                        task.downloaded += len(chunk)
+                        task._fire_progress()
+
+                if seg.expected_bytes == 0 or seg.downloaded >= seg.expected_bytes:
+                    seg.complete = True
+                return
+            except asyncio.CancelledError:
+                raise
+            except aiohttp.ClientResponseError as e:
+                if e.status in (403, 404, 410):
+                    raise
+                if attempt == DEFAULT_RETRY_COUNT - 1:
+                    raise
+                await asyncio.sleep(RETRY_DELAY * (2**attempt))
+            except Exception:
+                if attempt == DEFAULT_RETRY_COUNT - 1:
+                    raise
+                await asyncio.sleep(RETRY_DELAY * (2**attempt))
 
     async def _download_segment(
         self,
@@ -1939,6 +2320,24 @@ class DownloadEngine:
             key_cache: dict[str, bytes] = {}
             init_cache: dict[tuple[str, int, int], bytes] = {}
 
+            is_endlist = "#EXT-X-ENDLIST" in manifest_text
+            if not is_endlist and M3U8_AVAILABLE and m3u8 is not None:
+                try:
+                    is_endlist = bool(
+                        getattr(m3u8.loads(manifest_text, uri=media_url), "is_endlist", False)
+                    )
+                except Exception:
+                    pass
+
+            target_dur = 2.0
+            td_m = re.search(r"#EXT-X-TARGETDURATION:(\d+(?:\.\d+)?)", manifest_text)
+            if td_m:
+                try:
+                    target_dur = float(td_m.group(1))
+                except ValueError:
+                    target_dur = 2.0
+            poll_interval = max(0.2, min(target_dur * 0.5, 4.0))
+
             pending = [s for s in task.stream_segments if not s.complete] + [
                 s for s in audio_segments if not s.complete
             ]
@@ -1951,7 +2350,93 @@ class DownloadEngine:
                 concurrency=max(1, max_workers),
             )
 
-            if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+            # Live HLS recording loop: poll dynamic playlists until #EXT-X-ENDLIST or stop_live_requested
+            if (
+                not is_endlist
+                and task.state == DownloadState.DOWNLOADING
+                and not task.stop_live_requested
+            ):
+                task.is_live = True
+                task._fire_state()
+                seen_keys = {(s.media_sequence, s.url) for s in task.stream_segments}
+                next_idx = len(task.stream_segments)
+                stale_polls = 0
+                while (
+                    not is_endlist
+                    and task.state == DownloadState.DOWNLOADING
+                    and not task.stop_live_requested
+                ):
+                    slept = 0.0
+                    while slept < poll_interval:
+                        if task.stop_live_requested or task.state != DownloadState.DOWNLOADING:
+                            break
+                        step = min(0.2, poll_interval - slept)
+                        await asyncio.sleep(step)
+                        slept += step
+                    if task.stop_live_requested or task.state != DownloadState.DOWNLOADING:
+                        break
+                    try:
+                        live_text = await self._fetch_text(session, media_url, task.headers, proxy)
+                    except Exception as poll_exc:
+                        log.warning(
+                            "[HLS-live] Poll stopped (%s) — finalizing captured recording", poll_exc
+                        )
+                        break
+
+                    if "#EXT-X-ENDLIST" in live_text:
+                        is_endlist = True
+                    live_raw = _parse_hls_media(live_text, media_url)
+                    new_segs: list[StreamSegment] = []
+                    for s in live_raw:
+                        seg_key = (s.get("media_sequence", 0), s["url"])
+                        if seg_key in seen_keys:
+                            continue
+                        seen_keys.add(seg_key)
+                        seg_obj = StreamSegment(
+                            url=s["url"],
+                            index=next_idx,
+                            duration_sec=s.get("duration", 0.0),
+                            temp_path=os.path.join(
+                                temp_dir,
+                                f"{task.id}_hls_{next_idx:05d}.{'m4s' if s.get('init_url') else 'ts'}",
+                            ),
+                            key_url=s.get("key_url", ""),
+                            key_iv=s.get("key_iv", ""),
+                            byterange_start=s.get("byterange_start", 0),
+                            byterange_length=s.get("byterange_length", 0),
+                            media_sequence=s.get("media_sequence", next_idx),
+                            init_url=s.get("init_url", ""),
+                            init_byterange_start=s.get("init_byterange_start", 0),
+                            init_byterange_length=s.get("init_byterange_length", 0),
+                        )
+                        task.stream_segments.append(seg_obj)
+                        new_segs.append(seg_obj)
+                        next_idx += 1
+
+                    if new_segs:
+                        stale_polls = 0
+                        await self._bounded_gather(
+                            [
+                                self._download_hls_segment(
+                                    session, task, s, proxy, key_cache=key_cache
+                                )
+                                for s in new_segs
+                            ],
+                            concurrency=max(
+                                1, min(getattr(task, "_max_concurrent_fragments", 4), len(new_segs))
+                            ),
+                        )
+                    else:
+                        stale_polls += 1
+                        if stale_polls >= 30:
+                            log.info(
+                                "[HLS-live] Playlist unchanged for 30 polls — finalizing capture"
+                            )
+                            break
+
+            if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED) and not (
+                task.stop_live_requested and task.state != DownloadState.CANCELLED
+            ):
                 return
 
             task.state = DownloadState.MERGING
@@ -2424,6 +2909,37 @@ class DownloadEngine:
                 cmd += ["--extractor-args", "generic:impersonate"]
         elif not is_youtube and profile_name != "raw":
             cmd += ["--extractor-args", "generic:impersonate"]
+
+        from core.mirror_accelerator import apply_mirror_url
+
+        if not task.original_url:
+            mirrored = apply_mirror_url(target_url)
+            if mirrored != target_url:
+                task.original_url = target_url
+                target_url = mirrored
+
+        # Time-range / clip cutting support
+        if task.clip_start or task.clip_end:
+            c_start = (task.clip_start or "").strip() or "0"
+            c_end = (task.clip_end or "").strip() or "inf"
+            cmd += ["--download-sections", f"*{c_start}-{c_end}"]
+            if has_ffmpeg:
+                cmd += ["--force-keyframes-at-cuts"]
+
+        # Subtitle download & embedding support
+        want_subs = bool(
+            (
+                task.embed_subtitles
+                if task.embed_subtitles is not None
+                else app_settings.get_embed_subtitles()
+            )
+            or (task.subtitle_langs or "").strip()
+        )
+        if want_subs:
+            sub_langs = (task.subtitle_langs or "").strip() or "en.*,en"
+            cmd += ["--write-subs", "--write-auto-subs", "--sub-langs", sub_langs]
+            if has_ffmpeg:
+                cmd += ["--embed-subs"]
 
         if extra_args:
             cmd += list(extra_args)
@@ -3177,6 +3693,147 @@ class DownloadEngine:
             log.error("[torrent] %s failed: %s", task.filename, e)
         finally:
             self._torrent_handles.pop(task.id, None)
+
+    async def _run_ftp(self, task: DownloadTask):
+        """FTP/FTPS download pipeline using FTPPlugin (aioftp) with resume and speed limiting."""
+        from plugins.ftp_plugin import FTPPlugin
+        from plugins.plugin_base import PluginContext
+
+        os.makedirs(task.save_path, exist_ok=True)
+        task.state = DownloadState.DOWNLOADING
+        task.started_at = task.started_at or time.time()
+
+        plugin = FTPPlugin()
+        ctx = PluginContext.from_settings()
+        ctx.output_dir = task.save_path
+        extra_opts = dict(task.ftp_options or {})
+        if isinstance(task.headers, dict) and isinstance(task.headers.get("ftp"), dict):
+            extra_opts.update(task.headers["ftp"])
+        if extra_opts:
+            ctx.extra["ftp"] = extra_opts
+
+        out_path = Path(task.full_path)
+        if out_path.exists():
+            task.downloaded = out_path.stat().st_size
+
+        speed_task = asyncio.create_task(self._speed_loop(task))
+        try:
+            if task.total_size <= 0:
+                try:
+                    meta = await plugin.get_metadata(task.url, ctx)
+                    if int(meta.get("size") or 0) > 0:
+                        task.total_size = int(meta["size"])
+                except Exception:
+                    pass
+
+            loop = asyncio.get_running_loop()
+
+            def _on_bytes(nbytes: int) -> None:
+                task.downloaded += int(nbytes)
+                task._fire_progress()
+                limit_bps = getattr(self.speed_limiter, "limit_bps", 0) or 0
+                if limit_bps > 0:
+                    loop.create_task(self.speed_limiter.consume(int(nbytes)))
+
+            await plugin.download_file(
+                task.url,
+                out_path,
+                ctx,
+                resume=True,
+                progress_callback=_on_bytes,
+                should_stop=lambda: task.state in (DownloadState.PAUSED, DownloadState.CANCELLED),
+            )
+
+            if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+                return
+
+            if out_path.exists():
+                actual = out_path.stat().st_size
+                task.total_size = max(task.total_size, actual)
+                task.downloaded = actual
+
+            if task.expected_checksum and out_path.exists():
+                _verify_checksum(str(out_path), task.expected_checksum)
+
+            task.speed = 0.0
+            task.eta = 0
+            task.state = DownloadState.COMPLETED
+            task.completed_at = time.time()
+            log.info("[FTP] Complete: %s", task.filename)
+        except asyncio.CancelledError:
+            if task.state != DownloadState.CANCELLED:
+                task.state = DownloadState.PAUSED
+            raise
+        except Exception as e:
+            task.state = DownloadState.ERROR
+            task.error = str(e)
+            log.error("[FTP] %s failed: %s", task.filename, e)
+        finally:
+            speed_task.cancel()
+            try:
+                await speed_task
+            except asyncio.CancelledError:
+                pass
+
+    async def _run_ed2k(self, task: DownloadTask):
+        """eD2k (ed2k://) download pipeline via ED2KPlugin with MD4 chunk verification."""
+        from plugins.ed2k_plugin import ED2KPlugin
+        from plugins.plugin_base import PluginContext
+
+        os.makedirs(task.save_path, exist_ok=True)
+        task.state = DownloadState.DOWNLOADING
+        task.started_at = task.started_at or time.time()
+
+        plugin = ED2KPlugin()
+        ctx = PluginContext.from_settings()
+        ctx.output_dir = task.save_path
+        ctx.proxy = current_proxy()
+
+        speed_task = asyncio.create_task(self._speed_loop(task))
+        try:
+
+            def _on_progress(downloaded: int, total: int) -> None:
+                task.downloaded = int(downloaded)
+                if total > 0:
+                    task.total_size = max(task.total_size, int(total))
+                task._fire_progress()
+
+            out_path = await plugin.download_ed2k(
+                task.url,
+                Path(task.save_path),
+                task.filename,
+                ctx,
+                progress_callback=_on_progress,
+                should_stop=lambda: task.state in (DownloadState.PAUSED, DownloadState.CANCELLED),
+            )
+
+            if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
+                return
+
+            if out_path.exists():
+                actual = out_path.stat().st_size
+                task.total_size = max(task.total_size, actual)
+                task.downloaded = actual
+
+            task.speed = 0.0
+            task.eta = 0
+            task.state = DownloadState.COMPLETED
+            task.completed_at = time.time()
+            log.info("[eD2k] Complete: %s", task.filename)
+        except asyncio.CancelledError:
+            if task.state != DownloadState.CANCELLED:
+                task.state = DownloadState.PAUSED
+            raise
+        except Exception as e:
+            task.state = DownloadState.ERROR
+            task.error = str(e)
+            log.error("[eD2k] %s failed: %s", task.filename, e)
+        finally:
+            speed_task.cancel()
+            try:
+                await speed_task
+            except asyncio.CancelledError:
+                pass
 
     @staticmethod
     async def _fetch_text(

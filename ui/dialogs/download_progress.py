@@ -205,11 +205,14 @@ class DownloadProgressDialog(FramelessDialog):
         self.open_btn = QPushButton("Open File")
         self.open_btn.setObjectName("primary")
         self.open_folder_btn = QPushButton("Open Folder")
+        self.stop_live_btn = QPushButton("Stop & Save Recording")
+        self.stop_live_btn.setVisible(False)
 
         self.pause_btn.clicked.connect(self._toggle_pause)
         self.cancel_btn.clicked.connect(self._cancel_download)
         self.open_btn.clicked.connect(self._open_file)
         self.open_folder_btn.clicked.connect(self._open_folder)
+        self.stop_live_btn.clicked.connect(self._stop_live_recording)
         self.details_btn.clicked.connect(self._toggle_details)
 
         self.open_btn.setVisible(False)
@@ -219,6 +222,7 @@ class DownloadProgressDialog(FramelessDialog):
         btn_layout.addStretch()
         btn_layout.addWidget(self.open_btn)
         btn_layout.addWidget(self.open_folder_btn)
+        btn_layout.addWidget(self.stop_live_btn)
         btn_layout.addWidget(self.pause_btn)
         btn_layout.addWidget(self.cancel_btn)
         layout.addLayout(btn_layout)
@@ -336,6 +340,10 @@ class DownloadProgressDialog(FramelessDialog):
 
     def _update_button_states(self):
         state = self.task.state
+        is_live_active = bool(
+            getattr(self.task, "is_live", False) and state == DownloadState.DOWNLOADING
+        )
+        self.stop_live_btn.setVisible(is_live_active)
         if state == DownloadState.PAUSED:
             self.pause_btn.setText("Resume")
             self.pause_btn.setEnabled(True)
@@ -364,6 +372,14 @@ class DownloadProgressDialog(FramelessDialog):
             self.open_btn.setVisible(False)
             self.open_folder_btn.setVisible(False)
             self.cancel_btn.setText("Close")
+
+    def _stop_live_recording(self):
+        if self.queue_manager:
+            self.queue_manager.stop_live_recording(self.task.id)
+        else:
+            self.task.stop_live_requested = True
+        self.stop_live_btn.setEnabled(False)
+        self.stop_live_btn.setText("Finalizing…")
 
     def _toggle_pause(self):
         if self.queue_manager:

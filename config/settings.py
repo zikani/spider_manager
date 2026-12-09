@@ -499,13 +499,129 @@ def set_preferred_video_ext(ext: str) -> None:
     _settings().setValue("preferred_video_ext", e if e in ("mp4", "mkv", "webm") else "mp4")
 
 
+def get_embed_subtitles() -> bool:
+    """Whether yt-dlp downloads should fetch and embed subtitles."""
+    return _parse_bool(_settings().value("embed_subtitles", False), default=False)
+
+
+def set_embed_subtitles(enabled: bool) -> None:
+    """Enable or disable automatic subtitle download/embedding."""
+    _settings().setValue("embed_subtitles", bool(enabled))
+
+
+def get_github_mirror_enabled() -> bool:
+    """Whether GitHub mirror acceleration is enabled."""
+    return _parse_bool(_settings().value("github_mirror_enabled", False), default=False)
+
+
+def set_github_mirror_enabled(enabled: bool) -> None:
+    """Enable or disable GitHub mirror acceleration."""
+    _settings().setValue("github_mirror_enabled", bool(enabled))
+
+
+def get_github_mirror_url() -> str:
+    """Get GitHub mirror base/prefix URL."""
+    v = (
+        _settings().value("github_mirror_url", "https://gh-proxy.com/", type=str)
+        or "https://gh-proxy.com/"
+    ).strip()
+    return v or "https://gh-proxy.com/"
+
+
+def set_github_mirror_url(url: str) -> None:
+    """Set GitHub mirror base/prefix URL."""
+    _settings().setValue("github_mirror_url", (url or "https://gh-proxy.com/").strip())
+
+
+def get_huggingface_mirror_enabled() -> bool:
+    """Whether Hugging Face mirror acceleration is enabled."""
+    return _parse_bool(_settings().value("huggingface_mirror_enabled", False), default=False)
+
+
+def set_huggingface_mirror_enabled(enabled: bool) -> None:
+    """Enable or disable Hugging Face mirror acceleration."""
+    _settings().setValue("huggingface_mirror_enabled", bool(enabled))
+
+
+def get_huggingface_mirror_url() -> str:
+    """Get Hugging Face mirror base URL."""
+    v = (
+        _settings().value("huggingface_mirror_url", "https://hf-mirror.com", type=str)
+        or "https://hf-mirror.com"
+    ).strip()
+    return v or "https://hf-mirror.com"
+
+
+def set_huggingface_mirror_url(url: str) -> None:
+    """Set Hugging Face mirror base URL."""
+    _settings().setValue("huggingface_mirror_url", (url or "https://hf-mirror.com").strip())
+
+
+def get_aria2_rpc_enabled() -> bool:
+    """Whether the local aria2-compatible JSON-RPC 2.0 server is enabled."""
+    return _parse_bool(_settings().value("aria2_rpc_enabled", False), default=False)
+
+
+def set_aria2_rpc_enabled(enabled: bool) -> None:
+    """Enable or disable the aria2 JSON-RPC 2.0 server."""
+    _settings().setValue("aria2_rpc_enabled", bool(enabled))
+
+
+def get_aria2_rpc_port() -> int:
+    """Get TCP port for the aria2 JSON-RPC 2.0 server."""
+    try:
+        p = int(_settings().value("aria2_rpc_port", 6800))
+    except (TypeError, ValueError):
+        p = 6800
+    return max(1024, min(65535, p))
+
+
+def set_aria2_rpc_port(port: int) -> None:
+    """Set TCP port for the aria2 JSON-RPC 2.0 server."""
+    try:
+        p = int(port)
+    except (TypeError, ValueError):
+        p = 6800
+    _settings().setValue("aria2_rpc_port", max(1024, min(65535, p)))
+
+
+def get_aria2_rpc_secret() -> str:
+    """Get optional bearer secret token for aria2 JSON-RPC requests."""
+    return _settings().value("aria2_rpc_secret", "", type=str) or ""
+
+
+def set_aria2_rpc_secret(secret: str) -> None:
+    """Set optional bearer secret token for aria2 JSON-RPC requests."""
+    _settings().setValue("aria2_rpc_secret", (secret or "").strip())
+
+
+def get_ed2k_web_gateway() -> str:
+    """Get optional eD2k HTTP gateway URL template."""
+    return _settings().value("ed2k_web_gateway", "", type=str) or ""
+
+
+def set_ed2k_web_gateway(template: str) -> None:
+    """Set optional eD2k HTTP gateway URL template."""
+    _settings().setValue("ed2k_web_gateway", (template or "").strip())
+
+
+def get_zero_merge_direct() -> bool:
+    """Whether segmented direct downloads write directly by file offset (no .part merge)."""
+    return _parse_bool(_settings().value("zero_merge_direct", False), default=False)
+
+
+def set_zero_merge_direct(enabled: bool) -> None:
+    """Enable or disable zero-merge direct offset writing."""
+    _settings().setValue("zero_merge_direct", bool(enabled))
+
+
 def get_settings() -> dict:
     """Get all settings as a dictionary for plugin compatibility."""
     return {
         "download_path": get_download_directory(),
         "preferred_video_ext": get_preferred_video_ext(),
         "preferred_quality": get_preferred_video_quality(),
-        "embed_subtitles": False,
+        "embed_subtitles": get_embed_subtitles(),
         "write_thumbnail": False,
         "cookies_file": get_cookies_file(),
         "user_cookie": get_user_cookie(),
@@ -520,4 +636,13 @@ def get_settings() -> dict:
         "dash_prefer_audio_lang": "en",
         "ffmpeg_path": "",
         "stream_retry_count": 3,
+        "github_mirror_enabled": get_github_mirror_enabled(),
+        "github_mirror_url": get_github_mirror_url(),
+        "huggingface_mirror_enabled": get_huggingface_mirror_enabled(),
+        "huggingface_mirror_url": get_huggingface_mirror_url(),
+        "aria2_rpc_enabled": get_aria2_rpc_enabled(),
+        "aria2_rpc_port": get_aria2_rpc_port(),
+        "aria2_rpc_secret": get_aria2_rpc_secret(),
+        "ed2k_web_gateway": get_ed2k_web_gateway(),
+        "zero_merge_direct": get_zero_merge_direct(),
     }

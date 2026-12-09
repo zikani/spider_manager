@@ -97,6 +97,8 @@ class DownloadMode(Enum):
     BROWSER = "browser"
     BLOB = "blob"
     TORRENT = "torrent"
+    FTP = "ftp"
+    ED2K = "ed2k"
 
 
 @dataclass
@@ -235,6 +237,10 @@ class PluginResult:
             return DownloadMode.STREAM_HLS
         if st == "dash" or ".mpd" in url_lower:
             return DownloadMode.STREAM_DASH
+        if url_lower.startswith("ed2k://"):
+            return DownloadMode.ED2K
+        if url_lower.startswith(("ftp://", "ftps://")):
+            return DownloadMode.FTP
         if self.url.startswith("blob:"):
             return DownloadMode.BLOB
         return DownloadMode.DIRECT
@@ -684,6 +690,7 @@ class PluginRegistry:
             ("plugins.yt_dlp_plugin", "YtDlpPlugin"),
             ("plugins.browser_extension", "BrowserExtensionPlugin"),
             ("plugins.ftp_plugin", "FTPPlugin"),
+            ("plugins.ed2k_plugin", "ED2KPlugin"),
             ("plugins.torrent_plugin", "TorrentPlugin"),
         ]:
             mod_name, cls_name = cls_path

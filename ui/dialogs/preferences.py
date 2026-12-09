@@ -277,6 +277,16 @@ class PreferencesDialog(FramelessDialog):
         )
         form.addRow("Browser Cookie string:", self.user_cookie_edit)
 
+        self.embed_subtitles_check = QCheckBox("Download & embed video subtitles automatically")
+        self.embed_subtitles_check.setChecked(app_settings.get_embed_subtitles())
+        form.addRow(self.embed_subtitles_check)
+
+        self.ed2k_gateway_edit = QLineEdit(app_settings.get_ed2k_web_gateway())
+        self.ed2k_gateway_edit.setPlaceholderText(
+            "Optional URL template (e.g. https://gateway.example/get?hash={hash}&name={name})"
+        )
+        form.addRow("eD2k HTTP Gateway:", self.ed2k_gateway_edit)
+
         self._tabs.addTab(w, "Downloads")
 
     def _build_connection_tab(self):
@@ -332,6 +342,37 @@ class PreferencesDialog(FramelessDialog):
         self.use_system_dns_check = QCheckBox("Use OS system DNS resolver")
         self.use_system_dns_check.setChecked(app_settings.get_use_system_dns())
         form.addRow(self.use_system_dns_check)
+
+        self.zero_merge_check = QCheckBox(
+            "Zero-merge direct offset writing (skip .part concatenation)"
+        )
+        self.zero_merge_check.setChecked(app_settings.get_zero_merge_direct())
+        form.addRow(self.zero_merge_check)
+
+        self.github_mirror_check = QCheckBox("Accelerate GitHub downloads via mirror:")
+        self.github_mirror_check.setChecked(app_settings.get_github_mirror_enabled())
+        self.github_mirror_edit = QLineEdit(app_settings.get_github_mirror_url())
+        self.github_mirror_edit.setPlaceholderText("https://gh-proxy.com/")
+        form.addRow(self.github_mirror_check, self.github_mirror_edit)
+
+        self.hf_mirror_check = QCheckBox("Accelerate Hugging Face downloads via mirror:")
+        self.hf_mirror_check.setChecked(app_settings.get_huggingface_mirror_enabled())
+        self.hf_mirror_edit = QLineEdit(app_settings.get_huggingface_mirror_url())
+        self.hf_mirror_edit.setPlaceholderText("https://hf-mirror.com")
+        form.addRow(self.hf_mirror_check, self.hf_mirror_edit)
+
+        self.aria2_rpc_check = QCheckBox("Enable aria2 JSON-RPC 2.0 server")
+        self.aria2_rpc_check.setChecked(app_settings.get_aria2_rpc_enabled())
+        rpc_row = QHBoxLayout()
+        self.aria2_port_spin = QSpinBox()
+        self.aria2_port_spin.setRange(1024, 65535)
+        self.aria2_port_spin.setValue(app_settings.get_aria2_rpc_port())
+        self.aria2_port_spin.setPrefix("Port ")
+        self.aria2_secret_edit = QLineEdit(app_settings.get_aria2_rpc_secret())
+        self.aria2_secret_edit.setPlaceholderText("Optional RPC secret token")
+        rpc_row.addWidget(self.aria2_port_spin)
+        rpc_row.addWidget(self.aria2_secret_edit, stretch=1)
+        form.addRow(self.aria2_rpc_check, rpc_row)
 
         self._tabs.addTab(w, "Connection")
 
@@ -558,6 +599,8 @@ class PreferencesDialog(FramelessDialog):
         app_settings.set_preferred_video_ext(ext_data if isinstance(ext_data, str) else "mp4")
         app_settings.set_cookies_file(self.cookies_file_edit.text().strip())
         app_settings.set_user_cookie(self.user_cookie_edit.text().strip())
+        app_settings.set_embed_subtitles(self.embed_subtitles_check.isChecked())
+        app_settings.set_ed2k_web_gateway(self.ed2k_gateway_edit.text().strip())
 
         app_settings.set_segment_count(self.segments_spin.value())
         app_settings.set_max_concurrent(self.concurrent_spin.value())
@@ -565,6 +608,14 @@ class PreferencesDialog(FramelessDialog):
         app_settings.set_client_profile(prof_data if isinstance(prof_data, str) else "auto")
         app_settings.set_verify_ssl(self.verify_ssl_check.isChecked())
         app_settings.set_use_system_dns(self.use_system_dns_check.isChecked())
+        app_settings.set_zero_merge_direct(self.zero_merge_check.isChecked())
+        app_settings.set_github_mirror_enabled(self.github_mirror_check.isChecked())
+        app_settings.set_github_mirror_url(self.github_mirror_edit.text().strip())
+        app_settings.set_huggingface_mirror_enabled(self.hf_mirror_check.isChecked())
+        app_settings.set_huggingface_mirror_url(self.hf_mirror_edit.text().strip())
+        app_settings.set_aria2_rpc_enabled(self.aria2_rpc_check.isChecked())
+        app_settings.set_aria2_rpc_port(self.aria2_port_spin.value())
+        app_settings.set_aria2_rpc_secret(self.aria2_secret_edit.text().strip())
 
         proxy_mode = self.proxy_mode_combo.currentData()
         app_settings.set_proxy_mode(proxy_mode if isinstance(proxy_mode, str) else "none")

@@ -21,9 +21,19 @@ def test_normalize_keeps_scheme():
     assert u.startswith("https://example.com/")
 
 
-def test_rejects_ftp():
+def test_rejects_unsupported_protocol():
     with pytest.raises(UnsupportedProtocolError):
-        normalize_url("ftp://host/file")
+        normalize_url("gopher://host/file")
+    with pytest.raises(UnsupportedProtocolError):
+        normalize_url("javascript:alert(1)")
+
+
+def test_accepts_ftp_ftps_and_ed2k():
+    assert normalize_url("ftp://host/file") == "ftp://host/file"
+    assert normalize_url("ftps://host/file") == "ftps://host/file"
+    assert normalize_url(
+        "ed2k://|file|test.bin|1024|0123456789ABCDEF0123456789ABCDEF|/"
+    ).startswith("ed2k://|file|test.bin|1024|")
 
 
 def test_rejects_empty():

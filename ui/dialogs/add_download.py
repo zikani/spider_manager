@@ -4,6 +4,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QDialog,
     QVBoxLayout,
     QHBoxLayout,
@@ -15,6 +16,7 @@ from PyQt6.QtWidgets import (
     QComboBox,
     QListWidget,
     QListWidgetItem,
+    QWidget,
 )
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
@@ -25,6 +27,7 @@ from config import settings as app_settings
 from core.download_engine import DownloadEngine
 from core.protocol_handler import UnsupportedProtocolError, is_torrent_or_magnet_url, normalize_url
 from core.queue_manager import QueueManager
+from plugins.ed2k_plugin import is_ed2k_url, parse_ed2k_uri
 from ui.download_bridge import DownloadBridge
 from ui.widgets.frameless_dialog import FramelessDialog, FramelessMessageBox
 from utils.file_utils import sanitize_filename
@@ -52,6 +55,7 @@ class AddDownloadDialog(FramelessDialog):
         self._probed_result = None
         self._torrent_meta: dict = {}
         self._torrent_options: dict = {}
+        self._ftp_options: dict = {}
         self.added_task = None
         self._detect_timer = QTimer(self)
         self._detect_timer.setSingleShot(True)
@@ -73,18 +77,18 @@ class AddDownloadDialog(FramelessDialog):
 
     def _build(self):
         layout = self.body_layout
-        layout.addWidget(QLabel("URL / Magnet / .torrent File"))
+        layout.addWidget(QLabel("URL / Magnet / eD2k / FTP / .torrent File"))
         url_row = QHBoxLayout()
         self.url_edit = QLineEdit()
         self.url_edit.setPlaceholderText(
-            "https://…, magnet:?xt=urn:btih:…, or path/to/file.torrent"
+            "https://…, ftp://…, ed2k://|file|…, magnet:?xt=urn:btih:…, or .torrent"
         )
         if self._initial_url:
             self.url_edit.setText(self._initial_url)
         self.url_edit.textChanged.connect(self._on_url_changed)
         self.detect_btn = QPushButton("Detect")
         self.detect_btn.setToolTip(
-            "Detect streaming video, manifest, torrent/magnet metadata, or file info"
+            "Detect streaming video, manifest, eD2k/FTP, torrent/magnet metadata, or file info"
         )
         self.detect_btn.clicked.connect(self._on_detect_clicked)
         self.open_torrent_btn = QPushButton("Open .torrent")
@@ -101,6 +105,11 @@ class AddDownloadDialog(FramelessDialog):
         self.stream_status_label.setVisible(False)
         layout.addWidget(self.stream_status_label)
 
+        self.ftp_options_btn = QPushButton("FTP / FTPS Credentials & Options…")
+        self.ftp_options_btn.clicked.connect(self._open_ftp_options)
+        self.ftp_options_btn.setVisible(False)
+        layout.addWidget(self.ftp_options_btn)
+
         self.quality_label = QLabel("Stream Quality / Format")
         self.quality_combo = QComboBox()
         self._populate_default_qualities()
@@ -108,6 +117,34 @@ class AddDownloadDialog(FramelessDialog):
         self.quality_combo.setVisible(False)
         layout.addWidget(self.quality_label)
         layout.addWidget(self.quality_combo)
+
+        self.video_opts_widget = QWidget()
+        vopts_row = QHBoxLayout(self.video_opts_widget)
+        vopts_row.setContentsMargins(0, 2, 0, 2)
+        vopts_row.addWidget(QLabel("Clip start:"))
+        self.clip_start_edit = QLineEdit()
+        self.clip_start_edit.setPlaceholderText("e.g. 00:01:30")
+        self.clip_start_edit.setMaximumWidth(105)
+        vopts_row.addWidget(self.clip_start_edit)
+        vopts_row.addWidget(QLabel("End:"))
+        self.clip_end_edit = QLineEdit()
+        self.clip_end_edit.setPlaceholderText("e.g. 00:03:00")
+        self.clip_end_edit.setMaximumWidth(105)
+        vopts_row.addWidget(self.clip_end_edit)
+        self.embed_subs_check = QCheckBox("Download & embed subtitles")
+        self.embed_subs_check.setChecked(app_settings.get_embed_subtitles())
+        vopts_row.addWidget(self.embed_subs_check)
+        vopts_row.addStretch()
+        self.video_opts_widget.setVisible(False)
+        layout.addWidget(self.video_opts_widget)
+
+        self.playlist_label = QLabel("Playlist Items (checked items will be added)")
+        self.playlist_label.setVisible(False)
+        layout.addWidget(self.playlist_label)
+        self.playlist_items_list = QListWidget()
+        self.playlist_items_list.setMaximumHeight(130)
+        self.playlist_items_list.setVisible(False)
+        layout.addWidget(self.playlist_items_list)
 
         # Torrent / Magnet controls (hidden unless torrent/magnet entered)
         torrent_hdr = QHBoxLayout()
@@ -178,6 +215,15 @@ class AddDownloadDialog(FramelessDialog):
         if dlg.exec() == ProtocolOptionsDialog.DialogCode.Accepted:
             self._torrent_options = dlg.get_options()
 
+    def _open_ftp_options(self):
+        from ui.dialogs.protocol_options_dialog import ProtocolOptionsDialog
+
+        dlg = ProtocolOptionsDialog("ftp", self)
+        if self._ftp_options:
+            dlg.set_options(self._ftp_options)
+        if dlg.exec() == ProtocolOptionsDialog.DialogCode.Accepted:
+            self._ftp_options = dlg.get_options()
+
     def _populate_default_qualities(self, formats: list | None = None):
         self.quality_combo.clear()
         self.quality_combo.addItem("Best Available (Auto)", {"quality": "best", "format_id": ""})
@@ -201,13 +247,38 @@ class AddDownloadDialog(FramelessDialog):
     def _on_url_changed(self, text: str):
         self._probed_result = None
         self._torrent_meta = {}
+        self.playlist_items_list.clear()
+        self.playlist_label.setVisible(False)
+        self.playlist_items_list.setVisible(False)
         cleaned = (text or "").strip()
+        low = cleaned.lower()
         if self._is_torrent_url(cleaned):
             self.quality_label.setVisible(False)
             self.quality_combo.setVisible(False)
+            self.video_opts_widget.setVisible(False)
+            self.ftp_options_btn.setVisible(False)
             self.torrent_options_btn.setVisible(True)
             self._detect_timer.start()
-        elif cleaned.startswith(("http://", "https://")) and len(cleaned) > 10:
+        elif low.startswith(("ftp://", "ftps://")):
+            self.quality_label.setVisible(False)
+            self.quality_combo.setVisible(False)
+            self.video_opts_widget.setVisible(False)
+            self.torrent_files_label.setVisible(False)
+            self.torrent_options_btn.setVisible(False)
+            self.torrent_files_list.setVisible(False)
+            self.ftp_options_btn.setVisible(True)
+            self._detect_timer.start()
+        elif is_ed2k_url(cleaned):
+            self.quality_label.setVisible(False)
+            self.quality_combo.setVisible(False)
+            self.video_opts_widget.setVisible(False)
+            self.ftp_options_btn.setVisible(False)
+            self.torrent_files_label.setVisible(False)
+            self.torrent_options_btn.setVisible(False)
+            self.torrent_files_list.setVisible(False)
+            self._detect_timer.start()
+        elif low.startswith(("http://", "https://")) and len(cleaned) > 10:
+            self.ftp_options_btn.setVisible(False)
             self.torrent_files_label.setVisible(False)
             self.torrent_options_btn.setVisible(False)
             self.torrent_files_list.setVisible(False)
@@ -217,6 +288,8 @@ class AddDownloadDialog(FramelessDialog):
             self.stream_status_label.setVisible(False)
             self.quality_label.setVisible(False)
             self.quality_combo.setVisible(False)
+            self.video_opts_widget.setVisible(False)
+            self.ftp_options_btn.setVisible(False)
             self.torrent_files_label.setVisible(False)
             self.torrent_options_btn.setVisible(False)
             self.torrent_files_list.setVisible(False)
@@ -339,6 +412,39 @@ class AddDownloadDialog(FramelessDialog):
                 self.detect_btn.setEnabled(True)
             return
 
+        if is_ed2k_url(url):
+            import humanize
+
+            try:
+                ed2k_meta = parse_ed2k_uri(url)
+                if ed2k_meta.get("filename") and not self.name_edit.text().strip():
+                    self.name_edit.setText(ed2k_meta["filename"])
+                sz = int(ed2k_meta.get("size") or 0)
+                sz_txt = humanize.naturalsize(sz, binary=True) if sz > 0 else "Unknown size"
+                src_parts = []
+                if ed2k_meta.get("web_sources"):
+                    src_parts.append(f"{len(ed2k_meta['web_sources'])} HTTP source(s)")
+                if ed2k_meta.get("peer_sources"):
+                    src_parts.append(f"{len(ed2k_meta['peer_sources'])} peer(s)")
+                self.stream_status_label.setStyleSheet("color: #3fb950; font-size: 11px;")
+                self.stream_status_label.setText(
+                    f"eD2k detected • {ed2k_meta['filename']} • {sz_txt} • MD4 {ed2k_meta['md4_hash'][:12]}…"
+                    + (f" • {', '.join(src_parts)}" if src_parts else "")
+                )
+            except Exception as exc:
+                self.stream_status_label.setStyleSheet("color: #f85149; font-size: 11px;")
+                self.stream_status_label.setText(f"Invalid eD2k link: {exc}")
+            self.stream_status_label.setVisible(True)
+            return
+
+        if url.lower().startswith(("ftp://", "ftps://")):
+            self.stream_status_label.setStyleSheet("color: #58a6ff; font-size: 11px;")
+            self.stream_status_label.setText(
+                "FTP/FTPS download detected (configure credentials via FTP Options if needed)."
+            )
+            self.stream_status_label.setVisible(True)
+            return
+
         # ── Streaming video detection ──
         from plugins.yt_dlp_plugin import YtDlpPlugin
         from plugins.browser_extension import ExtensionIPCHandler
@@ -353,6 +459,7 @@ class AddDownloadDialog(FramelessDialog):
         if not (is_yt or is_stream or can_yt):
             self.quality_label.setVisible(False)
             self.quality_combo.setVisible(False)
+            self.video_opts_widget.setVisible(False)
             self.stream_status_label.setVisible(False)
             return
 
@@ -362,6 +469,7 @@ class AddDownloadDialog(FramelessDialog):
         self.stream_status_label.setVisible(True)
         self.quality_label.setVisible(True)
         self.quality_combo.setVisible(True)
+        self.video_opts_widget.setVisible(True)
 
         try:
             ctx = PluginContext.from_settings()
@@ -369,6 +477,21 @@ class AddDownloadDialog(FramelessDialog):
             self._probed_result = result
             if result.filename and not self.name_edit.text().strip():
                 self.name_edit.setText(result.filename)
+
+            self.playlist_items_list.clear()
+            if getattr(result, "is_playlist", False) and getattr(result, "playlist_items", None):
+                for idx, item_res in enumerate(result.playlist_items):
+                    label = item_res.title or item_res.filename or f"Item {idx + 1}"
+                    it = QListWidgetItem(label)
+                    it.setFlags(it.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    it.setCheckState(Qt.CheckState.Checked)
+                    it.setData(Qt.ItemDataRole.UserRole, item_res)
+                    self.playlist_items_list.addItem(it)
+                self.playlist_label.setVisible(True)
+                self.playlist_items_list.setVisible(True)
+            else:
+                self.playlist_label.setVisible(False)
+                self.playlist_items_list.setVisible(False)
 
             self._populate_default_qualities(result.all_formats)
             kind = (result.stream_type or ("YouTube" if is_yt else "Video")).upper()
@@ -381,6 +504,8 @@ class AddDownloadDialog(FramelessDialog):
                 parts.append(f"{hrs}:{mins:02d}:{secs:02d}" if hrs else f"{mins}:{secs:02d}")
             if result.all_formats:
                 parts.append(f"{len(result.all_formats)} format(s)")
+            if getattr(result, "is_playlist", False) and getattr(result, "playlist_items", None):
+                parts.append(f"{len(result.playlist_items)} playlist item(s)")
             self.stream_status_label.setStyleSheet("color: #3fb950; font-size: 11px;")
             self.stream_status_label.setText(" • ".join(parts))
         except Exception as exc:
@@ -506,6 +631,92 @@ class AddDownloadDialog(FramelessDialog):
             self.accept()
             return
 
+        # Handle playlist items if user checked specific entries
+        if self.playlist_items_list.count() > 0:
+            selected_items = []
+            for i in range(self.playlist_items_list.count()):
+                it = self.playlist_items_list.item(i)
+                if it.checkState() == Qt.CheckState.Checked:
+                    selected_items.append(it.data(Qt.ItemDataRole.UserRole))
+            if selected_items:
+                self.ok_btn.setEnabled(False)
+                qdata = self.quality_combo.currentData() or {}
+                chosen_q = str(qdata.get("quality") or "")
+                chosen_fid = str(qdata.get("format_id") or "")
+                clip_s = self.clip_start_edit.text().strip()
+                clip_e = self.clip_end_edit.text().strip()
+                want_subs = self.embed_subs_check.isChecked()
+                for entry_res in selected_items:
+                    item_url = getattr(entry_res, "source_url", "") or getattr(entry_res, "url", "")
+                    if not item_url:
+                        continue
+                    item_name = sanitize_filename(
+                        getattr(entry_res, "filename", "")
+                        or getattr(entry_res, "title", "")
+                        or "video"
+                    )
+                    task = self._queue.create_task(
+                        url=item_url,
+                        filename=item_name,
+                        save_path=save_path,
+                        category="Video",
+                    )
+                    task.download_mode = "ytdlp"
+                    task.preferred_quality = chosen_q
+                    task.selected_format_id = chosen_fid
+                    task.clip_start = clip_s
+                    task.clip_end = clip_e
+                    task.embed_subtitles = want_subs
+                    task.source_url = item_url
+                    task.progress_callback = lambda t: self._bridge.task_progress.emit(t.id)
+                    task.state_callback = lambda _t: (
+                        self._bridge.tasks_changed.emit(),
+                        self._bridge.stats_changed.emit(),
+                    )
+                    self.added_task = task
+                    await self._queue.add(task)
+                self._bridge.tasks_changed.emit()
+                self._bridge.stats_changed.emit()
+                self.ok_btn.setEnabled(True)
+                self.accept()
+                return
+
+        # Handle FTP / eD2k directly without HTTP yt-dlp matching
+        if is_ed2k_url(url) or url_lower.startswith(("ftp://", "ftps://")):
+            self.ok_btn.setEnabled(False)
+            try:
+                meta = await self._engine.probe(url)
+            except Exception as e:
+                await asyncWrap(FramelessMessageBox.warning, self, "Probe failed", str(e))
+                self.ok_btn.setEnabled(True)
+                return
+
+            raw_name = self.name_edit.text().strip() or meta.get("filename") or "download"
+            name = sanitize_filename(Path(raw_name).name)
+            task = self._queue.create_task(
+                url=meta["url"],
+                filename=name,
+                save_path=save_path,
+                category=category_from_metadata(name, meta.get("content_type")),
+            )
+            task.download_mode = "ed2k" if is_ed2k_url(url) else "ftp"
+            if self._ftp_options:
+                task.ftp_options = dict(self._ftp_options)
+            task.total_size = int(meta.get("size") or 0)
+            task.accepts_ranges = bool(meta.get("accepts_ranges", True))
+            task.progress_callback = lambda t: self._bridge.task_progress.emit(t.id)
+            task.state_callback = lambda _t: (
+                self._bridge.tasks_changed.emit(),
+                self._bridge.stats_changed.emit(),
+            )
+            self.added_task = task
+            await self._queue.add(task)
+            self._bridge.tasks_changed.emit()
+            self._bridge.stats_changed.emit()
+            self.ok_btn.setEnabled(True)
+            self.accept()
+            return
+
         # Detect YouTube and streaming video URLs and route to yt-dlp / streaming
         from plugins.yt_dlp_plugin import YtDlpPlugin
         from plugins.browser_extension import ExtensionIPCHandler
@@ -563,6 +774,9 @@ class AddDownloadDialog(FramelessDialog):
             chosen_fid = str(qdata.get("format_id") or "")
             task.preferred_quality = chosen_q
             task.selected_format_id = chosen_fid
+            task.clip_start = self.clip_start_edit.text().strip()
+            task.clip_end = self.clip_end_edit.text().strip()
+            task.embed_subtitles = self.embed_subs_check.isChecked()
             task.source_url = url
             if result is not None:
                 task.stream_manifest_url = result.stream_manifest_url or ""
@@ -574,6 +788,9 @@ class AddDownloadDialog(FramelessDialog):
                 if (
                     not result.is_live
                     and not chosen_fid
+                    and not task.clip_start
+                    and not task.clip_end
+                    and not task.embed_subtitles
                     and (not chosen_q or chosen_q == app_settings.get_preferred_video_quality())
                     and result.url
                     and result.url.startswith(("http://", "https://"))
@@ -585,7 +802,7 @@ class AddDownloadDialog(FramelessDialog):
                     task.secondary_headers = dict(result.secondary_headers or {})
                     task.stream_expires_at = float(result.stream_expires_at or 0.0)
 
-            if task.is_live:
+            if task.is_live or task.clip_start or task.clip_end or task.embed_subtitles:
                 task.download_mode = "ytdlp"
             elif YtDlpPlugin.is_youtube_url(url) or task.secondary_url:
                 task.download_mode = "ytdlp_split"
@@ -658,6 +875,8 @@ class AddDownloadDialog(FramelessDialog):
             task.stream_manifest_url = meta["url"]
         task.total_size = int(meta.get("size") or 0)
         task.accepts_ranges = bool(meta.get("accepts_ranges", True))
+        if meta.get("original_url"):
+            task.original_url = meta["original_url"]
 
         def _pc(t):
             self._bridge.task_progress.emit(t.id)

@@ -35,7 +35,7 @@ _FILENAME_RE = re.compile(
 
 
 def is_valid_url(url: str) -> bool:
-    """Return ``True`` if ``url`` is a normalisable HTTP/HTTPS URL."""
+    """Return ``True`` if ``url`` is a normalisable supported download URL/source."""
     if not url:
         return False
     try:

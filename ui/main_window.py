@@ -100,6 +100,7 @@ class SpiderMainWindow(QMainWindow):
 
         self._folder_opening = False
         self._detached_dialogs: set = set()
+        self.rpc_sync_callback = None
 
     def _track_detached_dialog(self, dlg) -> None:
         self._detached_dialogs.add(dlg)
@@ -115,6 +116,11 @@ class SpiderMainWindow(QMainWindow):
     def apply_saved_preferences(self) -> None:
         self._apply_theme()
         self._sync_clipboard_monitor()
+        if callable(self.rpc_sync_callback):
+            try:
+                self.rpc_sync_callback()
+            except Exception:
+                pass
         asyncio.ensure_future(self._queue.wake_dispatch())
 
     def _sync_clipboard_monitor(self) -> None:
@@ -1062,6 +1068,13 @@ class SpiderMainWindow(QMainWindow):
 
                 task.total_size = size
                 task.accepts_ranges = bool(meta.get("accepts_ranges", True))
+                if meta.get("is_ed2k") or url.lower().startswith("ed2k://"):
+                    task.download_mode = "ed2k"
+                elif meta.get("is_ftp") or url.lower().startswith(("ftp://", "ftps://")):
+                    task.download_mode = "ftp"
+                if meta.get("original_url"):
+                    task.original_url = meta["original_url"]
+                    task.url = meta.get("url") or url
 
                 def _pc(t):
                     self._bridge.task_progress.emit(t.id)
@@ -1372,7 +1385,7 @@ class SpiderMainWindow(QMainWindow):
                     )
                 return
 
-            # Handle FTP downloads
+            # Handle FTP or eD2k downloads
             if is_ftp or ftp_can_handle:
                 log.info("Routing to FTP download handler")
                 dlg = DownloadFileInfoDialog(None, url, filename or "ftp_download", 0)
@@ -1385,6 +1398,33 @@ class SpiderMainWindow(QMainWindow):
                         referrer,
                         headers,
                         "ftp",
+                        info["category"],
+                        detached=True,
+                    )
+                return
+
+            if url_lower.startswith("ed2k://"):
+                log.info("Routing to eD2k download handler")
+                from plugins.ed2k_plugin import parse_ed2k_uri
+
+                ed2k_size = 0
+                ed2k_name = filename or "ed2k_download"
+                try:
+                    ed2k_meta = parse_ed2k_uri(url)
+                    ed2k_size = int(ed2k_meta.get("size") or 0)
+                    ed2k_name = ed2k_meta.get("filename") or ed2k_name
+                except Exception:
+                    pass
+                dlg = DownloadFileInfoDialog(None, url, ed2k_name, ed2k_size)
+                if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
+                    info = dlg.get_info()
+                    await self._handle_plugin_download(
+                        url,
+                        info["filename"],
+                        info["save_path"],
+                        referrer,
+                        headers,
+                        "ed2k",
                         info["category"],
                         detached=True,
                     )
@@ -2240,14 +2280,14 @@ class SpiderMainWindow(QMainWindow):
                     return local
                 url_str = _clean_raw_source(qurl.toString())
                 if is_torrent_or_magnet_url(url_str) or url_str.lower().startswith(
-                    ("http://", "https://", "ftp://", "ftps://")
+                    ("http://", "https://", "ftp://", "ftps://", "ed2k://")
                 ):
                     return url_str
         if mime_data.hasText():
             txt = _clean_raw_source(mime_data.text().strip().splitlines()[0])
             low = txt.lower()
             if is_torrent_or_magnet_url(txt) or low.startswith(
-                ("http://", "https://", "ftp://", "ftps://")
+                ("http://", "https://", "ftp://", "ftps://", "ed2k://")
             ):
                 return txt
         return ""
