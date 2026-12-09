@@ -108,3 +108,38 @@ The active QueueManager has its own broad task serializer/deserializer. `utils.p
 ## Audit limitations
 
 This report cites exact source lines for confirmed queue/lifecycle findings. It is not a statement that every UI widget, browser-extension script, plugin implementation, packaging script or every test in the repository has been line-reviewed. Those require separate file-by-file passes before declaring the repository fully audited.
+
+
+## Update — current-main commit review (9 Dec 2026)
+
+**New source commit reviewed:** `15256182fe88f6a9b95589418e709152c3647010` — `feat: add aria2 JSON-RPC server and mirror acceleration`.
+
+### New code added and evidence snapshot
+
+- `core/aria2_rpc.py`: 359 lines; current blob `5a125b77c117b72089dcd9210b623276b13cc74e`.
+- `core/mirror_accelerator.py`: 105 lines; current blob `1fabf770cb357c7e8276081d125ed5a43a4cf5c4`.
+- `core/queue_manager.py`: 734 lines; current blob `26287412bc82bc9ff29f8a8db7291fb5e5fa1581`.
+- `core/download_engine.py`: 3,917 lines; current blob `7f759e8cc9c6c3e9e464c96600588516d38a19fc`.
+- The commit also adds FTP/eD2k protocol plugins, settings, UI integration and `tests/test_ghost_features.py`. These new protocol paths are not exhaustively line-reviewed here; add dedicated credential, malformed-response, timeout, path and cancellation tests.
+
+### New finding SM-07 — Optional unauthenticated RPC plus wildcard CORS permits cross-origin localhost control
+**Severity: High (conditional on enabling the RPC server)**  
+**Locations:** `core/aria2_rpc.py:35–56, 94–104, 153–161, 181–185, 231–249`.
+
+The RPC server binds to `127.0.0.1` by default and is opt-in, which limits network exposure. However, its secret defaults to an empty string; authentication is only enforced when `self.secret` is truthy (lines 181–192). The HTTP response allows every origin (`Access-Control-Allow-Origin: *`) and permits POST/OPTIONS, while OPTIONS is answered before authentication. There is no Origin/Host allowlist. When the RPC feature is enabled without a secret, a webpage opened in the user's browser may be able to send cross-origin requests to the loopback RPC endpoint. The `aria2.addUri` method accepts a caller-supplied `dir` option and creates a download task using that path, so the endpoint can trigger local file writes to writable locations.
+
+**Required fix:** Require a non-empty high-entropy RPC secret before enabling the listener; preferably accept it through an Authorization header rather than URL/query data or positional RPC parameters. Reject untrusted Origin/Host values, restrict CORS to explicitly configured browser-extension origins, and do not return permissive CORS headers to arbitrary origins. Keep the listener loopback-only unless a separately authenticated remote mode is deliberately implemented.
+
+**Required tests:** With RPC enabled, prove requests from an untrusted Origin are rejected even during preflight; prove missing/incorrect credentials cannot invoke `aria2.addUri`, `aria2.remove`, or other mutating methods; verify a configured extension origin and valid token work. Test arbitrary `dir` values against an explicit allowed-directory policy.
+
+### Existing queue findings remain open in the current blob
+
+The concurrency defect is still visible at `core/queue_manager.py:470–487`: the capacity condition is checked by the outer `while`, then the inner loop schedules every non-paused queued task without rechecking `len(_active) < max_concurrent`. The new features did not close SM-01. The task runner remains at lines 489 onward; completion-driven redispatch still requires a regression test proving the next queued task starts without another user action. `clear_all()` and `shutdown()` remain at lines 619 and 707 respectively; retain the previous SM-03/SM-04 remediation requirements until cancellation and engine/session closure are proven.
+
+### Additional RPC protocol hardening
+
+The hand-written HTTP/RPC adapter caps POST bodies at 4 MiB (101–104), but does not validate that JSON-RPC `params` is an array or that the request version is exactly `2.0` before coercing params with `list(...)` (181–183). Add schema/arity checks, bounded batch length, consistent JSON-RPC error codes, and tests for malformed JSON, oversized batches, invalid content lengths and unsupported HTTP methods. This is a protocol robustness item, not evidence of remote code execution.
+
+### Prior findings status
+
+SM-01 through SM-06 are **not marked fixed** by this update. Current queue-manager changes retain the concurrency issue; no evidence in the new commit establishes atomic persistence, active-work cancellation, or deterministic engine shutdown. No test suite was run as part of this documentation update.
