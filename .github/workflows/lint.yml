@@ -60,4 +60,4 @@ jobs:
 
       - name: Run Mypy
         run: |
-          python -m mypy .
+          python -m mypy --no-incremental --cache-dir=/dev/null .

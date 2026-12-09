@@ -1640,7 +1640,8 @@ class DownloadEngine:
                 s.complete = False
             task.downloaded = 0
 
-        fd = os.open(final_path, os.O_RDWR | os.O_CREAT, 0o666)
+        open_flags = os.O_RDWR | os.O_CREAT | int(getattr(os, "O_BINARY", 0))
+        fd = os.open(final_path, open_flags, 0o666)
         write_lock = threading.Lock()
         try:
             if task.total_size > 0:

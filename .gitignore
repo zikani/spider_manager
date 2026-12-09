@@ -11,7 +11,8 @@ venv/
 config/user_settings.json
 verify_integration.py
 check_queue.py
-.pytest_cache
+.pytest_cache/
+.mypy_cache/
 .coverage
 coverage.xml
 nul
