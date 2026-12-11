@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
@@ -12,7 +15,13 @@ import pytest
 
 from config.constants import DownloadState
 from core.aria2_rpc import Aria2RPCServer, is_strong_rpc_secret
-from core.download_engine import DownloadEngine, DownloadSegment, DownloadTask, StreamSegment
+from core.download_engine import (
+    DownloadEngine,
+    DownloadSegment,
+    DownloadTask,
+    RangeResumeError,
+    StreamSegment,
+)
 from core.queue_manager import QueueManager
 from main import run_app_shutdown
 from utils import persistence
@@ -748,3 +757,221 @@ class TestSM07AndRPCHardening:
         finally:
             await rpc.stop()
             await q.shutdown()
+
+
+class TestSM09Http416Handling:
+    """SM-09: HTTP 416 is checked before raise_for_status() and validated against representation."""
+
+    @pytest.mark.asyncio
+    async def test_416_fully_downloaded_segment_completes(self, tmp_path):
+        total = 4096
+
+        class _Handler416(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{total}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = HTTPServer(("127.0.0.1", 0), _Handler416)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            host, port = srv.server_address
+            url = f"http://{host}:{port}/done.bin"
+            engine = DownloadEngine(segments=1)
+            session = await engine._get_session()
+
+            # Zero-merge tail segment already at exact expected size
+            zm_path = tmp_path / "zm_done.bin"
+            zm_path.write_bytes(b"A" * total)
+            seg_zm = DownloadSegment(index=0, start=0, end=total - 1, downloaded=total)
+            task_zm = DownloadTask(
+                id="sm09-zm-done",
+                url=url,
+                filename="zm_done.bin",
+                save_path=str(tmp_path),
+                total_size=total,
+                segments=[seg_zm],
+            )
+            fd = os.open(zm_path, os.O_RDWR | int(getattr(os, "O_BINARY", 0)))
+            try:
+                await engine._download_segment_offset(
+                    session, task_zm, seg_zm, fd, threading.Lock()
+                )
+            finally:
+                os.close(fd)
+            assert seg_zm.complete is True
+
+            # Direct .part segment already at exact expected size
+            part_path = tmp_path / "dir_done.part0"
+            part_path.write_bytes(b"B" * total)
+            seg_dir = DownloadSegment(
+                index=0,
+                start=0,
+                end=total - 1,
+                downloaded=total,
+                temp_path=str(part_path),
+            )
+            task_dir = DownloadTask(
+                id="sm09-dir-done",
+                url=url,
+                filename="dir_done.bin",
+                save_path=str(tmp_path),
+                total_size=total,
+                segments=[seg_dir],
+            )
+            await engine._download_segment(session, task_dir, seg_dir)
+            assert seg_dir.complete is True
+            await engine.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    @pytest.mark.asyncio
+    async def test_416_stale_oversized_offset_raises_structured_error(self, tmp_path):
+        remote_size = 2048
+
+        class _Handler416Small(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{remote_size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = HTTPServer(("127.0.0.1", 0), _Handler416Small)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            host, port = srv.server_address
+            url = f"http://{host}:{port}/oversize.bin"
+            engine = DownloadEngine(segments=1)
+            session = await engine._get_session()
+
+            # Case 1: seg.downloaded > seg.expected_bytes on zero-merge path
+            zm_path = tmp_path / "zm_over.bin"
+            zm_path.write_bytes(b"X" * 4096)
+            seg_over = DownloadSegment(index=0, start=0, end=2047, downloaded=3000)
+            task_over = DownloadTask(
+                id="sm09-over",
+                url=url,
+                filename="zm_over.bin",
+                save_path=str(tmp_path),
+                total_size=2048,
+                segments=[seg_over],
+            )
+            fd = os.open(zm_path, os.O_RDWR | int(getattr(os, "O_BINARY", 0)))
+            try:
+                with pytest.raises(RangeResumeError) as exc_info:
+                    await engine._download_segment_offset(
+                        session, task_over, seg_over, fd, threading.Lock()
+                    )
+                assert exc_info.value.reason == "oversized_offset"
+                assert seg_over.complete is False
+            finally:
+                os.close(fd)
+
+            # Case 2: 416 response shows remote_size < range_start (end=0 unknown size)
+            seg_unbounded = DownloadSegment(index=0, start=0, end=0, downloaded=4096)
+            task_unbounded = DownloadTask(
+                id="sm09-over-416",
+                url=url,
+                filename="oversize.bin",
+                save_path=str(tmp_path),
+                total_size=0,
+                segments=[seg_unbounded],
+            )
+            with pytest.raises(RangeResumeError) as exc_info2:
+                engine._validate_http_416(
+                    task_unbounded,
+                    seg_unbounded,
+                    4096,
+                    {"Content-Range": f"bytes */{remote_size}"},
+                )
+            assert exc_info2.value.reason == "oversized_offset"
+            assert seg_unbounded.complete is False
+
+            # Case 3: oversized .part file in _download_segment
+            part_over = tmp_path / "over.part0"
+            part_over.write_bytes(b"Z" * 3000)
+            seg_part = DownloadSegment(
+                index=0, start=0, end=2047, downloaded=0, temp_path=str(part_over)
+            )
+            task_part = DownloadTask(
+                id="sm09-part-over",
+                url=url,
+                filename="over.bin",
+                save_path=str(tmp_path),
+                total_size=2048,
+                segments=[seg_part],
+            )
+            with pytest.raises(RangeResumeError) as exc_info3:
+                await engine._download_segment(session, task_part, seg_part)
+            assert exc_info3.value.reason == "oversized_offset"
+            assert seg_part.complete is False
+            await engine.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()
+
+    @pytest.mark.asyncio
+    async def test_416_changed_remote_file_raises_structured_error(self, tmp_path):
+        old_total = 4096
+        new_remote_total = 1024
+
+        class _HandlerChanged(BaseHTTPRequestHandler):
+            def log_message(self, format, *args):
+                return
+
+            def do_GET(self):
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{new_remote_total}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        srv = HTTPServer(("127.0.0.1", 0), _HandlerChanged)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            host, port = srv.server_address
+            url = f"http://{host}:{port}/changed.bin"
+            engine = DownloadEngine(segments=1)
+            session = await engine._get_session()
+
+            zm_path = tmp_path / "changed.bin"
+            zm_path.write_bytes(b"C" * old_total)
+            seg = DownloadSegment(index=0, start=0, end=old_total - 1, downloaded=2048)
+            task = DownloadTask(
+                id="sm09-changed",
+                url=url,
+                filename="changed.bin",
+                save_path=str(tmp_path),
+                total_size=old_total,
+                segments=[seg],
+            )
+            fd = os.open(zm_path, os.O_RDWR | int(getattr(os, "O_BINARY", 0)))
+            try:
+                with pytest.raises(RangeResumeError) as exc_info:
+                    await engine._download_segment_offset(session, task, seg, fd, threading.Lock())
+                assert exc_info.value.reason == "remote_file_changed"
+                assert exc_info.value.remote_total_size == new_remote_total
+                assert seg.complete is False
+            finally:
+                os.close(fd)
+
+            # Also verify incomplete segment with 416 and no Content-Range is rejected
+            seg_no_hdr = DownloadSegment(index=0, start=0, end=old_total - 1, downloaded=512)
+            with pytest.raises(RangeResumeError) as exc_info2:
+                engine._validate_http_416(task, seg_no_hdr, 512, {})
+            assert exc_info2.value.reason == "unsatisfiable_incomplete_range"
+            assert seg_no_hdr.complete is False
+            await engine.close()
+        finally:
+            srv.shutdown()
+            srv.server_close()

@@ -56,6 +56,7 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -121,6 +122,31 @@ HLS_SEGMENT_TIMEOUT = 30.0
 FFMPEG_TIMEOUT = 3_600
 MAX_HLS_VARIANTS = 32
 PROBE_FALLBACK_BYTES = 16_384
+
+
+class RangeResumeError(RuntimeError):
+    """Structured error raised when HTTP 416 or range validation detects stale offset or changed file."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        reason: str,
+        status: int = 416,
+        seg_index: int = 0,
+        local_offset: int = 0,
+        expected_bytes: int = 0,
+        task_total_size: int = 0,
+        remote_total_size: int | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.reason = reason
+        self.status = status
+        self.seg_index = seg_index
+        self.local_offset = local_offset
+        self.expected_bytes = expected_bytes
+        self.task_total_size = task_total_size
+        self.remote_total_size = remote_total_size
 
 
 @dataclass
@@ -1729,6 +1755,125 @@ class DownloadEngine:
                     raise OSError("Short write")
                 written += n
 
+    @staticmethod
+    def _parse_content_range_total(headers: Mapping[str, Any] | None) -> int | None:
+        """Extract total entity length from an HTTP Content-Range header (e.g. 'bytes */1024')."""
+        if not headers:
+            return None
+        raw = ""
+        for k, v in headers.items():
+            if str(k).lower() == "content-range":
+                raw = str(v or "")
+                break
+        if not raw:
+            return None
+        match = re.search(r"bytes\s+(?:\*/|\d+-\d+/)(\d+)", raw, re.IGNORECASE)
+        if not match:
+            return None
+        try:
+            return int(match.group(1))
+        except (TypeError, ValueError):
+            return None
+
+    @classmethod
+    def _validate_http_416(
+        cls,
+        task: DownloadTask,
+        seg: DownloadSegment,
+        already: int,
+        resp_headers: Mapping[str, Any] | None = None,
+    ) -> None:
+        """
+        Validate HTTP 416 (Range Not Satisfiable) before marking a segment complete.
+
+        Only treats 416 as completion when the local byte state matches the expected
+        segment bounds and the server's Content-Range representation (when present).
+        Raises a structured RangeResumeError for oversized offsets, changed remote files,
+        or unsatisfiable incomplete ranges.
+        """
+        expected = seg.expected_bytes
+        range_start = seg.start + already
+        task_total = int(task.total_size or 0)
+        remote_total = cls._parse_content_range_total(resp_headers)
+
+        if expected > 0 and already > expected:
+            raise RangeResumeError(
+                f"Stale oversized offset for segment {seg.index} of {task.filename}: "
+                f"local={already:,} B exceeds expected={expected:,} B",
+                reason="oversized_offset",
+                seg_index=seg.index,
+                local_offset=already,
+                expected_bytes=expected,
+                task_total_size=task_total,
+                remote_total_size=remote_total,
+            )
+
+        if remote_total is not None:
+            if task_total > 0 and remote_total != task_total:
+                raise RangeResumeError(
+                    f"Remote file changed for {task.filename}: expected {task_total:,} B, "
+                    f"server reports {remote_total:,} B",
+                    reason="remote_file_changed",
+                    seg_index=seg.index,
+                    local_offset=already,
+                    expected_bytes=expected,
+                    task_total_size=task_total,
+                    remote_total_size=remote_total,
+                )
+            if range_start > remote_total:
+                raise RangeResumeError(
+                    f"Stale oversized offset for segment {seg.index} of {task.filename}: "
+                    f"offset={range_start:,} exceeds remote size={remote_total:,} B",
+                    reason="oversized_offset",
+                    seg_index=seg.index,
+                    local_offset=already,
+                    expected_bytes=expected,
+                    task_total_size=task_total,
+                    remote_total_size=remote_total,
+                )
+            if expected > 0 and already < expected:
+                raise RangeResumeError(
+                    f"Remote file changed or truncated for {task.filename} "
+                    f"(segment {seg.index}: {already:,}/{expected:,} B downloaded, "
+                    f"server size {remote_total:,} B)",
+                    reason="remote_file_changed",
+                    seg_index=seg.index,
+                    local_offset=already,
+                    expected_bytes=expected,
+                    task_total_size=task_total,
+                    remote_total_size=remote_total,
+                )
+            if expected == 0:
+                if already == remote_total:
+                    if task_total == 0:
+                        task.total_size = remote_total
+                    return
+                raise RangeResumeError(
+                    f"Unsatisfiable range at offset {range_start:,} for {task.filename} "
+                    f"(server size {remote_total:,} B)",
+                    reason="range_mismatch",
+                    seg_index=seg.index,
+                    local_offset=already,
+                    expected_bytes=expected,
+                    task_total_size=task_total,
+                    remote_total_size=remote_total,
+                )
+            return
+
+        if expected > 0 and already == expected:
+            return
+
+        raise RangeResumeError(
+            f"HTTP 416 Range Not Satisfiable at offset {range_start:,} for {task.filename} "
+            f"(local {already:,} B, expected {expected:,} B)",
+            reason="unsatisfiable_incomplete_range",
+            seg_index=seg.index,
+            local_offset=already,
+            expected_bytes=expected,
+            task_total_size=task_total,
+            remote_total_size=None,
+        )
+
     async def _download_segment_offset(
         self,
         session: aiohttp.ClientSession,
@@ -1745,21 +1890,73 @@ class DownloadEngine:
             return
 
         already = max(0, int(seg.downloaded or 0))
+        expected = seg.expected_bytes
+        if expected > 0 and already > expected:
+            raise RangeResumeError(
+                f"Stale oversized offset for segment {seg.index} of {task.filename}: "
+                f"local={already:,} B exceeds expected={expected:,} B",
+                reason="oversized_offset",
+                seg_index=seg.index,
+                local_offset=already,
+                expected_bytes=expected,
+                task_total_size=int(task.total_size or 0),
+            )
+
         headers = dict(task.headers)
+        verifying_eof = False
         if seg.end > 0:
             range_start = seg.start + already
             if range_start > seg.end:
-                seg.complete = True
-                return
-            headers["Range"] = f"bytes={range_start}-{seg.end}"
+                if task.total_size > 0 and seg.end + 1 < task.total_size:
+                    seg.complete = True
+                    return
+                headers["Range"] = f"bytes={range_start}-"
+                verifying_eof = True
+            else:
+                headers["Range"] = f"bytes={range_start}-{seg.end}"
 
         proxy = current_proxy()
 
         for attempt in range(DEFAULT_RETRY_COUNT):
             try:
                 async with session.get(task.url, headers=headers, proxy=proxy) as resp:
-                    resp.raise_for_status()
                     if resp.status == 416:
+                        self._validate_http_416(task, seg, already, resp.headers)
+                        seg.complete = True
+                        return
+                    resp.raise_for_status()
+
+                    if verifying_eof:
+                        remote_total = self._parse_content_range_total(resp.headers)
+                        if resp.status == 206 or (
+                            remote_total is not None
+                            and task.total_size > 0
+                            and remote_total != task.total_size
+                        ):
+                            raise RangeResumeError(
+                                f"Remote file changed for {task.filename}: expected "
+                                f"{task.total_size:,} B, server reports {remote_total or 'larger'}",
+                                reason="remote_file_changed",
+                                status=resp.status,
+                                seg_index=seg.index,
+                                local_offset=already,
+                                expected_bytes=expected,
+                                task_total_size=int(task.total_size or 0),
+                                remote_total_size=remote_total,
+                            )
+                        cl = int(resp.headers.get("Content-Length") or 0)
+                        if task.total_size > 0 and cl > 0 and cl != task.total_size:
+                            raise RangeResumeError(
+                                f"Remote file changed for {task.filename}: expected "
+                                f"{task.total_size:,} B, server reports {cl:,} B",
+                                reason="remote_file_changed",
+                                status=resp.status,
+                                seg_index=seg.index,
+                                local_offset=already,
+                                expected_bytes=expected,
+                                task_total_size=int(task.total_size or 0),
+                                remote_total_size=cl,
+                            )
                         seg.complete = True
                         return
 
@@ -1795,7 +1992,7 @@ class DownloadEngine:
                 if seg.expected_bytes == 0 or seg.downloaded >= seg.expected_bytes:
                     seg.complete = True
                 return
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, RangeResumeError):
                 raise
             except aiohttp.ClientResponseError as e:
                 if e.status in (403, 404, 410):
@@ -1824,17 +2021,39 @@ class DownloadEngine:
 
         os.makedirs(os.path.dirname(seg.temp_path) or ".", exist_ok=True)
 
-        already = 0
-        if os.path.exists(seg.temp_path):
-            already = os.path.getsize(seg.temp_path)
-            if already > 0:
-                seg.downloaded = already
-                task.downloaded = max(0, task.downloaded)
+        already = (
+            os.path.getsize(seg.temp_path)
+            if os.path.exists(seg.temp_path)
+            else max(0, int(seg.downloaded or 0))
+        )
+        if already > 0:
+            seg.downloaded = already
+            task.downloaded = max(0, task.downloaded)
+
+        expected = seg.expected_bytes
+        if expected > 0 and already > expected:
+            raise RangeResumeError(
+                f"Stale oversized offset for segment {seg.index} of {task.filename}: "
+                f"local={already:,} B exceeds expected={expected:,} B",
+                reason="oversized_offset",
+                seg_index=seg.index,
+                local_offset=already,
+                expected_bytes=expected,
+                task_total_size=int(task.total_size or 0),
+            )
 
         headers = dict(task.headers)
+        verifying_eof = False
         if seg.end > 0:
             range_start = seg.start + already
-            headers["Range"] = f"bytes={range_start}-{seg.end}"
+            if range_start > seg.end:
+                if task.total_size > 0 and seg.end + 1 < task.total_size:
+                    seg.complete = True
+                    return
+                headers["Range"] = f"bytes={range_start}-"
+                verifying_eof = True
+            else:
+                headers["Range"] = f"bytes={range_start}-{seg.end}"
 
         proxy = current_proxy()
 
@@ -1859,9 +2078,7 @@ class DownloadEngine:
                     already=already,
                 )
                 return
-            except WreqPermanentError:
-                raise
-            except asyncio.CancelledError:
+            except (WreqPermanentError, RangeResumeError, asyncio.CancelledError):
                 raise
             except Exception as wreq_err:
                 log.debug(
@@ -1873,9 +2090,43 @@ class DownloadEngine:
         for attempt in range(DEFAULT_RETRY_COUNT):
             try:
                 async with session.get(task.url, headers=headers, proxy=proxy) as resp:
+                    if resp.status == 416:
+                        self._validate_http_416(task, seg, already, resp.headers)
+                        seg.complete = True
+                        return
                     resp.raise_for_status()
 
-                    if resp.status == 416:
+                    if verifying_eof:
+                        remote_total = self._parse_content_range_total(resp.headers)
+                        if resp.status == 206 or (
+                            remote_total is not None
+                            and task.total_size > 0
+                            and remote_total != task.total_size
+                        ):
+                            raise RangeResumeError(
+                                f"Remote file changed for {task.filename}: expected "
+                                f"{task.total_size:,} B, server reports {remote_total or 'larger'}",
+                                reason="remote_file_changed",
+                                status=resp.status,
+                                seg_index=seg.index,
+                                local_offset=already,
+                                expected_bytes=expected,
+                                task_total_size=int(task.total_size or 0),
+                                remote_total_size=remote_total,
+                            )
+                        cl = int(resp.headers.get("Content-Length") or 0)
+                        if task.total_size > 0 and cl > 0 and cl != task.total_size:
+                            raise RangeResumeError(
+                                f"Remote file changed for {task.filename}: expected "
+                                f"{task.total_size:,} B, server reports {cl:,} B",
+                                reason="remote_file_changed",
+                                status=resp.status,
+                                seg_index=seg.index,
+                                local_offset=already,
+                                expected_bytes=expected,
+                                task_total_size=int(task.total_size or 0),
+                                remote_total_size=cl,
+                            )
                         seg.complete = True
                         return
 
@@ -1905,7 +2156,7 @@ class DownloadEngine:
                     seg.complete = True
                 return
 
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, RangeResumeError):
                 raise
             except aiohttp.ClientResponseError as e:
                 if e.status in (403, 429) and WREQ_AVAILABLE and wreq_stream_download is not None:
@@ -2003,6 +2254,7 @@ class DownloadEngine:
             )
 
         if status == 416:
+            self._validate_http_416(task, seg, already, _resp_hdrs or {})
             seg.complete = True
             return status
         if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
@@ -3156,10 +3408,11 @@ class DownloadEngine:
             else:
                 session = await self._get_session()
                 async with session.get(url, headers=seg_headers, proxy=proxy) as resp:
-                    resp.raise_for_status()
                     if resp.status == 416:
+                        self._validate_http_416(task, seg, already, resp.headers)
                         seg.complete = True
                         return
+                    resp.raise_for_status()
                     self._note_range_response(
                         range_state, seg.index, resp.status, "Range" in seg_headers
                     )
