@@ -85,41 +85,6 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  build-macos:
-    name: Build macOS (Nuitka + DMG)
-    runs-on: macos-latest
-
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
-
-      - name: Install dependencies & Nuitka
-        run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install -r requirements.txt
-          python3 -m pip install nuitka ordered-set Pillow imageio
-
-      - name: Compile with Nuitka & Create DMG
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          python3 scripts/deploy.py --platform darwin --package --clean
-
-      - name: Upload macOS artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: SpiderManager-macOS-${{ github.sha }}
-          path: dist/*.dmg
-          if-no-files-found: error
-          retention-days: 30
-
   build-linux:
     name: Build Linux (Nuitka + deb/AppImage/tar.xz)
     runs-on: ubuntu-latest

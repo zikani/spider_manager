@@ -106,38 +106,6 @@ jobs:
             dist/*-Setup.exe
             dist/*-Portable.zip
 
-  build-macos:
-    needs: prepare
-    name: Build macOS DMG (Nuitka)
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.prepare.outputs.tag }}
-
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-          cache: pip
-          cache-dependency-path: requirements.txt
-
-      - name: Install dependencies & Nuitka
-        run: |
-          python3 -m pip install --upgrade pip
-          python3 -m pip install -r requirements.txt
-          python3 -m pip install nuitka ordered-set Pillow imageio
-
-      - name: Compile & Build DMG
-        env:
-          QT_QPA_PLATFORM: offscreen
-        run: |
-          python3 scripts/deploy.py --platform darwin --version "${{ needs.prepare.outputs.version }}" --package --clean
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-macos
-          path: dist/*.dmg
-
   build-linux:
     needs: prepare
     name: Build Linux Packages (Nuitka + deb/tar.xz)
@@ -176,7 +144,7 @@ jobs:
             dist/*.deb
 
   publish:
-    needs: [prepare, build-windows, build-macos, build-linux]
+    needs: [prepare, build-windows, build-linux]
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     steps:
