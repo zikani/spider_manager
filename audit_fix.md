@@ -285,3 +285,50 @@ The extension correctly notes that a blob: URL is scoped to its creating browser
 - Public GitHub raw URLs may already work as ordinary HTTP downloads. The gap is GitHub web-page URL resolution, authenticated private resources, release semantics and Git LFS—not a claim that every GitHub URL fails.
 - Cookie capture is not proof that a site's authenticated file flow is supported. Cookies are scoped credentials and must not be indiscriminately copied between origins.
 - This is a static source audit only. No production code was modified, no authenticated downloads were attempted, and no test suite was run. Findings should be closed only after the required regression/integration tests pass.
+
+
+## Architecture clarification — support document/file platforms generally (13 Dec 2026)
+
+The remediation target is **not** a ChatGPT-only or GitHub-only downloader. SM-11 and SM-12 are concrete examples that exposed a broader architectural gap. The product requirement is to download files from arbitrary compatible websites and document/file platforms, including platforms not yet known when Spider Manager is released.
+
+### SM-15 — No provider-neutral file acquisition and resolution layer
+**Severity: Critical (architecture / extensibility)**  
+**Scope:** Cross-cutting; extension → native host → UI → provider resolution → download engine → persistence.
+
+The current path largely treats a user-supplied URL as the final resource URL, then validates its scheme and passes it to a protocol/download handler. That works for ordinary direct HTTP(S)/FTP links, but a document/file platform may provide a web-page URL, an authenticated browser resource, a signed/redirecting URL, a repository/file-view URL, a generated browser blob, or an export operation that must first be requested. These are different acquisition mechanisms and cannot all be solved by rewriting a URL or adding a site hostname to an allowlist.
+
+**Required architectural fix:** Introduce a provider-neutral acquisition pipeline with a registry of optional site/platform adapters. The generic pipeline must remain useful without a dedicated adapter; adapters extend it for platforms that need special resolution or an authorized API/session.
+
+Recommended stages and contracts:
+
+1. **Input classifier:** Identify the input kind without assuming it is a final file URL: direct URL, HTML/document page, browser download event, browser blob, platform share/view link, repository/archive/release link, local file, or unsupported internal reference. Keep the original URL and provenance.
+2. **Generic resolver:** For ordinary HTTP(S), inspect redirects, response status, Content-Disposition, MIME type, content length and a bounded response signature. Distinguish a real file response from an HTML login page, preview page, error page or repository directory. Never mark an HTML response as the requested document merely because the HTTP status is 200.
+3. **Provider adapter registry:** Define a stable interface such as can_handle(input, context), resolve(input, context), list_files(...) where applicable, and open_download(...)/stream_to_sink(...). An adapter returns a normalized acquisition result: final resource or stream, safe filename, expected size/hash when available, MIME, origin/redirect policy, required auth scope, expiry, and cleanup/cancel operation. Register adapters by capability/provider identifier, not scattered hostname conditionals.
+4. **Browser-session bridge:** For resources the logged-in browser can access, request a user-authorized download through the originating tab/session or pass a short-lived, origin-scoped authorization context. Do not export all browser cookies to the native app or reuse credentials across origins. If a platform uses a browser-generated blob, transfer bytes in bounded chunks with backpressure, cancellation and integrity verification.
+5. **Authenticated API adapters:** Where a platform requires an API/export workflow, use its documented API or user-authorized integration. Ask for least-privilege authorization, handle token expiry/revocation/rate limits and never bypass paywalls, permissions, access controls or service restrictions. Do not assume a copied page URL grants access.
+6. **Unified transfer engine:** Once an adapter has produced a real byte stream or authorized resource URL, route it through the same queue, segmented/resumable transfer, checksum, retry, progress, destination and history mechanisms. Preserve request context only for the resource origin and re-evaluate credentials on every redirect.
+7. **Failure taxonomy and UX:** Report actionable categories such as unsupported link type, sign-in required, permission denied, expired share link, export required, rate limited, provider unavailable, HTML instead of file, unsupported blob size and network failure. Retry only transient failures; do not endlessly retry authorization or unsupported-input errors.
+8. **Safe extension model:** Make adapters independently testable and versioned. A platform without a dedicated adapter should still work when it exposes a normal direct file URL or a browser download event. If it requires a proprietary export/API flow, report that a compatible adapter or authorized connector is needed rather than pretending universal support is already present.
+
+**Coverage target:** Common direct-download hosts and document/file workflows should work through the generic path where possible. Dedicated adapters should be added for platforms whose link formats or export/authentication flows require them. Examples include cloud-drive/share links, online document editors/export endpoints, code/repository hosting, learning/document portals, webmail attachment downloads, and generated browser downloads. These are capability categories, not a promise that every vendor or private resource works without authorization.
+
+**Required generic regression matrix:**
+- Direct PDF/DOCX/XLSX/PPTX/CSV/TXT/JSON/ZIP and unknown-extension downloads.
+- Content-Disposition filenames (including UTF-8), MIME mismatch, missing MIME, chunked/unknown length and large files.
+- Redirect chains, signed/expiring URLs, cross-origin redirects and credential stripping.
+- Public and authenticated resources; logged-out, expired-token, revoked-access and insufficient-permission cases.
+- HTML login/preview/error pages returned with HTTP 200; detect and report rather than saving them as the requested file.
+- Browser-managed downloads, browser blobs, tab closure, cancellation, interrupted transfer and integrity mismatch.
+- Provider adapters: match/no-match, malformed response, timeout, rate limit, cancellation, token expiry, and fallback to generic handling.
+- Verify the same queue/progress/resume/checksum/history behavior regardless of which adapter acquired the bytes.
+
+### Updated implementation priority
+
+1. **P0:** Build the provider-neutral acquisition contract and credential/origin isolation (SM-13, SM-15).
+2. **P1:** General browser download interception and generic response/file detection (SM-10).
+3. **P1:** Browser-session and bounded blob transfer support (SM-14).
+4. **P1:** Add initial reference adapters for GitHub and ChatGPT-compatible authorized file acquisition (SM-11, SM-12), using them to validate the adapter interface—not as the only supported providers.
+5. **P2:** Add further provider adapters based on actual user demand and platform API availability.
+6. Run the full generic regression matrix and provider-specific integration tests before closing any finding.
+
+**Acceptance criterion:** Adding support for a new platform that exposes a standard direct file response must not require a new provider adapter. Adding support for a platform with a proprietary link/export/authentication workflow should require only a new adapter implementing the documented contract, not changes throughout the queue or transfer engine.
