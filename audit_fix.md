@@ -189,3 +189,99 @@ The earlier transcript recorded a Windows failure in `test_zero_merge_direct_off
 The previous source finding in `_download_segment_offset()` remains applicable until the response handling is changed: `resp.raise_for_status()` occurs before the explicit `resp.status == 416` branch, so aiohttp raises before that branch can run. Validate remote representation and local offset before treating 416 as completion.
 
 **Disposition:** Latest CI is green and the browser-extension test fix is accepted. Do not treat the stale transcript as current CI status. SM-09 remains open; previous queue/persistence/RPC findings should be retained as open until their production implementations, not only targeted tests, are fully reconciled. No local test suite was run during this review.
+
+
+## Update — universal file-download compatibility audit (13 Dec 2026)
+
+**Scope:** Focused static review of the current main-branch browser interception, URL/protocol validation, extension-to-native messaging and intercepted-download routing. This is not a full review of every downloader, API client or remote service. No external downloads were attempted and no credentials or private resources were accessed.
+
+**Files reviewed:** core/protocol_handler.py; extension/background.js; extension/manifest.json; plugins/browser_extension.py; ui/main_window.py; core/download_engine.py.
+
+### SM-10 — Browser interception deliberately excludes ordinary document/archive downloads
+**Severity: High (feature gap; not a generic HTTP-engine limitation)**  
+**Location:** extension/background.js, chrome.downloads.onDeterminingFilename listener.
+
+The listener returns control to Chrome unless the URL/MIME/stream type is media-related: it checks video/audio MIME types, MEDIA_EXTENSIONS and detectStreamType(). Consequently, ordinary PDF, DOCX, XLSX, ZIP, JSON and text downloads are not handed to Spider Manager through this interception path. The downloads permission alone does not make every download eligible for takeover.
+
+**Impact:** Common non-media browser downloads continue in Chrome, despite the extension description mentioning direct files.
+
+**Required fix:** Add an explicit, configurable interception policy for ordinary downloads. Enable it only with user consent; retain allow/deny rules, MIME/size safeguards, duplicate/takeover-loop protection and a clear opt-out. Preserve media-specific routing. Do not silently intercept browser-internal, extension, data or unsupported schemes.
+
+**Required tests:** PDF, DOCX, XLSX, ZIP, JSON, TXT, unknown MIME with Content-Disposition filename, media MIME, extensionless URLs, redirects, duplicate events and user exclusions. Assert Chrome is cancelled only after Spider Manager accepts the item.
+
+### SM-11 — ChatGPT sandbox links are not ordinary network URLs
+**Severity: High (unsupported resource class; requires product/API boundary handling)**  
+**Locations:** core/protocol_handler.py::normalize_url; plugins/browser_extension.py URL-scheme allowlist; core/download_engine.py::validate_protocol.
+
+The normalizer accepts HTTP, HTTPS, FTP and FTPS plus torrent/magnet/eD2k/local torrent cases. The native-host handler independently allows HTTP(S), FTP(S), magnet, torrent and eD2k (plus recognized torrent sources). A ChatGPT sandbox:/mnt/data/... reference is a ChatGPT-managed sandbox identifier, not a public HTTP URL. It is rejected by the current scheme validation and cannot be resolved by adding it to the HTTP downloader.
+
+ChatGPT attachment links may instead be HTTPS URLs requiring an authenticated ChatGPT session, may be short-lived, or may use service-specific authorization. The reviewed paths contain no ChatGPT-specific attachment resolver or supported ChatGPT file API integration. A sandbox path itself is not converted into an accessible remote URL by copying it into Spider Manager.
+
+**Impact:** A copied sandbox path produces an unsupported-scheme failure. A private HTTPS attachment may produce an authorization failure. Retrying the same URL cannot fix missing resource mapping or session authorization.
+
+**Required fix:** Detect sandbox: and ChatGPT-internal file references early and return a clear, non-retryable explanation: the user must first export/save the file to a location Spider Manager can access, or use a documented authorized integration that supplies actual file bytes. For HTTPS attachment links, use only a supported authenticated flow with explicit consent. Do not scrape private endpoints, reuse unrelated cookies, bypass access controls or claim a sandbox path is downloadable over HTTP. If an official connector/API is added, isolate it behind a provider adapter and test token expiry, revocation and ownership.
+
+**Required tests:** sandbox:/mnt/data/example.pdf is rejected with a specific explanation and no network request; ordinary HTTPS downloads remain supported; expired/unauthorized attachment responses surface an authentication-required error rather than endless retries.
+
+### SM-12 — GitHub web URLs are accepted as HTTP URLs but are not resolved to file content
+**Severity: High (common URL-shape mismatch)**  
+**Locations:** core/protocol_handler.py::normalize_url; plugins/browser_extension.py native-host routing; ui/main_window.py::_handle_intercepted_download.
+
+The generic normalizer accepts an ordinary https://github.com/... URL. The reviewed code contains no GitHub-specific resolver that converts repository /blob/{ref}/{path} pages to raw.githubusercontent.com content URLs, distinguishes /tree/ directory pages from files, or resolves release assets and their redirects. A blob-page URL can therefore be downloaded as HTML rather than the intended file. A repository tree URL is a web page/directory view, not a single downloadable file.
+
+Private repository files and some release assets require authorization. Generic browser cookie/header capture is not a GitHub token/API integration; the reviewed route has no GitHub token acquisition, permission checks, API rate-limit handling or Git LFS object resolution. A Git LFS pointer may be saved as small pointer text instead of the referenced binary.
+
+**Impact:** GitHub downloads may appear successful while saving HTML or pointer text, or fail with 401/403/404 when authentication is required. Raw files, repository archives, release assets and LFS objects have different semantics.
+
+**Required fix:** Add an optional GitHub provider adapter:
+- Convert supported public /blob/{ref}/{path} URLs to the matching raw-content endpoint, preserving URL encoding and ref/path boundaries.
+- Treat /tree/ and repository landing pages as navigation, not direct files; offer an archive or file-selection workflow.
+- Resolve release assets through supported release metadata and follow redirects with safe filename/content-length handling.
+- Support private repositories only with a user-approved least-privilege token or explicitly authorized browser session. Never log tokens or persist secrets in task history.
+- Detect Git LFS pointer responses and resolve through the supported authenticated LFS flow, or clearly report unsupported LFS. Never present a pointer as the requested binary.
+- Handle API rate limits, 401/403, redirects, large assets and token revocation.
+
+**Required tests:** Public blob URL returns byte-identical raw content; encoded paths and branch names work; tree URL is not misreported as a file; release redirects retain filename; private repo without credentials fails clearly; valid least-privilege token works; expired token and rate-limit responses are classified; LFS pointer is resolved or explicitly reported.
+
+### SM-13 — Browser request context is incomplete and cookie merging needs origin isolation
+**Severity: High (authenticated-download reliability and credential safety)**  
+**Locations:** extension/background.js::sendToApp and getCookiesForUrl; plugins/browser_extension.py header assembly; ui/main_window.py::_on_intercepted_download_slot.
+
+The extension stores request headers by exact URL and later looks up only payload.url or the page/referrer URL. Redirects or related resource URLs can miss captured headers. Cookie lookup obtains cookies for the selected resource URL, then appends cookies from the page URL when those differ. The native host combines the resulting string into one Cookie header. This can send page-origin cookies to a different CDN/asset host, creating both credential-leak risk and incorrect authentication behavior. Cookie names can collide across domains/paths; flattening loses cookie scoping semantics.
+
+The reviewed route has no per-redirect origin policy that re-evaluates which credentials may be forwarded. The engine's default aiohttp session sets a default User-Agent; authenticated context must be explicitly and safely propagated for each relevant request, including manifests, segments and keys.
+
+**Impact:** Authenticated downloads can fail when headers are missed, while naive cookie merging can disclose unrelated session credentials to another host.
+
+**Required fix:** Preserve structured cookie records and send only cookies valid for the current request URL. Do not merge page-origin cookies into a different resource origin. Match request metadata using safe canonical URL keys and bounded redirect context. On every redirect, strip Authorization/Cookie headers across origins unless an explicit provider policy authorizes forwarding; re-evaluate cookies for the destination. Redact secrets from logs, persisted queue/history and errors.
+
+**Required tests:** Same-origin authenticated download succeeds; cross-origin CDN redirect receives no source-origin cookies/Authorization; domain/path cookies are selected correctly; duplicate cookie names do not collide; signed URLs preserve only safe headers; secrets are absent from logs and persisted history.
+
+### SM-14 — Blob URL fallback is not a general file-download fallback
+**Severity: High for blob-backed downloads; conditional**  
+**Locations:** extension/background.js::captureBlobUrl; plugins/browser_extension.py blob handling; ui/main_window.py::_handle_intercepted_download.
+
+The extension correctly notes that a blob: URL is scoped to its creating browser context and cannot be fetched by the native process. However, captureBlobUrl() does not transfer blob bytes; it forwards the page URL with fallbackYtdlp enabled and asks the native app to use yt-dlp. This may work for supported media sites where yt-dlp can independently extract media, but it cannot reproduce arbitrary generated documents, exports, images or application-created blobs. There is no native byte-stream fallback for large content.
+
+**Impact:** A browser-generated PDF/ZIP/CSV can fail even though the browser page can download it. Passing the page URL to yt-dlp is not equivalent to retrieving the original blob.
+
+**Required fix:** Implement bounded, chunked blob transfer from the originating tab to the native host for ordinary file blobs, with size limits, backpressure, cancellation, integrity hash and temporary-file cleanup. Keep yt-dlp as a media-specific fallback only when a supported extractor can resolve the page. For large blobs, use a resource-limited streaming protocol or return a clear unsupported-size error.
+
+**Required tests:** Small generated PDF/ZIP/CSV matches source bytes; large blob follows bounded streaming or returns a clear error; tab closure/cancel cleans temporary data; media fallback works only for supported extractors; malformed/oversized chunks are rejected.
+
+### Recommended remediation order
+
+1. **P0 — SM-13 credential isolation:** prevent cross-origin cookie/Authorization leakage before expanding authenticated downloads.
+2. **P1 — SM-10 generic browser downloads:** add user-controlled non-media interception.
+3. **P1 — SM-11 ChatGPT boundary:** detect unsupported sandbox identifiers and explain the limitation; integrate only through a supported authorized API/session.
+4. **P1 — SM-12 GitHub adapter:** distinguish raw files, archives, releases, private repositories and LFS.
+5. **P1 — SM-14 blob transfer:** support browser-generated non-media files instead of relying on yt-dlp.
+6. Add end-to-end tests across extension → native host → UI → queue → engine, including redirects and authentication failures.
+
+### Audit corrections and limitations
+
+- The extension's onDeterminingFilename listener explicitly intercepts media/stream URLs, not every ordinary browser download. This is an extension takeover-policy gap; it does not mean the HTTP engine cannot download a direct PDF/ZIP URL when manually supplied.
+- A ChatGPT sandbox: reference is not a remote HTTP resource. Adding the scheme to the allowlist would be incorrect without a supported resolver that can access the actual file bytes.
+- Public GitHub raw URLs may already work as ordinary HTTP downloads. The gap is GitHub web-page URL resolution, authenticated private resources, release semantics and Git LFS—not a claim that every GitHub URL fails.
+- Cookie capture is not proof that a site's authenticated file flow is supported. Cookies are scoped credentials and must not be indiscriminately copied between origins.
+- This is a static source audit only. No production code was modified, no authenticated downloads were attempted, and no test suite was run. Findings should be closed only after the required regression/integration tests pass.
