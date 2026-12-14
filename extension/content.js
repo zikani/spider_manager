@@ -25,12 +25,19 @@ let   floatingButton = null;
 let   floatingButtonTimeout = null;
 
 // ─── Constants ────────────────────────────────────────────────────────────────
-const SPIDER_STYLE_ID  = "spider-overlay-styles";
-const BTN_CLASS        = "spider-download-overlay-btn";
-const DROPDOWN_CLASS   = "spider-quality-dropdown";
-const HIDE_DELAY       = 3_000;
-const DROPDOWN_GAP     = 6;
-const VP_PAD           = 8;
+const SPIDER_STYLE_ID      = "spider-overlay-styles";
+const BTN_CLASS            = "spider-download-overlay-btn";
+const DROPDOWN_CLASS       = "spider-quality-dropdown";
+const HIDE_DELAY           = 3_000;
+const DROPDOWN_GAP         = 6;
+const VP_PAD               = 8;
+const BLOB_CHUNK_BYTES     = 256 * 1024;       // 256 KiB per chunk (base64 stays well under 512 KiB IPC cap)
+const BLOB_MAX_TOTAL_BYTES = 64 * 1024 * 1024; // 64 MiB ceiling
+const activeBlobTransfers  = new Map();        // transferId → { aborted: boolean }
+
+function isSandboxUrl(url = "") {
+    return String(url || "").trim().toLowerCase().startsWith("sandbox:");
+}
 
 // ─── Security helpers ─────────────────────────────────────────────────────────
 function escapeHTML(str) {
@@ -638,18 +645,193 @@ function focusItem(dropdown, dir) {
     items[(idx + dir + items.length) % items.length]?.focus();
 }
 
+// ─── Bounded Chunked Blob Transfer (SM-14) ────────────────────────────────────
+function arrayBufferToBase64(uint8) {
+    if (!uint8 || !uint8.length) return "";
+    let binary = "";
+    const step = 8192;
+    for (let i = 0; i < uint8.length; i += step) {
+        const slice = uint8.subarray(i, Math.min(i + step, uint8.length));
+        binary += String.fromCharCode.apply(null, slice);
+    }
+    return btoa(binary);
+}
+
+async function computeSha256Prefixed(buffer) {
+    try {
+        const subtle = globalThis.crypto?.subtle;
+        if (!subtle?.digest) return "";
+        const digest = await subtle.digest("SHA-256", buffer);
+        const bytes = new Uint8Array(digest);
+        let hex = "";
+        for (let i = 0; i < bytes.length; i++) {
+            hex += bytes[i].toString(16).padStart(2, "0");
+        }
+        return hex ? `sha256:${hex}` : "";
+    } catch {
+        return "";
+    }
+}
+
+function sendRuntimeAsync(msg) {
+    return new Promise((resolve) => {
+        try {
+            chrome.runtime.sendMessage(msg, (resp) => {
+                if (chrome.runtime?.lastError) {
+                    resolve({ ok: false, error: chrome.runtime.lastError.message || "runtime_error" });
+                } else {
+                    resolve(resp || { ok: true });
+                }
+            });
+        } catch (err) {
+            resolve({ ok: false, error: err?.message || "runtime_send_failed" });
+        }
+    });
+}
+
+function isMediaStreamingBlobContext(blobUrl = "") {
+    if (!blobUrl) return false;
+    if (blobManifestMap.has(blobUrl)) return true;
+    try {
+        const mediaEls = document.querySelectorAll?.("video, audio") || [];
+        for (const el of mediaEls) {
+            if ((el.currentSrc === blobUrl || el.src === blobUrl) && blobManifestMap.size > 0) {
+                return true;
+            }
+        }
+    } catch {}
+    return false;
+}
+
+async function transferBlobInChunks(blobUrl, opts = {}) {
+    if (!blobUrl || !String(blobUrl).trim().toLowerCase().startsWith("blob:")) {
+        return { ok: false, error: "invalid_blob_url", retryable: false };
+    }
+    if (isSandboxUrl(blobUrl)) {
+        return { ok: false, error: "sandbox_url_unsupported", retryable: false };
+    }
+
+    const transferId = opts.transferId || `blob-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+    const state = { aborted: false };
+    activeBlobTransfers.set(transferId, state);
+
+    let startSent = false;
+    try {
+        const res = await fetch(blobUrl, { credentials: "same-origin" });
+        if (!res.ok) {
+            return { ok: false, error: `blob_fetch_http_${res.status}`, retryable: false };
+        }
+        const blob = await res.blob();
+        const totalSize = Number(blob.size || 0);
+        if (totalSize > BLOB_MAX_TOTAL_BYTES) {
+            return {
+                ok: false,
+                error: "blob_too_large",
+                message: `Blob size (${totalSize} B) exceeds 64 MiB chunked transfer limit.`,
+                retryable: false,
+            };
+        }
+
+        const buffer = await blob.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const expectedChecksum = await computeSha256Prefixed(buffer);
+
+        if (state.aborted) {
+            return { ok: false, error: "blob_transfer_aborted", retryable: false };
+        }
+
+        const startResp = await sendRuntimeAsync({
+            type: "BLOB_TRANSFER_START",
+            transferId,
+            blobUrl,
+            filename: opts.filename || getSmartFilename(blobUrl, ""),
+            mime: opts.mime || blob.type || "application/octet-stream",
+            totalSize: bytes.byteLength,
+            pageUrl: window.location?.href || "",
+            pageTitle: extractPageTitle() || document.title || "",
+        });
+        if (!startResp?.ok) {
+            return { ok: false, error: startResp?.error || "blob_start_rejected", retryable: false };
+        }
+        startSent = true;
+
+        let seq = 0;
+        for (let offset = 0; offset < bytes.byteLength; offset += BLOB_CHUNK_BYTES) {
+            if (state.aborted) {
+                await sendRuntimeAsync({ type: "BLOB_TRANSFER_ABORT", transferId });
+                return { ok: false, error: "blob_transfer_aborted", retryable: false };
+            }
+            const chunk = bytes.subarray(offset, Math.min(offset + BLOB_CHUNK_BYTES, bytes.byteLength));
+            const chunkResp = await sendRuntimeAsync({
+                type: "BLOB_TRANSFER_CHUNK",
+                transferId,
+                seq,
+                dataB64: arrayBufferToBase64(chunk),
+                byteLength: chunk.byteLength,
+            });
+            if (!chunkResp?.ok) {
+                await sendRuntimeAsync({ type: "BLOB_TRANSFER_ABORT", transferId });
+                return { ok: false, error: chunkResp?.error || "blob_chunk_rejected", retryable: false };
+            }
+            seq++;
+        }
+
+        // Handle 0-byte empty blob cleanly
+        const finishResp = await sendRuntimeAsync({
+            type: "BLOB_TRANSFER_END",
+            transferId,
+            sha256: expectedChecksum,
+            totalSize: bytes.byteLength,
+            chunkCount: seq,
+        });
+        return finishResp;
+    } catch (err) {
+        if (startSent) {
+            await sendRuntimeAsync({ type: "BLOB_TRANSFER_ABORT", transferId }).catch(() => {});
+        }
+        return { ok: false, error: err?.message || "blob_transfer_failed", retryable: false };
+    } finally {
+        activeBlobTransfers.delete(transferId);
+    }
+}
+
+function abortActiveBlobTransfers() {
+    for (const [transferId, state] of activeBlobTransfers.entries()) {
+        state.aborted = true;
+        try {
+            chrome.runtime.sendMessage({ type: "BLOB_TRANSFER_ABORT", transferId }, () => {});
+        } catch {}
+    }
+}
+try {
+    window?.addEventListener?.("pagehide", abortActiveBlobTransfers);
+    window?.addEventListener?.("beforeunload", abortActiveBlobTransfers);
+} catch {}
+
 // ─── Download helpers ─────────────────────────────────────────────────────────
 function downloadUrl(streamUrl, originalUrl, streamType) {
     let url = streamUrl;
+    if (isSandboxUrl(url)) {
+        console.warn("[Spider] Ignoring sandbox: link (internal container path):", url);
+        return;
+    }
 
     // If blob URL and we have a real manifest mapping, use that
     if (url?.startsWith("blob:") && blobManifestMap.has(url)) {
         url = blobManifestMap.get(url);
     }
 
-    // Blob with no mapping — fall back to page URL (yt-dlp will handle it)
-    if (!url || url.startsWith("blob:")) {
-        console.log("[Spider] Blob URL with no manifest — using page URL for yt-dlp");
+    // Non-media blob URLs transfer cleanly via bounded chunked IPC rather than yt-dlp(pageUrl)
+    if (url && url.startsWith("blob:")) {
+        if (isMediaStreamingBlobContext(url)) {
+            console.log("[Spider] Streaming media blob — using page URL for yt-dlp");
+            url = window.location.href;
+        } else {
+            transferBlobInChunks(url, { filename: getSmartFilename(url, streamType) });
+            return;
+        }
+    }
+    if (!url) {
         url = window.location.href;
     }
 
@@ -1383,6 +1565,13 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             } catch (err) {
                 sendResponse({ ok: false, error: err?.message || "fetch failed" });
             }
+        })();
+        return true;
+    }
+    if (msg.type === "TRANSFER_BLOB_CHUNKED" && msg.blobUrl) {
+        (async () => {
+            const result = await transferBlobInChunks(msg.blobUrl, msg);
+            sendResponse(result);
         })();
         return true;
     }

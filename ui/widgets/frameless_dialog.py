@@ -173,6 +173,8 @@ class FramelessDialog(QDialog):
 class FramelessMessageBox(FramelessDialog):
     """Modern frameless replacement for QMessageBox prompts."""
 
+    StandardButton = QMessageBox.StandardButton
+
     def __init__(
         self,
         parent=None,

@@ -648,6 +648,16 @@ def set_zero_merge_direct(enabled: bool) -> None:
     _settings().setValue("zero_merge_direct", bool(enabled))
 
 
+def get_github_adapter_enabled() -> bool:
+    """Whether the GitHub web/release/LFS provider adapter is enabled."""
+    return _parse_bool(_settings().value("github_adapter_enabled", True), default=True)
+
+
+def set_github_adapter_enabled(enabled: bool) -> None:
+    """Enable or disable the optional GitHub provider adapter."""
+    _settings().setValue("github_adapter_enabled", bool(enabled))
+
+
 def get_settings() -> dict:
     """Get all settings as a dictionary for plugin compatibility."""
     return {
@@ -679,4 +689,5 @@ def get_settings() -> dict:
         "aria2_rpc_allowed_origins": get_aria2_rpc_allowed_origins(),
         "ed2k_web_gateway": get_ed2k_web_gateway(),
         "zero_merge_direct": get_zero_merge_direct(),
+        "github_adapter_enabled": get_github_adapter_enabled(),
     }

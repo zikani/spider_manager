@@ -18,6 +18,7 @@ from dataclasses import dataclass, asdict
 from enum import Enum
 
 from utils.logger import get_logger
+from utils.security import redact_headers, redact_text, redact_url
 from config.settings import get_download_directory
 
 log = get_logger(__name__)
@@ -199,6 +200,10 @@ class HistoryManager:
         Args:
             entry: HistoryEntry to add
         """
+        safe_url = redact_url(entry.url)
+        safe_referrer = redact_url(entry.referrer)
+        safe_error = redact_text(entry.error)
+        safe_headers = redact_headers(entry.headers)
         await self._ensure_initialized()
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute(
@@ -212,7 +217,7 @@ class HistoryManager:
             """,
                 (
                     entry.id,
-                    entry.url,
+                    safe_url,
                     entry.filename,
                     entry.save_path,
                     entry.total_size,
@@ -223,14 +228,14 @@ class HistoryManager:
                     entry.speed,
                     entry.peak_speed,
                     entry.eta,
-                    entry.error,
+                    safe_error,
                     entry.retry_count,
                     entry.created_at,
                     entry.started_at,
                     entry.completed_at,
                     json.dumps(entry.tags),
-                    entry.referrer,
-                    json.dumps(entry.headers),
+                    safe_referrer,
+                    json.dumps(safe_headers),
                 ),
             )
             await conn.commit()
@@ -243,6 +248,10 @@ class HistoryManager:
         Args:
             entry: HistoryEntry to update
         """
+        safe_url = redact_url(entry.url)
+        safe_referrer = redact_url(entry.referrer)
+        safe_error = redact_text(entry.error)
+        safe_headers = redact_headers(entry.headers)
         await self._ensure_initialized()
         async with aiosqlite.connect(self.db_path) as conn:
             await conn.execute(
@@ -256,7 +265,7 @@ class HistoryManager:
                 WHERE id = ?
             """,
                 (
-                    entry.url,
+                    safe_url,
                     entry.filename,
                     entry.save_path,
                     entry.total_size,
@@ -267,13 +276,13 @@ class HistoryManager:
                     entry.speed,
                     entry.peak_speed,
                     entry.eta,
-                    entry.error,
+                    safe_error,
                     entry.retry_count,
                     entry.started_at,
                     entry.completed_at,
                     json.dumps(entry.tags),
-                    entry.referrer,
-                    json.dumps(entry.headers),
+                    safe_referrer,
+                    json.dumps(safe_headers),
                     entry.id,
                 ),
             )
@@ -555,7 +564,7 @@ class HistoryManager:
                 writer.writerow(
                     [
                         entry.id,
-                        entry.url,
+                        redact_url(entry.url),
                         entry.filename,
                         entry.save_path,
                         entry.total_size,
@@ -566,13 +575,13 @@ class HistoryManager:
                         entry.speed,
                         entry.peak_speed,
                         entry.eta,
-                        entry.error,
+                        redact_text(entry.error),
                         entry.retry_count,
                         entry.created_at,
                         entry.started_at,
                         entry.completed_at,
                         json.dumps(entry.tags),
-                        entry.referrer,
+                        redact_url(entry.referrer),
                     ]
                 )
 
@@ -589,7 +598,14 @@ class HistoryManager:
         if entries is None:
             entries = self._get_all_entries_sync()
 
-        data = [asdict(entry) for entry in entries]
+        data = []
+        for entry in entries:
+            item = asdict(entry)
+            item["url"] = redact_url(str(item.get("url") or ""))
+            item["referrer"] = redact_url(str(item.get("referrer") or ""))
+            item["error"] = redact_text(str(item.get("error") or ""))
+            item["headers"] = redact_headers(item.get("headers"))
+            data.append(item)
 
         with open(file_path, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, ensure_ascii=False)

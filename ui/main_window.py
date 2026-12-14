@@ -24,8 +24,20 @@ from qasync import asyncSlot, asyncWrap
 
 from config import settings as app_settings
 from config.constants import DownloadState, APP_NAME, APP_VERSION
-from core.download_engine import DownloadEngine
+from core.acquisition import (
+    AcquisitionContext,
+    AcquisitionError,
+    FailureCategory,
+)
+from core.download_engine import AuthenticationRequiredError, DownloadEngine
+from core.github_adapter import GitHubAdapterError
+from core.protocol_handler import (
+    SandboxResourceError,
+    is_sandbox_url,
+    sandbox_explanation_message,
+)
 from core.queue_manager import QueueManager
+from utils.security import redact_text, redact_url
 from ui.dialogs.about import AboutDialog
 from ui.dialogs.help_dialog import HelpDialog
 from ui.dialogs.documentation_dialog import DocumentationDialog
@@ -868,8 +880,25 @@ class SpiderMainWindow(QMainWindow):
             from plugins.browser_extension import ExtensionIPCHandler
             from plugins.plugin_base import PluginContext
 
+            if is_sandbox_url(url):
+                await asyncWrap(
+                    FramelessMessageBox.warning,
+                    dlg_parent,
+                    "Unsupported Sandbox Link",
+                    sandbox_explanation_message(url),
+                )
+                return
+
             try:
                 url = normalize_url(url)
+            except SandboxResourceError as sb_err:
+                await asyncWrap(
+                    FramelessMessageBox.warning,
+                    dlg_parent,
+                    "Unsupported Sandbox Link",
+                    str(sb_err),
+                )
+                return
             except Exception:
                 url = url.strip()
 
@@ -1016,7 +1045,40 @@ class SpiderMainWindow(QMainWindow):
                     )
                 return
 
-            meta = await self._engine.probe(url)
+            acq_headers: dict = {}
+            acq_cookies: list = []
+            acq_checksum = ""
+            try:
+                acq = await self._engine.acquire(url, AcquisitionContext(provenance="manual"))
+                if acq.resolved_url:
+                    url = acq.resolved_url
+                acq_headers = dict(acq.headers or {})
+                acq_cookies = list(acq.cookie_records or [])
+                acq_checksum = str(acq.expected_checksum or "")
+            except AcquisitionError as acq_err:
+                if acq_err.category == FailureCategory.EXPORT_REQUIRED and acq_err.suggestion_url:
+                    choice = await asyncWrap(
+                        FramelessMessageBox.question,
+                        dlg_parent,
+                        "Export / Archive Available",
+                        f"{acq_err}\n\nDownload archive instead?\n{acq_err.suggestion_url}",
+                    )
+                    if choice == FramelessMessageBox.StandardButton.Yes:
+                        url = acq_err.suggestion_url
+                    else:
+                        return
+                else:
+                    await asyncWrap(
+                        FramelessMessageBox.warning,
+                        dlg_parent,
+                        "Download Cannot Proceed",
+                        str(acq_err),
+                    )
+                    return
+
+            meta = await self._engine.probe(
+                url, headers=acq_headers or None, cookie_records=acq_cookies or None
+            )
             filename = meta.get("filename", "download")
             size = int(meta.get("size", 0))
             ctype = (meta.get("content_type") or "").lower()
@@ -1075,6 +1137,16 @@ class SpiderMainWindow(QMainWindow):
                 if meta.get("original_url"):
                     task.original_url = meta["original_url"]
                     task.url = meta.get("url") or url
+                if meta.get("expected_checksum") or acq_checksum:
+                    task.expected_checksum = str(meta.get("expected_checksum") or acq_checksum)
+                if acq_cookies:
+                    task.cookie_records = acq_cookies
+                merged_h = dict(task.headers or {})
+                merged_h.update(acq_headers)
+                if meta.get("lfs_headers") and isinstance(meta["lfs_headers"], dict):
+                    merged_h.update(meta["lfs_headers"])
+                if merged_h:
+                    task.headers = merged_h
 
                 def _pc(t):
                     self._bridge.task_progress.emit(t.id)
@@ -1095,12 +1167,24 @@ class SpiderMainWindow(QMainWindow):
 
                 self._show_progress_dialog(prog_dlg, detached=detached)
 
+        except (
+            AuthenticationRequiredError,
+            SandboxResourceError,
+            GitHubAdapterError,
+            AcquisitionError,
+        ) as e:
+            await asyncWrap(
+                FramelessMessageBox.warning,
+                dlg_parent,
+                "Download Cannot Proceed",
+                redact_text(str(e)),
+            )
         except Exception as e:
             await asyncWrap(
                 FramelessMessageBox.warning,
                 dlg_parent,
                 "Error",
-                f"Failed to probe URL: {str(e)}",
+                f"Failed to probe URL ({redact_url(url)}): {redact_text(str(e))}",
             )
 
     def _on_clipboard_url(self, url: str):
@@ -1117,7 +1201,7 @@ class SpiderMainWindow(QMainWindow):
         from utils.logger import get_logger
 
         get_logger(__name__).info(
-            f"Intercepted download received: url={str(download_info.get('url'))[:200]!r} "
+            f"Intercepted download received: url={redact_url(str(download_info.get('url') or ''))[:200]!r} "
             f"filename={download_info.get('filename')!r} "
             f"stream_type={download_info.get('stream_type')!r} "
             f"download_mode={download_info.get('download_mode')!r}"
@@ -1139,6 +1223,10 @@ class SpiderMainWindow(QMainWindow):
             "source_user_agent": download_info.get("source_user_agent", ""),
             "is_torrent": bool(download_info.get("is_torrent", False)),
             "magnet_meta": download_info.get("magnet_meta") or {},
+            "cookie_records": list(download_info.get("cookie_records") or []),
+            "staged_blob_path": str(download_info.get("staged_blob_path") or ""),
+            "expected_checksum": str(download_info.get("expected_checksum") or ""),
+            "total_size": int(download_info.get("total_size") or 0),
         }
 
         # Use ensure_future to schedule the async task
@@ -1179,8 +1267,73 @@ class SpiderMainWindow(QMainWindow):
 
             from core.protocol_handler import is_torrent_or_magnet_url, normalize_url
 
+            extra_meta = extra_meta or {}
+            if is_sandbox_url(url):
+                await asyncWrap(
+                    FramelessMessageBox.warning,
+                    None,
+                    "Unsupported Sandbox Link",
+                    sandbox_explanation_message(url),
+                )
+                return
+
+            if extra_meta.get("download_mode") == "blob_staged" and extra_meta.get(
+                "staged_blob_path"
+            ):
+                staged_path = str(extra_meta.get("staged_blob_path") or "")
+                blob_size = int(extra_meta.get("total_size") or 0)
+                dlg = DownloadFileInfoDialog(
+                    None,
+                    url or "blob:transfer",
+                    filename or "download",
+                    blob_size,
+                )
+                if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
+                    info = dlg.get_info()
+                    task = self._queue.create_task(
+                        url=url or "blob:transfer",
+                        filename=info["filename"],
+                        save_path=info["save_path"],
+                        category=info["category"],
+                        referrer=referrer,
+                        headers={},
+                    )
+                    task.download_mode = "blob_staged"
+                    task.staged_blob_path = staged_path
+                    task.expected_checksum = str(extra_meta.get("expected_checksum") or "")
+                    task.total_size = blob_size
+
+                    def _pc_blob(t):
+                        self._bridge.task_progress.emit(t.id)
+
+                    def _sc_blob(t):
+                        self._bridge.tasks_changed.emit()
+                        self._bridge.stats_changed.emit()
+
+                    task.progress_callback = _pc_blob
+                    task.state_callback = _sc_blob
+                    await self._queue.add(task)
+                    self._bridge.tasks_changed.emit()
+                    prog_dlg = DownloadProgressDialog(None, task, self._bridge, self._queue)
+                    prog_dlg.speed_limit_changed.connect(self._engine.set_speed_limit)
+                    self._show_progress_dialog(prog_dlg, detached=True)
+                else:
+                    try:
+                        Path(staged_path).unlink(missing_ok=True)
+                    except OSError:
+                        pass
+                return
+
             try:
                 url = normalize_url(url)
+            except SandboxResourceError as sb_err:
+                await asyncWrap(
+                    FramelessMessageBox.warning,
+                    None,
+                    "Unsupported Sandbox Link",
+                    str(sb_err),
+                )
+                return
             except Exception:
                 url = url.strip()
 
@@ -1197,7 +1350,6 @@ class SpiderMainWindow(QMainWindow):
             )
             is_magnet = url_lower.startswith("magnet:")
             is_true_torrent = url_lower.startswith("torrent:")
-            extra_meta = extra_meta or {}
             is_torrent_flagged = (
                 bool(extra_meta.get("is_torrent"))
                 or extra_meta.get("download_mode") == "torrent"
@@ -1380,6 +1532,7 @@ class SpiderMainWindow(QMainWindow):
                         stream_type=probed_stream_type,
                         download_mode=extra_meta.get("download_mode", ""),
                         source_user_agent=extra_meta.get("source_user_agent", ""),
+                        cookie_records=extra_meta.get("cookie_records"),
                         detached=True,
                     )
                 return
@@ -1398,6 +1551,7 @@ class SpiderMainWindow(QMainWindow):
                         headers,
                         "ftp",
                         info["category"],
+                        cookie_records=extra_meta.get("cookie_records"),
                         detached=True,
                     )
                 return
@@ -1425,9 +1579,56 @@ class SpiderMainWindow(QMainWindow):
                         headers,
                         "ed2k",
                         info["category"],
+                        cookie_records=extra_meta.get("cookie_records"),
                         detached=True,
                     )
                 return
+
+            try:
+                acq = await self._engine.acquire(
+                    url,
+                    AcquisitionContext(
+                        provenance="browser_extension",
+                        referrer=referrer,
+                        filename_hint=filename,
+                        headers=dict(headers or {}),
+                        cookie_records=list(extra_meta.get("cookie_records") or []),
+                        expected_checksum=str(extra_meta.get("expected_checksum") or ""),
+                    ),
+                )
+                if acq.resolved_url:
+                    url = acq.resolved_url
+                if acq.filename and (
+                    not filename or filename in ("download", "index.html", "index.htm")
+                ):
+                    filename = acq.filename
+                if acq.headers:
+                    headers = dict(acq.headers)
+                if acq.cookie_records:
+                    extra_meta["cookie_records"] = acq.cookie_records
+                if acq.expected_checksum and not extra_meta.get("expected_checksum"):
+                    extra_meta["expected_checksum"] = acq.expected_checksum
+            except AcquisitionError as acq_err:
+                if acq_err.category == FailureCategory.EXPORT_REQUIRED and acq_err.suggestion_url:
+                    choice = await asyncWrap(
+                        FramelessMessageBox.question,
+                        None,
+                        "Export / Archive Available",
+                        f"{acq_err}\n\nDownload archive instead?\n{acq_err.suggestion_url}",
+                    )
+                    if choice == FramelessMessageBox.StandardButton.Yes:
+                        url = acq_err.suggestion_url
+                        filename = Path(acq_err.suggestion_url).name or filename
+                    else:
+                        return
+                else:
+                    await asyncWrap(
+                        FramelessMessageBox.warning,
+                        None,
+                        "Download Cannot Proceed",
+                        str(acq_err),
+                    )
+                    return
 
             # Handle direct HTTP downloads
             log.info("Routing to direct HTTP download handler")
@@ -1437,6 +1638,8 @@ class SpiderMainWindow(QMainWindow):
                 save_path,
                 referrer,
                 headers,
+                cookie_records=extra_meta.get("cookie_records"),
+                expected_checksum=str(extra_meta.get("expected_checksum") or ""),
                 detached=True,
                 instant_dialog=True,
             )
@@ -1446,7 +1649,7 @@ class SpiderMainWindow(QMainWindow):
                 FramelessMessageBox.warning,
                 None,
                 "Error",
-                f"Failed to handle intercepted download: {str(e)}",
+                f"Failed to handle intercepted download: {redact_text(str(e))}",
             )
 
     async def _handle_plugin_download(
@@ -1458,6 +1661,7 @@ class SpiderMainWindow(QMainWindow):
         headers: dict,
         protocol: str,
         category: str | None = None,
+        cookie_records: list | None = None,
         detached: bool = False,
     ):
         """Handle plugin-based download (FTP, torrent) by adding to queue."""
@@ -1474,7 +1678,7 @@ class SpiderMainWindow(QMainWindow):
                     FramelessMessageBox.warning,
                     dlg_parent,
                     "Error",
-                    f"No plugin found for URL: {url}",
+                    f"No plugin found for URL: {redact_url(url)}",
                 )
                 return
 
@@ -1491,6 +1695,8 @@ class SpiderMainWindow(QMainWindow):
                 referrer=referrer,
                 headers=headers,
             )
+            if cookie_records:
+                task.cookie_records = list(cookie_records)
 
             # Mark as plugin download
             task._plugin_name = plugin.name
@@ -1518,7 +1724,7 @@ class SpiderMainWindow(QMainWindow):
                 FramelessMessageBox.warning,
                 dlg_parent,
                 "Error",
-                f"Failed to handle plugin download: {str(e)}",
+                f"Failed to handle plugin download: {redact_text(str(e))}",
             )
 
     async def _handle_direct_download(
@@ -1528,6 +1734,8 @@ class SpiderMainWindow(QMainWindow):
         save_path: str,
         referrer: str,
         headers: dict,
+        cookie_records: list | None = None,
+        expected_checksum: str = "",
         detached: bool = False,
         instant_dialog: bool = False,
     ):
@@ -1541,18 +1749,21 @@ class SpiderMainWindow(QMainWindow):
                 from utils.logger import get_logger
 
                 get_logger(__name__).info(
-                    f"Direct download: showing dialog immediately for {url[:160]!r}, "
+                    f"Direct download: showing dialog immediately for {redact_url(url)[:160]!r}, "
                     "probing in background"
                 )
                 probe_task = asyncio.ensure_future(
-                    asyncio.wait_for(self._engine.probe(url, headers=headers), timeout=15.0)
+                    asyncio.wait_for(
+                        self._engine.probe(url, headers=headers, cookie_records=cookie_records),
+                        timeout=15.0,
+                    )
                 )
                 meta = {}
                 size = 0
                 ctype = ""
                 probed_name = filename or "download"
             else:
-                meta = await self._engine.probe(url, headers=headers)
+                meta = await self._engine.probe(url, headers=headers, cookie_records=cookie_records)
                 size = int(meta.get("size", 0))
                 ctype = (meta.get("content_type") or "").lower()
                 probed_name = meta.get("filename") or filename or "download"
@@ -1600,18 +1811,31 @@ class SpiderMainWindow(QMainWindow):
                         from utils.logger import get_logger
 
                         get_logger(__name__).info(
-                            f"Background probe finished for {url[:160]!r}: "
+                            f"Background probe finished for {redact_url(url)[:160]!r}: "
                             f"size={meta.get('size')} filename={meta.get('filename')!r} "
                             f"is_torrent={meta.get('is_torrent')}"
                         )
                         size = int(meta.get("size", 0) or 0)
                         ctype = (meta.get("content_type") or "").lower()
                         probed_name = meta.get("filename") or filename or "download"
+                    except (
+                        AuthenticationRequiredError,
+                        SandboxResourceError,
+                        GitHubAdapterError,
+                        AcquisitionError,
+                    ) as auth_exc:
+                        await asyncWrap(
+                            FramelessMessageBox.warning,
+                            dlg_parent,
+                            "Download Cannot Proceed",
+                            redact_text(str(auth_exc)),
+                        )
+                        return
                     except Exception as probe_exc:
                         from utils.logger import get_logger
 
                         get_logger(__name__).warning(
-                            f"Background probe failed for {url[:160]!r}: {probe_exc}"
+                            f"Background probe failed for {redact_url(url)[:160]!r}: {redact_text(str(probe_exc))}"
                         )
                         meta = {}
                         size = 0
@@ -1652,6 +1876,19 @@ class SpiderMainWindow(QMainWindow):
                 task.source_user_agent = str(
                     (headers or {}).get("User-Agent") or (headers or {}).get("user-agent") or ""
                 )
+                if cookie_records:
+                    task.cookie_records = list(cookie_records)
+                if expected_checksum:
+                    task.expected_checksum = expected_checksum
+                if meta.get("original_url"):
+                    task.original_url = str(meta["original_url"])
+                    task.url = str(meta.get("url") or url)
+                if meta.get("expected_checksum"):
+                    task.expected_checksum = str(meta["expected_checksum"])
+                if meta.get("lfs_headers") and isinstance(meta["lfs_headers"], dict):
+                    merged_h = dict(task.headers or {})
+                    merged_h.update(meta["lfs_headers"])
+                    task.headers = merged_h
 
                 def _pc(t):
                     self._bridge.task_progress.emit(t.id)
@@ -1672,12 +1909,19 @@ class SpiderMainWindow(QMainWindow):
             elif probe_task is not None:
                 probe_task.cancel()
 
+        except (AuthenticationRequiredError, SandboxResourceError, GitHubAdapterError) as e:
+            await asyncWrap(
+                FramelessMessageBox.warning,
+                dlg_parent,
+                "Download Cannot Proceed",
+                redact_text(str(e)),
+            )
         except Exception as e:
             await asyncWrap(
                 FramelessMessageBox.warning,
                 dlg_parent,
                 "Error",
-                f"Failed to handle direct download: {str(e)}",
+                f"Failed to handle direct download: {redact_text(str(e))}",
             )
 
     async def _handle_streaming_download_with_queue(
@@ -1696,6 +1940,7 @@ class SpiderMainWindow(QMainWindow):
         stream_type: str = "",
         download_mode: str = "",
         source_user_agent: str = "",
+        cookie_records: list | None = None,
         detached: bool = False,
     ):
         """Handle streaming download through the download queue."""
@@ -1724,6 +1969,8 @@ class SpiderMainWindow(QMainWindow):
             task.source_user_agent = source_user_agent or str(
                 (headers or {}).get("User-Agent") or (headers or {}).get("user-agent") or ""
             )
+            if cookie_records:
+                task.cookie_records = list(cookie_records)
 
             url_lower = url.lower()
             if url_lower.startswith("blob:") and referrer:
@@ -1762,7 +2009,7 @@ class SpiderMainWindow(QMainWindow):
                 FramelessMessageBox.warning,
                 dlg_parent,
                 "Streaming Download Error",
-                f"Failed to queue streaming download: {str(e)}",
+                f"Failed to queue streaming download: {redact_text(str(e))}",
             )
 
     async def _handle_torrent_download_with_queue(

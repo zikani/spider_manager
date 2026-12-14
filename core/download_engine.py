@@ -56,7 +56,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -74,15 +74,44 @@ from config.constants import (
     RETRY_DELAY,
     DownloadState,
 )
+from core.acquisition import (
+    AcquisitionContext,
+    AcquisitionError,
+    AcquisitionResult,
+    FailureCategory,
+    HTMLInsteadOfFileError,
+    classify_html_response_error,
+    get_acquisition_registry,
+    is_retryable_error,
+)
+from core.github_adapter import (
+    GitHubAdapterError,
+    classify_github_http_error,
+    classify_github_url,
+    is_github_provider_url,
+    parse_lfs_pointer,
+    resolve_github_probe_url,
+    resolve_lfs_download,
+)
 from core.protocol_handler import (
-    get_protocol_registry,
-    register_default_handlers,
+    SandboxResourceError,
     UnsupportedProtocolError,
+    get_protocol_registry,
+    is_sandbox_url,
+    register_default_handlers,
+    sandbox_explanation_message,
 )
 from core.speed_limiter import SpeedLimiter
 from utils.file_utils import sanitize_filename
 from utils.logger import get_logger
 from utils.network_utils import current_proxy
+from utils.security import (
+    build_origin_headers,
+    redact_text,
+    redact_url,
+    resolve_redirect_url,
+    sanitize_outbound_headers,
+)
 from utils.url_parser import extract_filename
 
 try:
@@ -122,6 +151,131 @@ HLS_SEGMENT_TIMEOUT = 30.0
 FFMPEG_TIMEOUT = 3_600
 MAX_HLS_VARIANTS = 32
 PROBE_FALLBACK_BYTES = 16_384
+
+
+class AuthenticationRequiredError(RuntimeError):
+    """Non-retryable error raised when a server requires authorization (HTTP 401)."""
+
+    def __init__(self, message: str, *, status: int = 401, retryable: bool = False) -> None:
+        super().__init__(redact_text(message))
+        self.status = int(status or 401)
+        self.retryable = bool(retryable)
+
+
+class _SafeResponseContext:
+    """
+    Async context manager executing HTTP requests hop-by-hop with strict
+    cross-origin credential stripping and per-URL structured cookie scoping.
+    """
+
+    def __init__(
+        self,
+        session: aiohttp.ClientSession,
+        method: str,
+        url: str,
+        *,
+        headers: Mapping[str, Any] | None = None,
+        initial_url: str = "",
+        cookie_records: Sequence[Mapping[str, Any]] | None = None,
+        allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
+        max_redirects: int = 10,
+        **kwargs: Any,
+    ) -> None:
+        self._session = session
+        self._method = method.lower()
+        self._url = url
+        self._headers = headers
+        self._initial_url = initial_url or url
+        self._cookie_records = cookie_records
+        self._allowed_auth_origins = allowed_auth_origins
+        self._max_redirects = max_redirects
+        self._kwargs = dict(kwargs)
+        self._kwargs.pop("allow_redirects", None)
+        self._active_cm: Any = None
+        self.final_url: str = url
+
+    async def __aenter__(self) -> Any:
+        current_url = self._url
+        method_name = self._method
+        for _ in range(self._max_redirects + 1):
+            if is_sandbox_url(current_url):
+                raise SandboxResourceError(sandbox_explanation_message(current_url))
+            hop_headers = build_origin_headers(
+                self._headers,
+                current_url,
+                initial_url=self._initial_url,
+                cookie_records=self._cookie_records,
+                allowed_auth_origins=self._allowed_auth_origins,
+            )
+            fn = (
+                getattr(self._session, method_name, None)
+                if method_name in ("get", "head")
+                else None
+            )
+            if fn is None:
+                cm = self._session.request(
+                    method_name.upper(),
+                    current_url,
+                    headers=hop_headers,
+                    allow_redirects=False,
+                    **self._kwargs,
+                )
+            else:
+                cm = fn(
+                    current_url,
+                    headers=hop_headers,
+                    allow_redirects=False,
+                    **self._kwargs,
+                )
+            resp = await cm.__aenter__()
+            status = getattr(resp, "status", None)
+            if isinstance(status, int) and status in (301, 302, 303, 307, 308):
+                resp_hdrs = getattr(resp, "headers", None) or {}
+                loc = ""
+                if isinstance(resp_hdrs, Mapping) or hasattr(resp_hdrs, "get"):
+                    loc = resp_hdrs.get("Location") or resp_hdrs.get("location") or ""
+                await cm.__aexit__(None, None, None)
+                if isinstance(loc, str) and loc.strip():
+                    next_url = resolve_redirect_url(current_url, loc)
+                    if not next_url:
+                        raise aiohttp.ClientResponseError(
+                            request_info=getattr(resp, "request_info", None),  # type: ignore[arg-type]
+                            history=getattr(resp, "history", ()),
+                            status=status,
+                            message="Redirect resolved to empty URL",
+                        )
+                    current_url = next_url
+                    if status == 303 and method_name != "head":
+                        method_name = "get"
+                    continue
+                raise aiohttp.ClientResponseError(
+                    request_info=getattr(resp, "request_info", None),  # type: ignore[arg-type]
+                    history=getattr(resp, "history", ()),
+                    status=status,
+                    message="Redirect missing Location header",
+                )
+
+            self._active_cm = cm
+            resp_url = getattr(resp, "url", None)
+            if isinstance(resp_url, str) and resp_url:
+                self.final_url = resp_url
+            elif resp_url is not None and type(resp_url).__name__ == "URL":
+                self.final_url = str(resp_url)
+            else:
+                self.final_url = current_url
+            return resp
+
+        raise aiohttp.TooManyRedirects(
+            request_info=None,  # type: ignore[arg-type]
+            history=(),
+        )
+
+    async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> Any:
+        if self._active_cm is not None:
+            cm = self._active_cm
+            self._active_cm = None
+            return await cm.__aexit__(exc_type, exc, tb)
+        return False
 
 
 class RangeResumeError(RuntimeError):
@@ -250,6 +404,7 @@ class DownloadTask:
     peak_speed: float = 0.0
     eta: int = 0
     error: str = ""
+    failure_category: str = ""
     retry_count: int = 0
 
     expected_checksum: str = ""
@@ -258,6 +413,8 @@ class DownloadTask:
     category: str = "Other"
     referrer: str = ""
     headers: dict = field(default_factory=dict)
+    cookie_records: list[dict[str, Any]] = field(default_factory=list, repr=False)
+    staged_blob_path: str = field(default="", repr=False)
 
     created_at: float = field(default_factory=time.time)
     started_at: Optional[float] = None
@@ -270,6 +427,7 @@ class DownloadTask:
     _range_state: dict = field(default_factory=lambda: {"broken": False, "keeper": -1}, repr=False)
     _plugin_name: str = field(default="", repr=False)
     _protocol: str = field(default="", repr=False)
+    _lfs_resolved: bool = field(default=False, repr=False)
 
     @property
     def supports_resume(self) -> bool:
@@ -921,17 +1079,40 @@ async def _fetch_aes_key(
     proxy: str | None,
     headers: dict | None = None,
     key_cache: dict[str, bytes] | None = None,
+    *,
+    initial_url: str = "",
+    cookie_records: Sequence[Mapping[str, Any]] | None = None,
 ) -> bytes:
     if key_cache is not None and key_url in key_cache:
         return key_cache[key_url]
+    anchor = initial_url or key_url
     try:
-        async with session.get(key_url, headers=headers or {}, proxy=proxy) as resp:
+        async with _SafeResponseContext(
+            session,
+            "GET",
+            key_url,
+            headers=headers or {},
+            initial_url=anchor,
+            cookie_records=cookie_records,
+            proxy=proxy,
+        ) as resp:
+            if getattr(resp, "status", 200) == 401:
+                raise AuthenticationRequiredError(
+                    f"Authentication required for HLS encryption key (HTTP 401): {redact_url(key_url)}"
+                )
             resp.raise_for_status()
             key_bytes = await resp.read()
+    except AuthenticationRequiredError:
+        raise
     except Exception:
         if WREQ_AVAILABLE:
             key_bytes = await wreq_fetch_bytes(
-                key_url, headers=headers or {}, proxy=proxy, timeout=HLS_SEGMENT_TIMEOUT
+                key_url,
+                headers=headers or {},
+                proxy=proxy,
+                timeout=HLS_SEGMENT_TIMEOUT,
+                initial_url=anchor,
+                cookie_records=cookie_records,
             )
         else:
             raise
@@ -950,9 +1131,20 @@ async def _decrypt_segment(
     headers: dict | None = None,
     key_cache: dict[str, bytes] | None = None,
     media_sequence: int | None = None,
+    *,
+    initial_url: str = "",
+    cookie_records: Sequence[Mapping[str, Any]] | None = None,
 ) -> bytes:
     """AES-128-CBC decrypt an HLS segment using cryptography or pycryptodome(x)."""
-    key = await _fetch_aes_key(session, key_url, proxy, headers=headers, key_cache=key_cache)
+    key = await _fetch_aes_key(
+        session,
+        key_url,
+        proxy,
+        headers=headers,
+        key_cache=key_cache,
+        initial_url=initial_url,
+        cookie_records=cookie_records,
+    )
     seq_for_iv = seg_index if media_sequence is None else media_sequence
     iv = bytes.fromhex(key_iv.zfill(32)) if key_iv else seq_for_iv.to_bytes(16, "big")
 
@@ -1062,7 +1254,26 @@ class DownloadEngine:
             )
         return self._session
 
-    async def probe(self, url: str, headers: dict | None = None) -> dict:
+    async def acquire(
+        self,
+        raw_url: str,
+        context: AcquisitionContext | None = None,
+        *,
+        verify_remote: bool = False,
+    ) -> AcquisitionResult:
+        """Resolve an arbitrary input via the provider-neutral acquisition registry."""
+        registry = get_acquisition_registry()
+        session = await self._get_session() if verify_remote else None
+        return await registry.resolve(raw_url, context, session=session)
+
+    async def probe(
+        self,
+        url: str,
+        headers: dict | None = None,
+        *,
+        cookie_records: Sequence[Mapping[str, Any]] | None = None,
+        initial_url: str = "",
+    ) -> dict:
         """
         HEAD request to get file metadata.
         Falls back to a partial GET if the server rejects HEAD.
@@ -1070,7 +1281,11 @@ class DownloadEngine:
         Returns dict with keys:
           size, filename, resumable, content_type, url, accepts_ranges
         """
+        if is_sandbox_url(url):
+            raise SandboxResourceError(sandbox_explanation_message(url))
+
         # Validate protocol using protocol registry
+        from config import settings as app_settings
         from core.protocol_handler import is_torrent_or_magnet_url, normalize_url
 
         protocol = self._protocol_registry.detect_protocol(url)
@@ -1169,6 +1384,13 @@ class DownloadEngine:
         if not self._protocol_registry.is_protocol_supported(protocol):
             raise UnsupportedProtocolError(f"Protocol '{protocol}' is not supported")
 
+        orig_input_url = url
+        gh_resolution = None
+        if app_settings.get_github_adapter_enabled() and is_github_provider_url(url):
+            gh_resolution = resolve_github_probe_url(url)
+            if gh_resolution is not None and gh_resolution.resolved_url:
+                url = gh_resolution.resolved_url
+
         from core.mirror_accelerator import apply_mirror_url
 
         original_url = url
@@ -1180,10 +1402,31 @@ class DownloadEngine:
         last_exc: Exception | None = None
         for idx, candidate_url in enumerate(probe_candidates):
             try:
-                res = await self._probe_http(candidate_url, headers=headers)
-                if idx == 0 and mirrored_url != original_url:
+                res = await self._probe_http(
+                    candidate_url,
+                    headers=headers,
+                    cookie_records=cookie_records,
+                    initial_url=initial_url or candidate_url,
+                    github_meta=gh_resolution,
+                )
+                if gh_resolution is not None and orig_input_url != res.get("url"):
+                    res.setdefault("original_url", orig_input_url)
+                elif idx == 0 and mirrored_url != original_url:
                     res["original_url"] = original_url
+                if (
+                    gh_resolution is not None
+                    and gh_resolution.suggested_filename
+                    and res.get("filename") in ("", "download")
+                ):
+                    res["filename"] = sanitize_filename(gh_resolution.suggested_filename)
                 return res
+            except (
+                AuthenticationRequiredError,
+                SandboxResourceError,
+                GitHubAdapterError,
+                AcquisitionError,
+            ):
+                raise
             except WreqPermanentError:
                 if idx == len(probe_candidates) - 1:
                     raise
@@ -1193,53 +1436,197 @@ class DownloadEngine:
                 if idx < len(probe_candidates) - 1:
                     log.info(
                         "[probe] Mirror probe failed (%s), falling back to original URL %s",
-                        exc,
-                        original_url,
+                        redact_text(str(exc)),
+                        redact_url(original_url),
                     )
         if last_exc is not None:
             raise last_exc
-        raise RuntimeError(f"Probe failed for {url}")
+        raise RuntimeError(f"Probe failed for {redact_url(orig_input_url)}")
 
-    async def _probe_http(self, url: str, headers: dict | None = None) -> dict:
+    async def _probe_http(
+        self,
+        url: str,
+        headers: dict | None = None,
+        *,
+        cookie_records: Sequence[Mapping[str, Any]] | None = None,
+        initial_url: str = "",
+        github_meta: Any = None,
+    ) -> dict:
         """Probe a single HTTP/HTTPS URL via HEAD + ranged GET + wreq fallback."""
+        if is_sandbox_url(url):
+            raise SandboxResourceError(sandbox_explanation_message(url))
+
         proxy = current_proxy()
+        anchor_url = initial_url or url
 
         # If a host-specific Identity Preset matches (e.g. Baidu Netdisk *.pcs.baidu.com),
         # probe directly via wreq so the preset UA / raw TLS profile is honored immediately.
         if WREQ_AVAILABLE and match_identity_preset(url):
             try:
-                return await wreq_probe(url, headers=headers, proxy=proxy)
+                return await wreq_probe(
+                    url,
+                    headers=headers,
+                    proxy=proxy,
+                    initial_url=anchor_url,
+                    cookie_records=cookie_records,
+                )
             except WreqPermanentError:
                 raise
             except Exception as preset_exc:
-                log.debug("[probe] wreq preset probe failed for %s: %s", url, preset_exc)
+                log.debug(
+                    "[probe] wreq preset probe failed for %s: %s", redact_url(url), preset_exc
+                )
 
         session = await self._get_session()
-        h = dict(headers or {})
+        h = sanitize_outbound_headers(headers)
 
         head_exc: Exception | None = None
         head_result: dict | None = None
+        head_ctx = _SafeResponseContext(
+            session,
+            "HEAD",
+            url,
+            headers=h,
+            initial_url=anchor_url,
+            cookie_records=cookie_records,
+            proxy=proxy,
+        )
         try:
-            async with session.head(url, headers=h, allow_redirects=True, proxy=proxy) as resp:
-                if resp.status < 400:
-                    head_result = self._parse_probe_response(resp, str(resp.url))
-                    if "bytes" in resp.headers.get("Accept-Ranges", ""):
+            async with head_ctx as resp:
+                resp_status = getattr(resp, "status", 200)
+                resp_hdrs = getattr(resp, "headers", None) or {}
+                if resp_status == 401:
+                    if is_github_provider_url(head_ctx.final_url) or is_github_provider_url(url):
+                        gh_err = classify_github_http_error(401, resp_hdrs, "", head_ctx.final_url)
+                        if gh_err is not None:
+                            raise gh_err
+                    raise AuthenticationRequiredError(
+                        f"Authentication required (HTTP 401) for {redact_url(head_ctx.final_url)}"
+                    )
+                if resp_status < 400:
+                    head_result = self._parse_probe_response(resp, head_ctx.final_url)
+                    is_gh_small = bool(
+                        (github_meta is not None or is_github_provider_url(head_ctx.final_url))
+                        and head_result.get("size", 0) <= 1024
+                    )
+                    if "bytes" in resp_hdrs.get("Accept-Ranges", "") and not is_gh_small:
                         return head_result
-                    # HEAD succeeded but didn't advertise range support —
-                    # verify with a ranged GET before trusting it, since some
-                    # servers only advertise Accept-Ranges on GET responses.
+                    # HEAD succeeded but didn't advertise range support (or is a small GitHub file
+                    # that might be a Git LFS pointer) — inspect via partial GET.
+        except (
+            AuthenticationRequiredError,
+            SandboxResourceError,
+            GitHubAdapterError,
+            AcquisitionError,
+        ):
+            raise
         except Exception as e:
             head_exc = e
-            log.debug("HEAD failed for %s (%s), falling back to GET probe", url, e)
+            log.debug("HEAD failed for %s (%s), falling back to GET probe", redact_url(url), e)
 
         h["Range"] = f"bytes=0-{PROBE_FALLBACK_BYTES - 1}"
+        get_ctx = _SafeResponseContext(
+            session,
+            "GET",
+            url,
+            headers=h,
+            initial_url=anchor_url,
+            cookie_records=cookie_records,
+            proxy=proxy,
+        )
         try:
-            async with session.get(url, headers=h, allow_redirects=True, proxy=proxy) as resp:
+            async with get_ctx as resp:
+                resp_status = getattr(resp, "status", 200)
+                resp_hdrs = getattr(resp, "headers", None) or {}
+                is_gh_target = bool(
+                    github_meta is not None
+                    or is_github_provider_url(get_ctx.final_url)
+                    or is_github_provider_url(url)
+                )
+                if resp_status == 401:
+                    body_txt = ""
+                    try:
+                        body_txt = await resp.text()
+                    except Exception:
+                        pass
+                    if is_gh_target:
+                        gh_err = classify_github_http_error(
+                            401, resp_hdrs, body_txt, get_ctx.final_url
+                        )
+                        if gh_err is not None:
+                            raise gh_err
+                    raise AuthenticationRequiredError(
+                        f"Authentication required (HTTP 401) for {redact_url(get_ctx.final_url)}"
+                    )
+                if is_gh_target and isinstance(resp_status, int) and resp_status in (403, 404, 429):
+                    body_txt = ""
+                    try:
+                        body_txt = await resp.text()
+                    except Exception:
+                        pass
+                    gh_err = classify_github_http_error(
+                        resp_status, resp_hdrs, body_txt, get_ctx.final_url
+                    )
+                    if gh_err is not None:
+                        raise gh_err
+
                 resp.raise_for_status()
-                await resp.content.read(64)
-                return self._parse_probe_response(resp, str(resp.url))
+                probe_bytes = await resp.content.read(1024)
+                parsed_meta = self._parse_probe_response(resp, get_ctx.final_url)
+
+                html_err = classify_html_response_error(
+                    get_ctx.final_url,
+                    resp_status,
+                    resp_hdrs,
+                    probe_bytes or b"",
+                    expected_filename=str(parsed_meta.get("filename") or ""),
+                )
+                if html_err is not None:
+                    raise html_err
+
+                if (
+                    is_gh_target
+                    and isinstance(probe_bytes, (bytes, bytearray))
+                    and len(probe_bytes) <= 1024
+                ):
+                    lfs = parse_lfs_pointer(bytes(probe_bytes))
+                    if lfs is not None:
+                        gh_info = github_meta or classify_github_url(url)
+                        owner = getattr(gh_info, "owner", "") if gh_info else ""
+                        repo = getattr(gh_info, "repo", "") if gh_info else ""
+                        lfs_dl_url, lfs_hdrs, resolved_size = await resolve_lfs_download(
+                            session,
+                            owner=owner,
+                            repo=repo,
+                            oid=lfs["oid"],
+                            size=lfs["size"],
+                            headers=headers,
+                            proxy=proxy,
+                        )
+                        parsed_meta["url"] = lfs_dl_url
+                        parsed_meta["original_url"] = url
+                        parsed_meta["size"] = resolved_size
+                        parsed_meta["is_lfs"] = True
+                        parsed_meta["lfs_oid"] = lfs["oid"]
+                        parsed_meta["lfs_headers"] = lfs_hdrs
+                        parsed_meta["expected_checksum"] = f"sha256:{lfs['oid']}"
+                        parsed_meta["resumable"] = True
+                        parsed_meta["accepts_ranges"] = True
+
+                return parsed_meta
+        except (
+            AuthenticationRequiredError,
+            SandboxResourceError,
+            GitHubAdapterError,
+            AcquisitionError,
+        ):
+            raise
         except Exception as get_exc:
             status = getattr(get_exc, "status", None)
+            if status == 401:
+                raise AuthenticationRequiredError(
+                    f"Authentication required (HTTP 401) for {redact_url(get_ctx.final_url)}"
+                ) from get_exc
             should_wreq_fallback = (
                 WREQ_AVAILABLE
                 and not isinstance(head_exc, asyncio.TimeoutError)
@@ -1249,15 +1636,22 @@ class DownloadEngine:
             if should_wreq_fallback:
                 try:
                     log.info(
-                        "[probe] aiohttp failed (%s) — retrying via wreq browser emulation", get_exc
+                        "[probe] aiohttp failed (%s) — retrying via wreq browser emulation",
+                        redact_text(str(get_exc)),
                     )
-                    return await wreq_probe(url, headers=headers, proxy=proxy)
+                    return await wreq_probe(
+                        url,
+                        headers=headers,
+                        proxy=proxy,
+                        initial_url=anchor_url,
+                        cookie_records=cookie_records,
+                    )
                 except Exception as wreq_exc:
-                    log.debug("[probe] wreq fallback failed for %s: %s", url, wreq_exc)
+                    log.debug("[probe] wreq fallback failed for %s: %s", redact_url(url), wreq_exc)
             if head_result is not None:
                 log.debug(
                     "GET range probe failed for %s (%s); using HEAD result",
-                    url,
+                    redact_url(url),
                     get_exc,
                 )
                 return head_result
@@ -1297,10 +1691,30 @@ class DownloadEngine:
         if task.state in (DownloadState.COMPLETED, DownloadState.DOWNLOADING):
             return
 
+        if is_sandbox_url(task.url):
+            task.state = DownloadState.ERROR
+            task.failure_category = FailureCategory.UNSUPPORTED_LINK.value
+            task.error = sandbox_explanation_message(task.url)
+            task._fire_state()
+            return
+
+        from config import settings as app_settings
         from core.protocol_handler import is_torrent_or_magnet_url
         from plugins.ed2k_plugin import is_ed2k_url
 
         mode = task.download_mode
+        if mode == "blob_staged":
+            t = asyncio.create_task(self._run_blob(task))
+            self._active[task.id] = (t, task)
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
+            finally:
+                self._active.pop(task.id, None)
+                task._fire_state()
+            return
+
         url_low = (task.url or "").strip().lower()
         if mode == "direct" and is_torrent_or_magnet_url(task.url):
             mode = "torrent"
@@ -1318,6 +1732,23 @@ class DownloadEngine:
             task.download_mode = "stream_hls"
             if not task.stream_manifest_url:
                 task.stream_manifest_url = task.url
+
+        if (
+            mode == "direct"
+            and app_settings.get_github_adapter_enabled()
+            and is_github_provider_url(task.url)
+        ):
+            try:
+                gh_res = resolve_github_probe_url(task.url)
+                if gh_res is not None and gh_res.resolved_url != task.url:
+                    if not task.original_url:
+                        task.original_url = task.url
+                    task.url = gh_res.resolved_url
+            except GitHubAdapterError as gh_err:
+                task.state = DownloadState.ERROR
+                task.error = str(gh_err)
+                task._fire_state()
+                return
 
         coro = {
             "direct": self._run_direct,
@@ -1534,11 +1965,95 @@ class DownloadEngine:
             state["broken"] = True
             state["keeper"] = seg_index
 
+    async def _maybe_resolve_lfs_post_download(
+        self, session: aiohttp.ClientSession, task: DownloadTask
+    ) -> bool:
+        """
+        Check whether a small downloaded GitHub file is actually a Git LFS pointer.
+        If so, deletes the pointer file and resolves the real LFS object, updating
+        ``task`` for a follow-up download (or raising ``GitHubAdapterError``).
+        Returns True if the task was updated to download the resolved LFS object.
+        """
+        if task._lfs_resolved:
+            return False
+        final_path = task.full_path
+        if not os.path.exists(final_path):
+            return False
+        try:
+            fsize = os.path.getsize(final_path)
+        except OSError:
+            return False
+        if fsize <= 0 or fsize > 1024:
+            return False
+
+        is_gh = is_github_provider_url(task.original_url or task.url) or is_github_provider_url(
+            task.url
+        )
+        try:
+            with open(final_path, "rb") as fh:
+                snippet = fh.read(1024)
+        except OSError:
+            return False
+
+        lfs = parse_lfs_pointer(snippet)
+        if lfs is None:
+            return False
+        if not is_gh:
+            # Avoid corrupting legitimate non-GitHub text unless clearly LFS pointer
+            pass
+
+        # Never leave a raw Git LFS pointer file saved as the completed binary
+        _safe_remove(final_path)
+
+        gh_info = classify_github_url(task.original_url or task.url) or classify_github_url(
+            task.url
+        )
+        owner = gh_info.owner if gh_info else ""
+        repo = gh_info.repo if gh_info else ""
+
+        web_host = "https://github.com"
+        parsed_orig = urlparse(task.original_url or task.url)
+        if (parsed_orig.hostname or "").lower() not in (
+            "raw.githubusercontent.com",
+            "gist.githubusercontent.com",
+        ):
+            if parsed_orig.scheme in ("http", "https") and parsed_orig.netloc:
+                if not is_github_provider_url(task.original_url or task.url):
+                    web_host = f"{parsed_orig.scheme}://{parsed_orig.netloc}"
+
+        dl_url, dl_headers, resolved_size = await resolve_lfs_download(
+            session,
+            owner=owner,
+            repo=repo,
+            oid=lfs["oid"],
+            size=lfs["size"],
+            headers=task.headers,
+            proxy=current_proxy(),
+            web_host=web_host,
+        )
+        task._lfs_resolved = True
+        task.url = dl_url
+        task.total_size = resolved_size
+        task.downloaded = 0
+        task.expected_checksum = f"sha256:{lfs['oid']}"
+        if dl_headers:
+            merged_hdrs = dict(task.headers or {})
+            merged_hdrs.update(dl_headers)
+            task.headers = merged_hdrs
+        task.segments = self._plan_segments(task)
+        task._range_state = {"broken": False, "keeper": -1}
+        return True
+
     async def _run_direct(self, task: DownloadTask):
         """Full direct-download pipeline: plan → parallel segments → merge (or zero-merge) → verify."""
         from config import settings as app_settings
         from core.mirror_accelerator import apply_mirror_url
         from core.resume_handler import hydrate_partial_segments
+
+        if is_sandbox_url(task.url):
+            task.state = DownloadState.ERROR
+            task.error = sandbox_explanation_message(task.url)
+            return
 
         if not task.original_url:
             rewritten = apply_mirror_url(task.url)
@@ -1567,22 +2082,46 @@ class DownloadEngine:
         if use_zero_merge:
             try:
                 await self._run_direct_zero_merge(session, task)
+                if await self._maybe_resolve_lfs_post_download(session, task):
+                    await self._run_direct(task)
                 return
             except asyncio.CancelledError:
                 raise
+            except (
+                AuthenticationRequiredError,
+                SandboxResourceError,
+                GitHubAdapterError,
+                AcquisitionError,
+            ) as non_retry_exc:
+                _safe_remove(task.full_path)
+                task.state = DownloadState.ERROR
+                if isinstance(non_retry_exc, AcquisitionError):
+                    task.failure_category = non_retry_exc.category.value
+                elif isinstance(non_retry_exc, SandboxResourceError):
+                    task.failure_category = FailureCategory.UNSUPPORTED_LINK.value
+                elif isinstance(non_retry_exc, AuthenticationRequiredError):
+                    task.failure_category = FailureCategory.SIGN_IN_REQUIRED.value
+                task.error = redact_text(str(non_retry_exc))
+                log.error("[direct:zero-merge] %s failed: %s", task.filename, task.error)
+                return
             except Exception as zm_exc:
                 if task.downloaded == 0 and task.original_url and task.url != task.original_url:
                     log.warning(
                         "[direct] Mirror failed (%s), retrying with original URL %s",
-                        zm_exc,
-                        task.original_url,
+                        redact_text(str(zm_exc)),
+                        redact_url(task.original_url),
                     )
                     task.url = task.original_url
-                    await self._run_direct_zero_merge(session, task)
-                    return
+                    try:
+                        await self._run_direct_zero_merge(session, task)
+                        if await self._maybe_resolve_lfs_post_download(session, task):
+                            await self._run_direct(task)
+                        return
+                    except Exception as retry_exc:
+                        zm_exc = retry_exc
                 task.state = DownloadState.ERROR
-                task.error = str(zm_exc)
-                log.error("[direct:zero-merge] %s failed: %s", task.filename, zm_exc)
+                task.error = redact_text(str(zm_exc))
+                log.error("[direct:zero-merge] %s failed: %s", task.filename, task.error)
                 return
 
         hydrate_partial_segments(task)
@@ -1605,12 +2144,33 @@ class DownloadEngine:
                     await asyncio.gather(
                         *[self._download_segment(session, task, s) for s in pending]
                     )
+                except (
+                    AuthenticationRequiredError,
+                    SandboxResourceError,
+                    GitHubAdapterError,
+                    AcquisitionError,
+                ):
+                    raise
                 except Exception as first_err:
-                    if task.downloaded == 0 and task.original_url and task.url != task.original_url:
+                    # Do not mirror-fallback on GitHub /blob/ original web page or mirror when auth failed
+                    gh_orig = (
+                        classify_github_url(task.original_url)
+                        if is_github_provider_url(task.original_url)
+                        else None
+                    )
+                    can_fallback_orig = bool(
+                        task.downloaded == 0
+                        and task.original_url
+                        and task.url != task.original_url
+                        and is_retryable_error(first_err)
+                        and getattr(first_err, "status", None) != 401
+                        and not (gh_orig is not None and gh_orig.kind == "blob")
+                    )
+                    if can_fallback_orig:
                         log.warning(
                             "[direct] Mirror failed (%s), falling back to original URL %s",
-                            first_err,
-                            task.original_url,
+                            redact_text(str(first_err)),
+                            redact_url(task.original_url),
                         )
                         task.url = task.original_url
                         task._range_state = {"broken": False, "keeper": -1}
@@ -1632,6 +2192,16 @@ class DownloadEngine:
                 return
 
             await self._merge_and_verify(task)
+
+            if await self._maybe_resolve_lfs_post_download(session, task):
+                speed_task.cancel()
+                try:
+                    await speed_task
+                except asyncio.CancelledError:
+                    pass
+                await self._run_direct(task)
+                return
+
             task.state = DownloadState.COMPLETED
             task.completed_at = time.time()
 
@@ -1639,8 +2209,14 @@ class DownloadEngine:
             raise
         except Exception as e:
             task.state = DownloadState.ERROR
-            task.error = str(e)
-            log.error("[direct] %s failed: %s", task.filename, e)
+            if isinstance(e, AcquisitionError):
+                task.failure_category = e.category.value
+            elif isinstance(e, AuthenticationRequiredError):
+                task.failure_category = FailureCategory.SIGN_IN_REQUIRED.value
+            elif isinstance(e, SandboxResourceError):
+                task.failure_category = FailureCategory.UNSUPPORTED_LINK.value
+            task.error = redact_text(str(e))
+            log.error("[direct] %s failed: %s", task.filename, task.error)
         finally:
             speed_task.cancel()
             try:
@@ -1919,11 +2495,48 @@ class DownloadEngine:
 
         for attempt in range(DEFAULT_RETRY_COUNT):
             try:
-                async with session.get(task.url, headers=headers, proxy=proxy) as resp:
+                req_ctx = _SafeResponseContext(
+                    session,
+                    "GET",
+                    task.url,
+                    headers=headers,
+                    initial_url=task.url,
+                    cookie_records=task.cookie_records,
+                    proxy=proxy,
+                )
+                async with req_ctx as resp:
+                    if resp.status == 401:
+                        body_txt = ""
+                        try:
+                            body_txt = await resp.text()
+                        except Exception:
+                            pass
+                        if is_github_provider_url(req_ctx.final_url) or is_github_provider_url(
+                            task.url
+                        ):
+                            gh_err = classify_github_http_error(
+                                401, resp.headers, body_txt, req_ctx.final_url
+                            )
+                            if gh_err is not None:
+                                raise gh_err
+                        raise AuthenticationRequiredError(
+                            f"Authentication required (HTTP 401) for {redact_url(req_ctx.final_url)}"
+                        )
                     if resp.status == 416:
                         self._validate_http_416(task, seg, already, resp.headers)
                         seg.complete = True
                         return
+                    if is_github_provider_url(req_ctx.final_url) and resp.status in (403, 404, 429):
+                        body_txt = ""
+                        try:
+                            body_txt = await resp.text()
+                        except Exception:
+                            pass
+                        gh_err = classify_github_http_error(
+                            resp.status, resp.headers, body_txt, req_ctx.final_url
+                        )
+                        if gh_err is not None:
+                            raise gh_err
                     resp.raise_for_status()
 
                     if verifying_eof:
@@ -1977,11 +2590,29 @@ class DownloadEngine:
                             seg.downloaded = 0
                         write_base = seg.start
 
+                    checked_html = False
                     async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
                         if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
                             return
                         if self._range_state_aborted(range_state, seg.index):
                             return
+                        if not checked_html and chunk:
+                            checked_html = True
+                            if (
+                                resp.status == 200
+                                and seg.index == 0
+                                and write_base == 0
+                                and seg.downloaded == 0
+                            ):
+                                html_err = classify_html_response_error(
+                                    req_ctx.final_url,
+                                    resp.status,
+                                    resp.headers,
+                                    chunk,
+                                    expected_filename=task.filename,
+                                )
+                                if html_err is not None:
+                                    raise html_err
                         offset = write_base + seg.downloaded
                         self._write_at_offset(fd, offset, chunk, write_lock)
                         await self.speed_limiter.consume(len(chunk))
@@ -1992,9 +2623,20 @@ class DownloadEngine:
                 if seg.expected_bytes == 0 or seg.downloaded >= seg.expected_bytes:
                     seg.complete = True
                 return
-            except (asyncio.CancelledError, RangeResumeError):
+            except (
+                asyncio.CancelledError,
+                RangeResumeError,
+                AuthenticationRequiredError,
+                SandboxResourceError,
+                GitHubAdapterError,
+                AcquisitionError,
+            ):
                 raise
             except aiohttp.ClientResponseError as e:
+                if e.status == 401:
+                    raise AuthenticationRequiredError(
+                        f"Authentication required (HTTP 401) for {redact_url(task.url)}"
+                    ) from e
                 if e.status in (403, 404, 410):
                     raise
                 if attempt == DEFAULT_RETRY_COUNT - 1:
@@ -2078,22 +2720,66 @@ class DownloadEngine:
                     already=already,
                 )
                 return
-            except (WreqPermanentError, RangeResumeError, asyncio.CancelledError):
+            except (
+                WreqPermanentError,
+                RangeResumeError,
+                AuthenticationRequiredError,
+                SandboxResourceError,
+                GitHubAdapterError,
+                asyncio.CancelledError,
+            ):
                 raise
             except Exception as wreq_err:
                 log.debug(
                     "[direct] wreq primary failed for seg %d (%s), trying aiohttp fallback",
                     seg.index,
-                    wreq_err,
+                    redact_text(str(wreq_err)),
                 )
 
         for attempt in range(DEFAULT_RETRY_COUNT):
             try:
-                async with session.get(task.url, headers=headers, proxy=proxy) as resp:
+                req_ctx = _SafeResponseContext(
+                    session,
+                    "GET",
+                    task.url,
+                    headers=headers,
+                    initial_url=task.url,
+                    cookie_records=task.cookie_records,
+                    proxy=proxy,
+                )
+                async with req_ctx as resp:
+                    if resp.status == 401:
+                        body_txt = ""
+                        try:
+                            body_txt = await resp.text()
+                        except Exception:
+                            pass
+                        if is_github_provider_url(req_ctx.final_url) or is_github_provider_url(
+                            task.url
+                        ):
+                            gh_err = classify_github_http_error(
+                                401, resp.headers, body_txt, req_ctx.final_url
+                            )
+                            if gh_err is not None:
+                                raise gh_err
+                        raise AuthenticationRequiredError(
+                            f"Authentication required (HTTP 401) for {redact_url(req_ctx.final_url)}"
+                        )
                     if resp.status == 416:
                         self._validate_http_416(task, seg, already, resp.headers)
                         seg.complete = True
                         return
+                    if is_github_provider_url(req_ctx.final_url) and resp.status in (403, 404, 429):
+                        body_txt = ""
+                        try:
+                            body_txt = await resp.text()
+                        except Exception:
+                            pass
+                        gh_err = classify_github_http_error(
+                            resp.status, resp.headers, body_txt, req_ctx.final_url
+                        )
+                        if gh_err is not None:
+                            raise gh_err
                     resp.raise_for_status()
 
                     if verifying_eof:
@@ -2140,25 +2826,55 @@ class DownloadEngine:
                     if write_mode == "wb":
                         seg.downloaded = 0
 
+                    checked_html = False
+                    abort_html: HTMLInsteadOfFileError | None = None
                     async with aiofiles.open(seg.temp_path, write_mode) as f:
                         async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
                             if task.state in (DownloadState.PAUSED, DownloadState.CANCELLED):
                                 return
                             if self._range_state_aborted(range_state, seg.index):
                                 return
+                            if not checked_html and chunk:
+                                checked_html = True
+                                if resp.status == 200 and seg.index == 0 and already == 0:
+                                    html_err = classify_html_response_error(
+                                        req_ctx.final_url,
+                                        resp.status,
+                                        resp.headers,
+                                        chunk,
+                                        expected_filename=task.filename,
+                                    )
+                                    if html_err is not None:
+                                        abort_html = html_err
+                                        break
                             await f.write(chunk)
                             await self.speed_limiter.consume(len(chunk))
                             seg.downloaded += len(chunk)
                             task.downloaded += len(chunk)
                             task._fire_progress()
 
+                    if abort_html is not None:
+                        _safe_remove(seg.temp_path)
+                        raise abort_html
+
                 if seg.expected_bytes == 0 or seg.downloaded >= seg.expected_bytes:
                     seg.complete = True
                 return
 
-            except (asyncio.CancelledError, RangeResumeError):
+            except (
+                asyncio.CancelledError,
+                RangeResumeError,
+                AuthenticationRequiredError,
+                SandboxResourceError,
+                GitHubAdapterError,
+                AcquisitionError,
+            ):
                 raise
             except aiohttp.ClientResponseError as e:
+                if e.status == 401:
+                    raise AuthenticationRequiredError(
+                        f"Authentication required (HTTP 401) for {redact_url(task.url)}"
+                    ) from e
                 if e.status in (403, 429) and WREQ_AVAILABLE and wreq_stream_download is not None:
                     try:
                         log.info(
@@ -2191,7 +2907,7 @@ class DownloadEngine:
                     attempt + 1,
                     DEFAULT_RETRY_COUNT,
                     task.filename,
-                    e,
+                    redact_text(str(e)),
                 )
                 await asyncio.sleep(RETRY_DELAY * (2**attempt))
             except Exception as e:
@@ -2203,7 +2919,7 @@ class DownloadEngine:
                     attempt + 1,
                     DEFAULT_RETRY_COUNT,
                     task.filename,
-                    e,
+                    redact_text(str(e)),
                 )
                 await asyncio.sleep(RETRY_DELAY * (2**attempt))
 
@@ -2249,6 +2965,8 @@ class DownloadEngine:
                 timeout=READ_TIMEOUT,
                 source_user_agent=task.source_user_agent,
                 client_profile=task.client_profile or None,
+                initial_url=task.url,
+                cookie_records=task.cookie_records,
                 should_stop=lambda: task.state in (DownloadState.PAUSED, DownloadState.CANCELLED)
                 or self._range_state_aborted(range_state, seg.index),
             )
@@ -2360,6 +3078,9 @@ class DownloadEngine:
         headers: dict,
         proxy: str | None,
         init_cache: dict[tuple[str, int, int], bytes],
+        *,
+        initial_url: str = "",
+        cookie_records: Sequence[Mapping[str, Any]] | None = None,
     ) -> bytes:
         cache_key = (init_url, start, length)
         if cache_key in init_cache:
@@ -2368,16 +3089,35 @@ class DownloadEngine:
         if length > 0:
             req_headers["Range"] = f"bytes={start}-{start + length - 1}"
         timeout = aiohttp.ClientTimeout(sock_read=HLS_SEGMENT_TIMEOUT)
+        anchor = initial_url or init_url
         try:
-            async with session.get(
-                init_url, headers=req_headers, proxy=proxy, timeout=timeout
+            async with _SafeResponseContext(
+                session,
+                "GET",
+                init_url,
+                headers=req_headers,
+                initial_url=anchor,
+                cookie_records=cookie_records,
+                proxy=proxy,
+                timeout=timeout,
             ) as resp:
+                if getattr(resp, "status", 200) == 401:
+                    raise AuthenticationRequiredError(
+                        f"Authentication required for HLS init section (HTTP 401): {redact_url(init_url)}"
+                    )
                 resp.raise_for_status()
                 data = await resp.read()
+        except AuthenticationRequiredError:
+            raise
         except Exception:
             if WREQ_AVAILABLE:
                 data = await wreq_fetch_bytes(
-                    init_url, headers=req_headers, proxy=proxy, timeout=HLS_SEGMENT_TIMEOUT
+                    init_url,
+                    headers=req_headers,
+                    proxy=proxy,
+                    timeout=HLS_SEGMENT_TIMEOUT,
+                    initial_url=anchor,
+                    cookie_records=cookie_records,
                 )
             else:
                 raise
@@ -2423,6 +3163,8 @@ class DownloadEngine:
                                     task.headers,
                                     proxy,
                                     init_cache,
+                                    initial_url=task.stream_manifest_url or task.url,
+                                    cookie_records=task.cookie_records,
                                 )
                                 await out_f.write(init_bytes)
                                 last_init_key = ikey
@@ -2477,7 +3219,14 @@ class DownloadEngine:
         audio_segments: list[StreamSegment] = []
 
         try:
-            manifest_text = await self._fetch_text(session, manifest, task.headers, proxy)
+            manifest_text = await self._fetch_text(
+                session,
+                manifest,
+                task.headers,
+                proxy,
+                initial_url=manifest,
+                cookie_records=task.cookie_records,
+            )
 
             media_url = manifest
             audio_url = ""
@@ -2505,7 +3254,14 @@ class DownloadEngine:
                     chosen.get("bandwidth", "?"),
                     ", separate-audio" if audio_url else "",
                 )
-                manifest_text = await self._fetch_text(session, media_url, task.headers, proxy)
+                manifest_text = await self._fetch_text(
+                    session,
+                    media_url,
+                    task.headers,
+                    proxy,
+                    initial_url=manifest,
+                    cookie_records=task.cookie_records,
+                )
 
             if "METHOD=SAMPLE-AES" in manifest_text.upper():
                 log.info("[HLS] Detected SAMPLE-AES DRM playlist — delegating to yt-dlp")
@@ -2548,7 +3304,12 @@ class DownloadEngine:
 
             if audio_url:
                 audio_manifest_text = await self._fetch_text(
-                    session, audio_url, task.headers, proxy
+                    session,
+                    audio_url,
+                    task.headers,
+                    proxy,
+                    initial_url=manifest,
+                    cookie_records=task.cookie_records,
                 )
                 if "METHOD=SAMPLE-AES" in audio_manifest_text.upper():
                     audio_url = ""
@@ -2635,7 +3396,14 @@ class DownloadEngine:
                     if task.stop_live_requested or task.state != DownloadState.DOWNLOADING:
                         break
                     try:
-                        live_text = await self._fetch_text(session, media_url, task.headers, proxy)
+                        live_text = await self._fetch_text(
+                            session,
+                            media_url,
+                            task.headers,
+                            proxy,
+                            initial_url=manifest,
+                            cookie_records=task.cookie_records,
+                        )
                     except Exception as poll_exc:
                         log.warning(
                             "[HLS-live] Poll stopped (%s) — finalizing captured recording", poll_exc
@@ -2741,8 +3509,17 @@ class DownloadEngine:
 
         except asyncio.CancelledError:
             raise
+        except (AuthenticationRequiredError, SandboxResourceError, AcquisitionError) as auth_err:
+            task.state = DownloadState.ERROR
+            if isinstance(auth_err, AcquisitionError):
+                task.failure_category = auth_err.category.value
+            task.error = redact_text(str(auth_err))
+            log.error("[HLS] %s failed: %s", task.filename, task.error)
         except Exception as e:
-            log.warning("[HLS] Native HLS pipeline failed (%s) — falling back to yt-dlp", e)
+            log.warning(
+                "[HLS] Native HLS pipeline failed (%s) — falling back to yt-dlp",
+                redact_text(str(e)),
+            )
             for seg in task.stream_segments:
                 _safe_remove(seg.temp_path)
             for seg in audio_segments:
@@ -2771,6 +3548,7 @@ class DownloadEngine:
             return
 
         seg_timeout = aiohttp.ClientTimeout(sock_read=HLS_SEGMENT_TIMEOUT)
+        manifest_anchor = task.stream_manifest_url or task.url
 
         headers = dict(task.headers)
         if seg.byterange_length > 0:
@@ -2779,9 +3557,20 @@ class DownloadEngine:
 
         for attempt in range(DEFAULT_RETRY_COUNT):
             try:
-                async with session.get(
-                    seg.url, headers=headers, proxy=proxy, timeout=seg_timeout
+                async with _SafeResponseContext(
+                    session,
+                    "GET",
+                    seg.url,
+                    headers=headers,
+                    initial_url=manifest_anchor,
+                    cookie_records=task.cookie_records,
+                    proxy=proxy,
+                    timeout=seg_timeout,
                 ) as resp:
+                    if getattr(resp, "status", 200) == 401:
+                        raise AuthenticationRequiredError(
+                            f"Authentication required for HLS segment (HTTP 401): {redact_url(seg.url)}"
+                        )
                     resp.raise_for_status()
                     data = await resp.read()
 
@@ -2796,6 +3585,8 @@ class DownloadEngine:
                         headers=task.headers,
                         key_cache=key_cache,
                         media_sequence=seg.media_sequence,
+                        initial_url=manifest_anchor,
+                        cookie_records=task.cookie_records,
                     )
 
                 os.makedirs(os.path.dirname(seg.temp_path) or ".", exist_ok=True)
@@ -2807,14 +3598,23 @@ class DownloadEngine:
                 task._fire_progress()
                 return
 
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, AuthenticationRequiredError, SandboxResourceError):
                 raise
             except Exception as e:
+                if getattr(e, "status", None) == 401:
+                    raise AuthenticationRequiredError(
+                        f"Authentication required for HLS segment (HTTP 401): {redact_url(seg.url)}"
+                    ) from e
                 if attempt == DEFAULT_RETRY_COUNT - 1:
                     if WREQ_AVAILABLE:
                         try:
                             data = await wreq_fetch_bytes(
-                                seg.url, headers=headers, proxy=proxy, timeout=HLS_SEGMENT_TIMEOUT
+                                seg.url,
+                                headers=headers,
+                                proxy=proxy,
+                                timeout=HLS_SEGMENT_TIMEOUT,
+                                initial_url=manifest_anchor,
+                                cookie_records=task.cookie_records,
                             )
                             if seg.key_url:
                                 data = await _decrypt_segment(
@@ -2827,6 +3627,8 @@ class DownloadEngine:
                                     headers=task.headers,
                                     key_cache=key_cache,
                                     media_sequence=seg.media_sequence,
+                                    initial_url=manifest_anchor,
+                                    cookie_records=task.cookie_records,
                                 )
                             os.makedirs(os.path.dirname(seg.temp_path) or ".", exist_ok=True)
                             async with aiofiles.open(seg.temp_path, "wb") as f:
@@ -2841,11 +3643,15 @@ class DownloadEngine:
                         "[HLS] seg %d gave up after %d attempts: %s",
                         seg.index,
                         DEFAULT_RETRY_COUNT,
-                        e,
+                        redact_text(str(e)),
                     )
                     raise
                 log.warning(
-                    "[HLS] seg %d retry %d/%d: %s", seg.index, attempt + 1, DEFAULT_RETRY_COUNT, e
+                    "[HLS] seg %d retry %d/%d: %s",
+                    seg.index,
+                    attempt + 1,
+                    DEFAULT_RETRY_COUNT,
+                    redact_text(str(e)),
                 )
                 await asyncio.sleep(RETRY_DELAY * (2**attempt))
 
@@ -2867,7 +3673,14 @@ class DownloadEngine:
         speed_task = asyncio.create_task(self._speed_loop(task))
 
         try:
-            mpd_text = await self._fetch_text(session, manifest, task.headers, proxy)
+            mpd_text = await self._fetch_text(
+                session,
+                manifest,
+                task.headers,
+                proxy,
+                initial_url=manifest,
+                cookie_records=task.cookie_records,
+            )
             if "<SegmentTemplate" in mpd_text or "<SegmentList" in mpd_text:
                 log.info("[DASH] Detected segmented MPD manifest — delegating to yt-dlp")
                 speed_task.cancel()
@@ -2948,8 +3761,17 @@ class DownloadEngine:
 
         except asyncio.CancelledError:
             raise
+        except (AuthenticationRequiredError, SandboxResourceError, AcquisitionError) as auth_err:
+            task.state = DownloadState.ERROR
+            if isinstance(auth_err, AcquisitionError):
+                task.failure_category = auth_err.category.value
+            task.error = redact_text(str(auth_err))
+            log.error("[DASH] %s failed: %s", task.filename, task.error)
         except Exception as e:
-            log.warning("[DASH] Native DASH pipeline failed (%s) — falling back to yt-dlp", e)
+            log.warning(
+                "[DASH] Native DASH pipeline failed (%s) — falling back to yt-dlp",
+                redact_text(str(e)),
+            )
             await self._run_ytdlp(task)
         finally:
             speed_task.cancel()
@@ -2967,9 +3789,22 @@ class DownloadEngine:
         proxy: str | None,
     ):
         """Stream a DASH track (video or audio) to a temp file."""
+        manifest_anchor = task.stream_manifest_url or task.url
         for attempt in range(DEFAULT_RETRY_COUNT):
             try:
-                async with session.get(url, headers=task.headers, proxy=proxy) as resp:
+                async with _SafeResponseContext(
+                    session,
+                    "GET",
+                    url,
+                    headers=task.headers,
+                    initial_url=manifest_anchor,
+                    cookie_records=task.cookie_records,
+                    proxy=proxy,
+                ) as resp:
+                    if getattr(resp, "status", 200) == 401:
+                        raise AuthenticationRequiredError(
+                            f"Authentication required for DASH track (HTTP 401): {redact_url(url)}"
+                        )
                     resp.raise_for_status()
                     async with aiofiles.open(out_path, "wb") as f:
                         async for chunk in resp.content.iter_chunked(CHUNK_SIZE):
@@ -2980,13 +3815,23 @@ class DownloadEngine:
                             task.downloaded += len(chunk)
                             task._fire_progress()
                 return
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, AuthenticationRequiredError, SandboxResourceError):
                 raise
             except Exception as e:
+                if getattr(e, "status", None) == 401:
+                    raise AuthenticationRequiredError(
+                        f"Authentication required for DASH track (HTTP 401): {redact_url(url)}"
+                    ) from e
                 if attempt == DEFAULT_RETRY_COUNT - 1:
                     if WREQ_AVAILABLE:
                         try:
-                            data = await wreq_fetch_bytes(url, headers=task.headers, proxy=proxy)
+                            data = await wreq_fetch_bytes(
+                                url,
+                                headers=task.headers,
+                                proxy=proxy,
+                                initial_url=manifest_anchor,
+                                cookie_records=task.cookie_records,
+                            )
                             async with aiofiles.open(out_path, "wb") as f:
                                 await f.write(data)
                             await self.speed_limiter.consume(len(data))
@@ -2996,7 +3841,12 @@ class DownloadEngine:
                         except Exception as wreq_exc:
                             log.debug("[DASH] wreq fallback failed: %s", wreq_exc)
                     raise
-                log.warning("[DASH] Track retry %d/%d: %s", attempt + 1, DEFAULT_RETRY_COUNT, e)
+                log.warning(
+                    "[DASH] Track retry %d/%d: %s",
+                    attempt + 1,
+                    DEFAULT_RETRY_COUNT,
+                    redact_text(str(e)),
+                )
                 await asyncio.sleep(RETRY_DELAY * (2**attempt))
 
     def _build_ytdlp_cmd(
@@ -3781,17 +4631,75 @@ class DownloadEngine:
 
     async def _run_blob(self, task: DownloadTask):
         """
-        Blob URLs can't be fetched externally.
-        Re-route to yt-dlp using the page URL stored in task.referrer.
+        Complete a chunk-staged browser blob download (SM-14) or, ONLY when an
+        explicit supported media stream/extractor matches the page URL, delegate to yt-dlp.
         """
-        page_url = task.referrer or task.url
-        if not page_url or page_url.startswith("blob:"):
+        staged_path = getattr(task, "staged_blob_path", "") or ""
+        if staged_path:
+            task.state = DownloadState.VERIFYING
+            task._fire_state()
+            try:
+                if not os.path.isfile(staged_path):
+                    raise RuntimeError("Staged browser blob file is missing or already cleaned up.")
+                actual_size = os.path.getsize(staged_path)
+                if task.total_size > 0 and actual_size != task.total_size:
+                    raise RuntimeError(
+                        f"Staged blob size mismatch: expected {task.total_size:,} B, got {actual_size:,} B"
+                    )
+                if task.expected_checksum:
+                    _verify_checksum(staged_path, task.expected_checksum)
+
+                os.makedirs(task.save_path, exist_ok=True)
+                final = task.full_path
+                try:
+                    await aiofiles.os.replace(staged_path, final)
+                except (ImportError, AttributeError, OSError):
+                    await asyncio.to_thread(shutil.move, staged_path, final)
+
+                task.staged_blob_path = ""
+                task.total_size = actual_size
+                task.downloaded = actual_size
+                task.state = DownloadState.COMPLETED
+                task.completed_at = time.time()
+                task._fire_state()
+                log.info("[blob] Staged transfer completed: %s (%d B)", task.filename, actual_size)
+                return
+            except Exception as exc:
+                _safe_remove(staged_path)
+                task.staged_blob_path = ""
+                task.state = DownloadState.ERROR
+                task.error = redact_text(str(exc))
+                log.error("[blob] Staged blob failed for %s: %s", task.filename, task.error)
+                return
+
+        page_url = task.original_url or task.referrer or ""
+        if not page_url or not page_url.lower().startswith(("http://", "https://")):
             task.state = DownloadState.ERROR
-            task.error = "Blob URL with no fallback page URL — cannot download"
+            task.error = "Blob URL requires in-browser chunked transfer (no media fallback URL)"
             log.error("[blob] %s", task.error)
             return
 
-        log.info("[blob] Redirecting blob URL to yt-dlp with page URL: %s", page_url)
+        # Gate yt-dlp media fallback strictly to supported media extractors or stream manifests
+        is_media_supported = bool(task.stream_manifest_url)
+        if not is_media_supported:
+            try:
+                from plugins.yt_dlp_plugin import YtDlpPlugin
+
+                is_media_supported = YtDlpPlugin().can_handle(page_url)
+            except Exception:
+                is_media_supported = False
+
+        if not is_media_supported:
+            task.state = DownloadState.ERROR
+            task.error = (
+                "Blob URL is not a supported streaming media page; use chunked browser transfer."
+            )
+            log.error("[blob] Rejected generic yt-dlp fallback for %s", redact_url(page_url))
+            return
+
+        log.info(
+            "[blob] Redirecting media blob URL to yt-dlp with page URL: %s", redact_url(page_url)
+        )
         original_url = task.url
         task.url = page_url
         task.download_mode = "ytdlp"
@@ -4101,20 +5009,46 @@ class DownloadEngine:
         url: str,
         headers: dict,
         proxy: str | None,
+        *,
+        initial_url: str = "",
+        cookie_records: Sequence[Mapping[str, Any]] | None = None,
     ) -> str:
-        """Fetch URL as text with retry and wreq anti-bot fallback."""
+        """Fetch URL as text with origin-isolated redirects, retry, and wreq anti-bot fallback."""
+        anchor = initial_url or url
         for attempt in range(DEFAULT_RETRY_COUNT):
             try:
-                async with session.get(url, headers=headers, proxy=proxy) as resp:
+                async with _SafeResponseContext(
+                    session,
+                    "GET",
+                    url,
+                    headers=headers,
+                    initial_url=anchor,
+                    cookie_records=cookie_records,
+                    proxy=proxy,
+                ) as resp:
+                    if getattr(resp, "status", 200) == 401:
+                        raise AuthenticationRequiredError(
+                            f"Authentication required (HTTP 401) for {redact_url(url)}"
+                        )
                     resp.raise_for_status()
                     return await resp.text()
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, AuthenticationRequiredError, SandboxResourceError):
                 raise
-            except Exception:
+            except Exception as exc:
+                if getattr(exc, "status", None) == 401:
+                    raise AuthenticationRequiredError(
+                        f"Authentication required (HTTP 401) for {redact_url(url)}"
+                    ) from exc
                 if attempt == DEFAULT_RETRY_COUNT - 1:
                     if WREQ_AVAILABLE:
                         try:
-                            return await wreq_fetch_text(url, headers=headers, proxy=proxy)
+                            return await wreq_fetch_text(
+                                url,
+                                headers=headers,
+                                proxy=proxy,
+                                initial_url=anchor,
+                                cookie_records=cookie_records,
+                            )
                         except Exception:
                             pass
                     raise

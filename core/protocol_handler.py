@@ -26,6 +26,37 @@ class UnsupportedProtocolError(ValueError):
     pass
 
 
+class SandboxResourceError(UnsupportedProtocolError):
+    """Raised when a ChatGPT sandbox:/ internal workspace URI is encountered."""
+
+    pass
+
+
+def is_sandbox_url(url: str) -> bool:
+    """Return True if URL uses the unsupported ChatGPT sandbox: scheme."""
+    u = _clean_raw_source(url)
+    if not u:
+        return False
+    low = u.lower()
+    if low.startswith("sandbox:"):
+        return True
+    try:
+        return (urlparse(u).scheme or "").lower() == "sandbox"
+    except Exception:
+        return False
+
+
+def sandbox_explanation_message(url: str = "") -> str:
+    """Return a clear non-retryable user explanation for sandbox: references."""
+    ref = f" ({url})" if url else ""
+    return (
+        f"Unsupported sandbox reference{ref}: 'sandbox:' paths point to private workspace "
+        "storage inside ChatGPT and are not network-downloadable URLs. "
+        "Please export or save the file from ChatGPT to your device first, or copy a direct "
+        "authenticated HTTPS download link."
+    )
+
+
 def _clean_raw_source(url: str) -> str:
     """Strip surrounding whitespace, matching quotes/angle brackets, and HTML entities on magnet/torrent URIs."""
     u = (url or "").strip()
@@ -96,6 +127,8 @@ def is_torrent_or_magnet_url(url: str) -> bool:
     u = _clean_raw_source(url)
     if not u:
         return False
+    if is_sandbox_url(u):
+        return False
     if _extract_bare_magnet_uri(u) is not None:
         return True
     low = u.lower()
@@ -113,10 +146,14 @@ def normalize_url(url: str) -> str:
     Normalize HTTP/HTTPS URL.
     For magnet URIs, torrent URIs, local .torrent paths, and bare info-hashes,
     return a canonical usable source string without raising UnsupportedProtocolError.
+    Rejects sandbox: URIs early with SandboxResourceError.
     """
     u = _clean_raw_source(url)
     if not u:
         raise ValueError("URL is empty")
+
+    if is_sandbox_url(u):
+        raise SandboxResourceError(sandbox_explanation_message(u))
 
     # Convert bare info-hash or urn:btih:... to a magnet URI
     magnet_from_hash = _extract_bare_magnet_uri(u)

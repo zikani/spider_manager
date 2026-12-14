@@ -18,6 +18,8 @@ from config.constants import DownloadState
 from core.download_engine import DownloadSegment, DownloadTask, StreamSegment
 from utils.logger import get_logger
 
+from utils.security import redact_headers, redact_text, redact_url
+
 log = get_logger(__name__)
 
 QUEUE_SCHEMA_VERSION = 2
@@ -64,10 +66,10 @@ def normalize_task_state(value: Any, *, default: str = DownloadState.PAUSED) -> 
 
 
 def task_to_dict(task: DownloadTask) -> dict[str, Any]:
-    """Serialize a DownloadTask into the canonical schema dictionary."""
+    """Serialize a DownloadTask into the canonical schema dictionary with secrets redacted."""
     return {
         "id": str(task.id),
-        "url": str(task.url),
+        "url": redact_url(str(task.url)),
         "filename": str(task.filename),
         "save_path": str(task.save_path),
         "total_size": int(task.total_size or 0),
@@ -75,39 +77,40 @@ def task_to_dict(task: DownloadTask) -> dict[str, Any]:
         "state": normalize_task_state(task.state, default=DownloadState.QUEUED),
         "category": str(task.category or "Other"),
         "download_mode": str(task.download_mode or "direct"),
-        "stream_manifest_url": str(task.stream_manifest_url or ""),
+        "stream_manifest_url": redact_url(str(task.stream_manifest_url or "")),
         "stream_type": str(task.stream_type or ""),
         "stream_duration_sec": float(task.stream_duration_sec or 0.0),
         "is_live": bool(task.is_live),
         "preferred_quality": str(task.preferred_quality or ""),
         "selected_format_id": str(task.selected_format_id or ""),
-        "secondary_url": str(task.secondary_url or ""),
-        "secondary_headers": dict(task.secondary_headers or {}),
+        "secondary_url": redact_url(str(task.secondary_url or "")),
+        "secondary_headers": redact_headers(task.secondary_headers or {}),
         "stream_expires_at": float(task.stream_expires_at or 0.0),
         "source_user_agent": str(task.source_user_agent or ""),
-        "source_url": str(task.source_url or ""),
+        "source_url": redact_url(str(task.source_url or "")),
         "client_profile": str(task.client_profile or ""),
-        "original_url": str(task.original_url or ""),
+        "original_url": redact_url(str(task.original_url or "")),
         "clip_start": str(task.clip_start or ""),
         "clip_end": str(task.clip_end or ""),
         "subtitle_langs": str(task.subtitle_langs or ""),
         "embed_subtitles": task.embed_subtitles,
         "zero_merge": task.zero_merge,
-        "ftp_options": dict(task.ftp_options or {}),
+        "ftp_options": redact_headers(task.ftp_options or {}),
         "stop_live_requested": bool(task.stop_live_requested),
         "torrent_info_hash": str(task.torrent_info_hash or ""),
         "torrent_files": list(task.torrent_files or []),
-        "torrent_trackers": list(task.torrent_trackers or []),
+        "torrent_trackers": [redact_url(str(tr)) for tr in (task.torrent_trackers or [])],
         "torrent_selected_files": list(task.torrent_selected_files or []),
         "speed": float(task.speed or 0.0),
         "peak_speed": float(task.peak_speed or 0.0),
         "eta": int(task.eta or 0),
-        "error": str(task.error or ""),
+        "error": redact_text(str(task.error or "")),
+        "failure_category": str(task.failure_category or ""),
         "retry_count": int(task.retry_count or 0),
         "expected_checksum": str(task.expected_checksum or ""),
         "accepts_ranges": bool(task.accepts_ranges),
-        "referrer": str(task.referrer or ""),
-        "headers": dict(task.headers or {}),
+        "referrer": redact_url(str(task.referrer or "")),
+        "headers": redact_headers(task.headers or {}),
         "created_at": float(task.created_at or 0.0),
         "started_at": task.started_at,
         "completed_at": task.completed_at,
@@ -124,17 +127,17 @@ def task_to_dict(task: DownloadTask) -> dict[str, Any]:
         ],
         "stream_segments": [
             {
-                "url": str(s.url),
+                "url": redact_url(str(s.url)),
                 "index": int(s.index),
                 "duration_sec": float(s.duration_sec or 0.0),
                 "temp_path": str(s.temp_path or ""),
                 "complete": bool(s.complete),
-                "key_url": str(s.key_url or ""),
+                "key_url": redact_url(str(s.key_url or "")),
                 "key_iv": str(s.key_iv or ""),
                 "byterange_start": int(s.byterange_start or 0),
                 "byterange_length": int(s.byterange_length or 0),
                 "media_sequence": int(s.media_sequence or 0),
-                "init_url": str(s.init_url or ""),
+                "init_url": redact_url(str(s.init_url or "")),
                 "init_byterange_start": int(s.init_byterange_start or 0),
                 "init_byterange_length": int(s.init_byterange_length or 0),
             }
@@ -193,6 +196,7 @@ def dict_to_task(d: dict[str, Any]) -> DownloadTask:
         peak_speed=float(d.get("peak_speed") or 0.0),
         eta=int(d.get("eta") or 0),
         error=str(d.get("error") or ""),
+        failure_category=str(d.get("failure_category") or ""),
         retry_count=int(d.get("retry_count") or 0),
         expected_checksum=str(d.get("expected_checksum") or ""),
         accepts_ranges=bool(d.get("accepts_ranges", True)),

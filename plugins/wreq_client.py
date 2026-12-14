@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 from email.message import Message
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
 
 import certifi
 
@@ -481,6 +481,72 @@ def _is_permanent_response(status: int, headers) -> tuple[bool, bool]:
     return (status in PERMANENT_STATUS_CODES or cf), cf
 
 
+def _no_redirect_policy():
+    if hasattr(wreq.redirect.Policy, "none"):
+        return wreq.redirect.Policy.none()
+    return wreq.redirect.Policy.limited(0)
+
+
+def _extract_location(header_map) -> str:
+    for k, v in _decode_header_items(header_map):
+        if k.lower() == "location" and v:
+            return v.strip()
+    return ""
+
+
+async def _wreq_send_with_safe_redirects(
+    client,
+    method: str,
+    url: str,
+    base_headers: Mapping[str, str],
+    *,
+    initial_url: str = "",
+    cookie_records: Sequence[Mapping[str, Any]] | None = None,
+    allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
+    max_redirects: int = 10,
+):
+    """Execute an async wreq request following up to ``max_redirects`` safely across origins."""
+    from utils.security import build_origin_headers, resolve_redirect_url
+
+    current_url = url
+    origin_anchor = initial_url or url
+    current_method = method.upper()
+    for _ in range(max_redirects + 1):
+        scoped = build_origin_headers(
+            base_headers,
+            current_url,
+            initial_url=origin_anchor,
+            cookie_records=cookie_records,
+            allowed_auth_origins=allowed_auth_origins,
+        )
+        req_kwargs: dict[str, Any] = {}
+        if scoped:
+            req_kwargs["headers"] = _header_map_from_dict(scoped)
+        if current_method == "HEAD":
+            resp = await client.head(current_url, **req_kwargs)
+        else:
+            resp = await client.get(current_url, **req_kwargs)
+        status = resp.status.as_int()
+        if status in (301, 302, 303, 307, 308):
+            location = _extract_location(resp.headers)
+            resp.close()
+            if not location:
+                raise RuntimeError(
+                    f"HTTP {status} redirect missing Location header from {current_url}"
+                )
+            next_url = resolve_redirect_url(current_url, location)
+            if not next_url or not next_url.lower().startswith(("http://", "https://")):
+                raise RuntimeError(f"Unsupported redirect target from {current_url}")
+            if status == 303 and current_method != "HEAD":
+                current_method = "GET"
+            elif status in (301, 302) and current_method not in ("GET", "HEAD"):
+                current_method = "GET"
+            current_url = next_url
+            continue
+        return resp, current_url
+    raise RuntimeError(f"Exceeded maximum redirects ({max_redirects}) for {url}")
+
+
 def build_async_client(
     *,
     proxy: str | None = None,
@@ -491,6 +557,7 @@ def build_async_client(
     client_profile: str | None = None,
     emulation: Any = ...,
     url: str = "",
+    follow_redirects: bool = True,
 ):
     """Build an async `wreq.Client` matching Ghost-Downloader-3's TLS/DNS/proxy configuration."""
     if not WREQ_AVAILABLE:
@@ -508,8 +575,8 @@ def build_async_client(
 
     cfg: dict[str, Any] = {
         "tls_verify": Path(certifi.where()) if opts["verify_ssl"] else False,
-        "redirect": wreq.redirect.Policy.limited(10),
-        "cookie_store": True,
+        "redirect": wreq.redirect.Policy.limited(10) if follow_redirects else _no_redirect_policy(),
+        "cookie_store": bool(follow_redirects),
         "timeout": datetime.timedelta(seconds=float(timeout)),
     }
     if resolved_emulation is not None:
@@ -535,6 +602,7 @@ def build_blocking_client(
     emulation: Any = ...,
     cookie_jar: Any = None,
     url: str = "",
+    follow_redirects: bool = True,
 ):
     """Build a blocking `wreq.blocking.Client` matching Ghost-Downloader-3 configuration."""
     if not WREQ_AVAILABLE:
@@ -552,7 +620,7 @@ def build_blocking_client(
 
     cfg: dict[str, Any] = {
         "tls_verify": Path(certifi.where()) if opts["verify_ssl"] else False,
-        "redirect": wreq.redirect.Policy.limited(10),
+        "redirect": wreq.redirect.Policy.limited(10) if follow_redirects else _no_redirect_policy(),
         "timeout": datetime.timedelta(seconds=float(timeout)),
     }
     if resolved_emulation is not None:
@@ -562,7 +630,7 @@ def build_blocking_client(
     if cookie_jar is not None:
         cfg["cookie_provider"] = cookie_jar
     else:
-        cfg["cookie_store"] = True
+        cfg["cookie_store"] = bool(follow_redirects)
 
     if proxy:
         cfg["proxies"] = [wreq.Proxy.all(proxy)]
@@ -581,8 +649,11 @@ async def wreq_fetch_bytes(
     client_profile: str | None = None,
     verify_ssl: bool | None = None,
     use_system_dns: bool | None = None,
+    initial_url: str = "",
+    cookie_records: Sequence[Mapping[str, Any]] | None = None,
+    allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
 ) -> bytes:
-    """Fetch raw bytes from URL using `wreq` browser emulation."""
+    """Fetch raw bytes from URL using `wreq` browser emulation and safe cross-origin redirects."""
     opts = resolve_client_options(
         url=url,
         headers=headers,
@@ -597,23 +668,29 @@ async def wreq_fetch_bytes(
         verify_ssl=opts["verify_ssl"],
         use_system_dns=opts["use_system_dns"],
         emulation=opts["emulation"],
+        follow_redirects=False,
     )
     try:
-        req_kwargs: dict[str, Any] = {}
-        if opts["headers"]:
-            req_kwargs["headers"] = _header_map_from_dict(opts["headers"])
-        resp = await client.get(url, **req_kwargs)
+        resp, final_url = await _wreq_send_with_safe_redirects(
+            client,
+            "GET",
+            url,
+            opts["headers"],
+            initial_url=initial_url,
+            cookie_records=cookie_records,
+            allowed_auth_origins=allowed_auth_origins,
+        )
         try:
             status = resp.status.as_int()
             perm, cf = _is_permanent_response(status, resp.headers)
             if perm:
                 raise WreqPermanentError(
-                    f"HTTP {status} from {url}" + (" (Cloudflare challenge)" if cf else ""),
+                    f"HTTP {status} from {final_url}" + (" (Cloudflare challenge)" if cf else ""),
                     status=status,
                     cf_mitigated=cf,
                 )
             if status >= 400:
-                raise RuntimeError(f"HTTP {status} from {url}")
+                raise RuntimeError(f"HTTP {status} from {final_url}")
             raw = await resp.bytes()
             return bytes(raw)
         finally:
@@ -631,6 +708,9 @@ async def wreq_fetch_text(
     client_profile: str | None = None,
     verify_ssl: bool | None = None,
     use_system_dns: bool | None = None,
+    initial_url: str = "",
+    cookie_records: Sequence[Mapping[str, Any]] | None = None,
+    allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
 ) -> str:
     """Fetch UTF-8 text from URL using `wreq` browser emulation."""
     data = await wreq_fetch_bytes(
@@ -642,6 +722,9 @@ async def wreq_fetch_text(
         client_profile=client_profile,
         verify_ssl=verify_ssl,
         use_system_dns=use_system_dns,
+        initial_url=initial_url,
+        cookie_records=cookie_records,
+        allowed_auth_origins=allowed_auth_origins,
     )
     return data.decode("utf-8", errors="replace")
 
@@ -658,10 +741,13 @@ async def wreq_stream_download(
     verify_ssl: bool | None = None,
     use_system_dns: bool | None = None,
     should_stop: Callable[[], bool] | None = None,
+    initial_url: str = "",
+    cookie_records: Sequence[Mapping[str, Any]] | None = None,
+    allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
 ) -> tuple[int, dict[str, str]]:
     """
-    Stream response body chunks via `wreq` async client, skipping HTTP/2 HeaderMap trailers
-    and raising `WreqPermanentError` on permanent rejection or Cloudflare challenge.
+    Stream response body chunks via `wreq` async client, skipping HTTP/2 HeaderMap trailers,
+    enforcing origin-isolated redirects, and raising `WreqPermanentError` on permanent rejection.
 
     Returns (status_code, decoded_response_headers_dict).
     """
@@ -679,12 +765,18 @@ async def wreq_stream_download(
         verify_ssl=opts["verify_ssl"],
         use_system_dns=opts["use_system_dns"],
         emulation=opts["emulation"],
+        follow_redirects=False,
     )
     try:
-        req_kwargs: dict[str, Any] = {}
-        if opts["headers"]:
-            req_kwargs["headers"] = _header_map_from_dict(opts["headers"])
-        resp = await client.get(url, **req_kwargs)
+        resp, final_url = await _wreq_send_with_safe_redirects(
+            client,
+            "GET",
+            url,
+            opts["headers"],
+            initial_url=initial_url,
+            cookie_records=cookie_records,
+            allowed_auth_origins=allowed_auth_origins,
+        )
         try:
             status = resp.status.as_int()
             if status == 416:
@@ -694,12 +786,12 @@ async def wreq_stream_download(
             perm, cf = _is_permanent_response(status, resp.headers)
             if perm:
                 raise WreqPermanentError(
-                    f"HTTP {status} downloading {url}" + (" (cf-mitigated)" if cf else ""),
+                    f"HTTP {status} downloading {final_url}" + (" (cf-mitigated)" if cf else ""),
                     status=status,
                     cf_mitigated=cf,
                 )
             if status >= 400:
-                raise RuntimeError(f"HTTP {status} downloading {url}")
+                raise RuntimeError(f"HTTP {status} downloading {final_url}")
 
             hdr_dict = {k: v for k, v in _decode_header_items(resp.headers)}
             async for chunk in resp.stream():
@@ -781,10 +873,13 @@ async def wreq_probe(
     client_profile: str | None = None,
     verify_ssl: bool | None = None,
     use_system_dns: bool | None = None,
+    initial_url: str = "",
+    cookie_records: Sequence[Mapping[str, Any]] | None = None,
+    allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
 ) -> dict:
     """
     Probe URL metadata using Ghost-Downloader-3's Range bytes=1-1 -> bytes=0-0 strategy
-    (with HEAD fallback for servers that reject byte ranges).
+    (with HEAD fallback and origin-isolated redirect handling).
     """
     opts = resolve_client_options(
         url=url,
@@ -800,6 +895,7 @@ async def wreq_probe(
         verify_ssl=opts["verify_ssl"],
         use_system_dns=opts["use_system_dns"],
         emulation=opts["emulation"],
+        follow_redirects=False,
     )
     base_headers = dict(opts["headers"])
     base_headers.setdefault("Accept-Encoding", "identity")
@@ -807,30 +903,44 @@ async def wreq_probe(
         # 1) Ghost-Downloader-3 Range: bytes=1-1 probe
         probe_headers = dict(base_headers)
         probe_headers["Range"] = "bytes=1-1"
-        resp = await client.get(url, headers=_header_map_from_dict(probe_headers))
+        resp, final_url = await _wreq_send_with_safe_redirects(
+            client,
+            "GET",
+            url,
+            probe_headers,
+            initial_url=initial_url,
+            cookie_records=cookie_records,
+            allowed_auth_origins=allowed_auth_origins,
+        )
         try:
             status = resp.status.as_int()
             perm, cf = _is_permanent_response(status, resp.headers)
             if perm:
                 raise WreqPermanentError(
-                    f"HTTP {status} probing {url}" + (" (cf-mitigated)" if cf else ""),
+                    f"HTTP {status} probing {final_url}" + (" (cf-mitigated)" if cf else ""),
                     status=status,
                     cf_mitigated=cf,
                 )
 
             if status == 206:
-                return _parse_wreq_probe(resp, resp.url)
+                return _parse_wreq_probe(resp, final_url)
 
             if status == 200:
                 hdr_items = {k.lower(): v for k, v in _decode_header_items(resp.headers)}
                 cl = hdr_items.get("content-length")
                 ar = hdr_items.get("accept-ranges", "").lower()
-                # If server ignored Range: bytes=1-1 and returned content-length==1 or omitted CL,
-                # try bytes=0-0 to distinguish a real 1-byte file from a chunked non-range response.
                 if cl is None or cl == "1":
                     probe0 = dict(base_headers)
                     probe0["Range"] = "bytes=0-0"
-                    resp0 = await client.get(url, headers=_header_map_from_dict(probe0))
+                    resp0, final_url0 = await _wreq_send_with_safe_redirects(
+                        client,
+                        "GET",
+                        url,
+                        probe0,
+                        initial_url=initial_url,
+                        cookie_records=cookie_records,
+                        allowed_auth_origins=allowed_auth_origins,
+                    )
                     try:
                         st0 = resp0.status.as_int()
                         if st0 == 206 or (
@@ -840,21 +950,27 @@ async def wreq_probe(
                             .get("accept-ranges", "")
                             .lower()
                         ):
-                            return _parse_wreq_probe(resp0, resp0.url)
+                            return _parse_wreq_probe(resp0, final_url0)
                     finally:
                         resp0.close()
 
-                parsed_get = _parse_wreq_probe(resp, resp.url)
+                parsed_get = _parse_wreq_probe(resp, final_url)
                 if "bytes" in ar and cl is not None and cl != "1":
                     return parsed_get
 
-                # Server returned 200 without advertising Accept-Ranges on GET; check HEAD
-                # (some servers/CDNs advertise Accept-Ranges and canonical Content-Type only on HEAD).
                 try:
-                    head_resp = await client.head(url, headers=_header_map_from_dict(base_headers))
+                    head_resp, final_head_url = await _wreq_send_with_safe_redirects(
+                        client,
+                        "HEAD",
+                        url,
+                        base_headers,
+                        initial_url=initial_url,
+                        cookie_records=cookie_records,
+                        allowed_auth_origins=allowed_auth_origins,
+                    )
                     try:
                         if head_resp.status.as_int() < 400:
-                            parsed_head = _parse_wreq_probe(head_resp, head_resp.url)
+                            parsed_head = _parse_wreq_probe(head_resp, final_head_url)
                             if parsed_head["resumable"] or (
                                 parsed_head["size"] > 0 and parsed_get["size"] == 0
                             ):
@@ -866,22 +982,31 @@ async def wreq_probe(
 
                 return parsed_get
 
-            # 416 / non-range status -> try HEAD / bytes=0-0
         finally:
             resp.close()
 
         # 2) Fallback HEAD request
         try:
-            head_resp = await client.head(url, headers=_header_map_from_dict(base_headers))
+            head_resp, final_head_url = await _wreq_send_with_safe_redirects(
+                client,
+                "HEAD",
+                url,
+                base_headers,
+                initial_url=initial_url,
+                cookie_records=cookie_records,
+                allowed_auth_origins=allowed_auth_origins,
+            )
             try:
                 head_status = head_resp.status.as_int()
                 perm, cf = _is_permanent_response(head_status, head_resp.headers)
                 if perm:
                     raise WreqPermanentError(
-                        f"HTTP {head_status} probing {url}", status=head_status, cf_mitigated=cf
+                        f"HTTP {head_status} probing {final_head_url}",
+                        status=head_status,
+                        cf_mitigated=cf,
                     )
                 if head_status < 400:
-                    return _parse_wreq_probe(head_resp, head_resp.url)
+                    return _parse_wreq_probe(head_resp, final_head_url)
             finally:
                 head_resp.close()
         except WreqPermanentError:
@@ -892,12 +1017,20 @@ async def wreq_probe(
         # 3) Last fallback GET bytes=0-0
         get0_headers = dict(base_headers)
         get0_headers["Range"] = "bytes=0-0"
-        resp2 = await client.get(url, headers=_header_map_from_dict(get0_headers))
+        resp2, final_url2 = await _wreq_send_with_safe_redirects(
+            client,
+            "GET",
+            url,
+            get0_headers,
+            initial_url=initial_url,
+            cookie_records=cookie_records,
+            allowed_auth_origins=allowed_auth_origins,
+        )
         try:
             st2 = resp2.status.as_int()
             if st2 >= 400:
-                raise WreqPermanentError(f"HTTP {st2} probing {url}", status=st2)
-            return _parse_wreq_probe(resp2, resp2.url)
+                raise WreqPermanentError(f"HTTP {st2} probing {final_url2}", status=st2)
+            return _parse_wreq_probe(resp2, final_url2)
         finally:
             resp2.close()
     finally:
@@ -914,7 +1047,9 @@ def wreq_fetch_text_sync(
     verify_ssl: bool | None = None,
     use_system_dns: bool | None = None,
 ) -> str:
-    """Synchronous fetch using `wreq.blocking` for worker threads."""
+    """Synchronous fetch using `wreq.blocking` with safe origin-isolated redirects."""
+    from utils.security import build_origin_headers, resolve_redirect_url
+
     opts = resolve_client_options(
         url=url,
         headers=headers,
@@ -929,23 +1064,36 @@ def wreq_fetch_text_sync(
         verify_ssl=opts["verify_ssl"],
         use_system_dns=opts["use_system_dns"],
         emulation=opts["emulation"],
+        follow_redirects=False,
     )
     try:
-        req_kwargs: dict[str, Any] = {}
-        if opts["headers"]:
-            req_kwargs["headers"] = _header_map_from_dict(opts["headers"])
-        with client.get(url, **req_kwargs) as resp:
-            status = resp.status.as_int()
-            perm, cf = _is_permanent_response(status, resp.headers)
-            if perm:
-                raise WreqPermanentError(
-                    f"HTTP {status} from {url}" + (" (cf-mitigated)" if cf else ""),
-                    status=status,
-                    cf_mitigated=cf,
-                )
-            if status >= 400:
-                raise RuntimeError(f"HTTP {status} from {url}")
-            return bytes(resp.bytes()).decode("utf-8", errors="replace")
+        current_url = url
+        for _ in range(11):
+            scoped = build_origin_headers(opts["headers"], current_url, initial_url=url)
+            req_kwargs: dict[str, Any] = {}
+            if scoped:
+                req_kwargs["headers"] = _header_map_from_dict(scoped)
+            with client.get(current_url, **req_kwargs) as resp:
+                status = resp.status.as_int()
+                if status in (301, 302, 303, 307, 308):
+                    location = _extract_location(resp.headers)
+                    if not location:
+                        raise RuntimeError(
+                            f"HTTP {status} redirect missing Location from {current_url}"
+                        )
+                    current_url = resolve_redirect_url(current_url, location)
+                    continue
+                perm, cf = _is_permanent_response(status, resp.headers)
+                if perm:
+                    raise WreqPermanentError(
+                        f"HTTP {status} from {current_url}" + (" (cf-mitigated)" if cf else ""),
+                        status=status,
+                        cf_mitigated=cf,
+                    )
+                if status >= 400:
+                    raise RuntimeError(f"HTTP {status} from {current_url}")
+                return bytes(resp.bytes()).decode("utf-8", errors="replace")
+        raise RuntimeError(f"Exceeded maximum redirects for {url}")
     finally:
         client.close()
 

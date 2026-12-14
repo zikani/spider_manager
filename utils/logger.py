@@ -38,6 +38,19 @@ def _already_configured(root: logging.Logger) -> bool:
     return any(getattr(h, "_spider_tag", None) == _HANDLER_TAG for h in root.handlers)
 
 
+class _RedactingFormatter(logging.Formatter):
+    """Formatter that masks credentials, cookies, and auth query secrets before output."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        formatted = super().format(record)
+        try:
+            from utils.security import redact_text
+
+            return redact_text(formatted)
+        except Exception:
+            return formatted
+
+
 def setup_logging(level: int | None = None) -> None:
     """Configure the root logger with console + rotating-file handlers.
 
@@ -56,7 +69,7 @@ def setup_logging(level: int | None = None) -> None:
                 h.setLevel(level)
         return
 
-    formatter = logging.Formatter(_LOG_FORMAT, _DATE_FORMAT)
+    formatter = _RedactingFormatter(_LOG_FORMAT, _DATE_FORMAT)
 
     console = logging.StreamHandler(sys.stderr)
     console.setFormatter(formatter)

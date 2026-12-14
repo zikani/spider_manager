@@ -20,14 +20,32 @@
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
-const HOST_NAME             = "com.spidermanager.bridge";
-const MAX_DETECTED_MEDIA    = 200;
-const MAX_HEADERS_AGE       = 300_000;      // 5 min
-const MAX_RETRY_ATTEMPTS    = 3;
-const RETRY_BASE_DELAY      = 1_500;        // ms  (doubles each retry)
-const MAX_HISTORY           = 200;
-const PRUNE_INTERVAL        = 300_000;      // 5 min
-const MAX_QUEUE_SIZE        = 500;
+const HOST_NAME                 = "com.spidermanager.bridge";
+const MAX_DETECTED_MEDIA        = 200;
+const MAX_HEADERS_AGE           = 300_000;      // 5 min
+const MAX_RETRY_ATTEMPTS        = 3;
+const RETRY_BASE_DELAY          = 1_500;        // ms  (doubles each retry)
+const MAX_HISTORY               = 200;
+const PRUNE_INTERVAL            = 300_000;      // 5 min
+const MAX_QUEUE_SIZE            = 500;
+const MAX_IPC_BLOB_CHUNK_CHARS  = 512 * 1024;
+const MAX_IPC_BLOB_TOTAL_BYTES  = 64 * 1024 * 1024;
+const INTERCEPT_DEDUPE_TTL_MS   = 5_000;
+
+const INTERCEPT_POLICY_KEY      = "spider_intercept_policy_v1";
+const DEFAULT_INTERCEPT_POLICY  = {
+    interceptGenericDownloads: false,
+    allowedExtensions: [
+        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+        "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso",
+        "json", "csv", "txt", "xml", "apk", "exe", "msi",
+        "dmg", "deb", "rpm", "epub",
+    ],
+    excludedExtensions: [],
+    excludedDomains: [],
+    minSizeBytes: 0,
+    maxSizeBytes: 0,
+};
 
 // File extensions that indicate a downloadable media file
 const MEDIA_EXTENSIONS = new Set([
@@ -51,17 +69,28 @@ const STREAM_CONTENT_TYPES = {
 
 // ─── State & MV3 Session Persistence ──────────────────────────────────────────
 
-const SESSION_STATE_KEY    = "spider_extension_state_v1";
-let   detectedMedia        = [];
-const requestHeadersMap    = new Map();    // url → { requestHeaders, responseHeaders, method, statusCode, contentType, timestamp }
-const hlsStreams           = new Map();    // manifestUrl → parsed HLS info
-const videoStreams         = new Map();    // url → platform / DASH info
-const inFlightManifests    = new Map();    // manifestUrl → Promise<info|null>
-let   downloadQueue        = [];
-let   downloadHistory      = [];
-let   queueRunning         = false;
-let   _hydratePromise      = null;
-let   _persistTimer        = null;
+const SESSION_STATE_KEY      = "spider_extension_state_v1";
+let   detectedMedia          = [];
+const requestHeadersMap      = new Map();    // canonical/url → { requestHeaders, responseHeaders, method, statusCode, contentType, origin, timestamp }
+const redirectParentMap      = new Map();    // targetUrl → { fromUrl, timestamp }
+const recentlyInterceptedMap = new Map();    // canonicalUrl → timestamp
+const activeTabBlobTransfers = new Map();    // tabId → Set<transferId>
+const blobTransferMeta       = new Map();    // transferId → { tabId }
+const hlsStreams             = new Map();    // manifestUrl → parsed HLS info
+const videoStreams           = new Map();    // url → platform / DASH info
+const inFlightManifests      = new Map();    // manifestUrl → Promise<info|null>
+let   downloadQueue          = [];
+let   downloadHistory        = [];
+let   queueRunning           = false;
+let   _hydratePromise        = null;
+let   _policyPromise         = null;
+let   _persistTimer          = null;
+let   interceptPolicy        = {
+    ...DEFAULT_INTERCEPT_POLICY,
+    allowedExtensions: [...DEFAULT_INTERCEPT_POLICY.allowedExtensions],
+    excludedExtensions: [],
+    excludedDomains: [],
+};
 
 async function ensureHydrated() {
     if (_hydratePromise) return _hydratePromise;
@@ -115,12 +144,90 @@ function notifyMediaUpdated(tabId = null) {
 
 ensureHydrated();
 
+function normalizeInterceptPolicy(raw = {}) {
+    const cleanList = (arr, stripDot = false) =>
+        Array.isArray(arr)
+            ? arr.map(v => String(v || "").trim().toLowerCase().replace(stripDot ? /^\./ : /^$/, "")).filter(Boolean)
+            : [];
+    return {
+        interceptGenericDownloads: Boolean(raw.interceptGenericDownloads),
+        allowedExtensions: Array.isArray(raw.allowedExtensions)
+            ? cleanList(raw.allowedExtensions, true)
+            : [...DEFAULT_INTERCEPT_POLICY.allowedExtensions],
+        excludedExtensions: cleanList(raw.excludedExtensions, true),
+        excludedDomains: cleanList(raw.excludedDomains, false),
+        minSizeBytes: Math.max(0, Number(raw.minSizeBytes) || 0),
+        maxSizeBytes: Math.max(0, Number(raw.maxSizeBytes) || 0),
+    };
+}
+
+async function ensureInterceptPolicy() {
+    if (_policyPromise) return _policyPromise;
+    _policyPromise = (async () => {
+        try {
+            const localStore = chrome?.storage?.local;
+            if (!localStore?.get) return interceptPolicy;
+            const res = await localStore.get(INTERCEPT_POLICY_KEY);
+            const saved = res?.[INTERCEPT_POLICY_KEY];
+            if (saved && typeof saved === "object") {
+                interceptPolicy = normalizeInterceptPolicy(saved);
+            }
+        } catch (err) {
+            console.warn("[Spider] Failed loading intercept policy:", err);
+        }
+        return interceptPolicy;
+    })();
+    return _policyPromise;
+}
+
+async function saveInterceptPolicy(patch = {}) {
+    interceptPolicy = normalizeInterceptPolicy({ ...interceptPolicy, ...patch });
+    _policyPromise = Promise.resolve(interceptPolicy);
+    try {
+        await chrome?.storage?.local?.set?.({ [INTERCEPT_POLICY_KEY]: interceptPolicy });
+    } catch (err) {
+        console.warn("[Spider] Failed saving intercept policy:", err);
+    }
+    return interceptPolicy;
+}
+
+ensureInterceptPolicy();
+
 // ─── Utility ──────────────────────────────────────────────────────────────────
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 function generateId() {
     return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function isSandboxUrl(url = "") {
+    return String(url || "").trim().toLowerCase().startsWith("sandbox:");
+}
+
+function isAllowedDownloadScheme(url = "") {
+    const trimmed = String(url || "").trim().toLowerCase();
+    if (!trimmed || isSandboxUrl(trimmed)) return false;
+    return trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("blob:");
+}
+
+function canonicalUrlKey(rawUrl = "") {
+    if (!rawUrl || typeof rawUrl !== "string") return "";
+    try {
+        const u = new URL(rawUrl.trim());
+        u.hash = "";
+        return u.toString();
+    } catch {
+        return rawUrl.trim().split("#")[0];
+    }
+}
+
+function getOriginSafe(rawUrl = "") {
+    try {
+        return new URL(rawUrl).origin.toLowerCase();
+    } catch {
+        return "";
+    }
 }
 
 function urlExtension(url = "") {
@@ -131,6 +238,19 @@ function urlExtension(url = "") {
     } catch {
         return "";
     }
+}
+
+function extractEffectiveExtension(url = "", filename = "") {
+    const fname = String(filename || "").trim();
+    if (fname) {
+        const base = fname.split(/[\\/]/).pop() || "";
+        const dot = base.lastIndexOf(".");
+        if (dot > 0 && dot < base.length - 1) {
+            return base.slice(dot + 1).toLowerCase();
+        }
+    }
+    const uext = urlExtension(url);
+    return uext ? uext.slice(1).toLowerCase() : "";
 }
 
 function isSegmentFragmentUrl(url = "") {
@@ -899,13 +1019,22 @@ function detectPlatformStream(url) {
 // ─── Cookie extraction ────────────────────────────────────────────────────────
 
 async function getCookiesForUrl(url) {
-    if (!url || url.startsWith("blob:")) return { cookieString: "", cookies: [] };
+    if (!url || !/^https?:\/\//i.test(url)) return { cookieString: "", cookies: [] };
     try {
         const cookies = await chrome.cookies.getAll({ url });
         return {
             cookieString: cookies.map(c => `${c.name}=${c.value}`).join("; "),
-            cookies: cookies.map(({ name, value, domain, path, secure, httpOnly }) =>
-                ({ name, value, domain, path, secure, httpOnly })),
+            cookies: cookies.map(({ name, value, domain, path, secure, httpOnly, hostOnly, sameSite, expirationDate }) => ({
+                name,
+                value,
+                domain,
+                path,
+                secure,
+                httpOnly,
+                hostOnly,
+                sameSite,
+                expirationDate,
+            })),
         };
     } catch (err) {
         console.error("[Spider] Cookie extraction failed:", err);
@@ -918,8 +1047,43 @@ async function getCookiesForUrl(url) {
 function pruneOldHeaders() {
     const cutoff = Date.now() - MAX_HEADERS_AGE;
     for (const [key, val] of requestHeadersMap.entries()) {
-        if (val.timestamp < cutoff) requestHeadersMap.delete(key);
+        if ((val?.timestamp || 0) < cutoff) requestHeadersMap.delete(key);
     }
+    for (const [key, val] of redirectParentMap.entries()) {
+        if ((val?.timestamp || 0) < cutoff) redirectParentMap.delete(key);
+    }
+    const dedupeCutoff = Date.now() - INTERCEPT_DEDUPE_TTL_MS;
+    for (const [key, ts] of recentlyInterceptedMap.entries()) {
+        if (ts < dedupeCutoff) recentlyInterceptedMap.delete(key);
+    }
+}
+
+function resolveHeadersForUrl(targetUrl = "") {
+    const origin = getOriginSafe(targetUrl);
+    if (!origin) return null;
+
+    const candidates = [targetUrl, canonicalUrlKey(targetUrl)];
+    let cur = canonicalUrlKey(targetUrl);
+    for (let depth = 0; depth < 6 && cur; depth++) {
+        for (const candidate of [cur, canonicalUrlKey(cur)]) {
+            const info = requestHeadersMap.get(candidate);
+            if (info && (!info.origin || info.origin === origin)) {
+                return info;
+            }
+        }
+        const hop = redirectParentMap.get(cur) || redirectParentMap.get(canonicalUrlKey(cur));
+        if (!hop?.fromUrl || getOriginSafe(hop.fromUrl) !== origin) {
+            break;
+        }
+        cur = hop.fromUrl;
+    }
+    for (const key of candidates) {
+        const info = requestHeadersMap.get(key);
+        if (info && (!info.origin || info.origin === origin)) {
+            return info;
+        }
+    }
+    return null;
 }
 
 // Prune on startup and periodically
@@ -972,7 +1136,7 @@ async function processQueue() {
             addToHistory(item, "success");
         } catch (err) {
             item.attempts++;
-            const maxAttempts = item.payload._isBlob ? 1 : MAX_RETRY_ATTEMPTS;
+            const maxAttempts = (item.payload._isBlob || err?.nonRetryable) ? 1 : MAX_RETRY_ATTEMPTS;
             if (item.attempts < maxAttempts) {
                 item.status = "queued";
                 const delay = RETRY_BASE_DELAY * Math.pow(2, item.attempts - 1);
@@ -1060,36 +1224,61 @@ function upsertDetectedMedia(item) {
     persistState();
 }
 
-async function sendToApp(payload) {
-    const urlForCtx = payload.originalUrl || payload.referrer || payload.url;
-    const isNonHttpUrl = u => !u || u.startsWith("blob:") || u.startsWith("magnet:") || u.startsWith("torrent:");
+function sendNativeRaw(message) {
+    return new Promise((resolve, reject) => {
+        try {
+            const port = chrome.runtime.connectNative(HOST_NAME);
+            let settled = false;
 
-    // Attach cookies (skip blob:/magnet:/torrent: URLs; merge stream URL + page URL cookies)
-    const cookieUrl = (!isNonHttpUrl(payload.url)) ? payload.url : urlForCtx;
-    if (cookieUrl && !isNonHttpUrl(cookieUrl)) {
-        const cookieData = await getCookiesForUrl(cookieUrl);
-        let mergedCookieStr = cookieData.cookieString;
-        let mergedCookies = cookieData.cookies;
-        if (urlForCtx && urlForCtx !== cookieUrl && !isNonHttpUrl(urlForCtx)) {
-            const pageCookies = await getCookiesForUrl(urlForCtx);
-            if (pageCookies.cookieString) {
-                mergedCookieStr = mergedCookieStr
-                    ? `${mergedCookieStr}; ${pageCookies.cookieString}`
-                    : pageCookies.cookieString;
-                mergedCookies = [...mergedCookies, ...pageCookies.cookies];
-            }
+            port.onMessage.addListener(msg => {
+                settled = true;
+                try { port.disconnect(); } catch {}
+                resolve(msg);
+            });
+
+            port.onDisconnect.addListener(() => {
+                if (!settled) {
+                    const err = chrome.runtime.lastError;
+                    reject(new Error(err?.message || "Native port disconnected"));
+                }
+            });
+
+            port.postMessage(message);
+        } catch (err) {
+            reject(err);
         }
-        payload.cookies = mergedCookies;
-        payload.cookieString = mergedCookieStr;
+    });
+}
 
-        const headersInfo = requestHeadersMap.get(payload.url) || requestHeadersMap.get(urlForCtx);
+async function sendToApp(payload) {
+    if (isSandboxUrl(payload?.url)) {
+        const err = new Error(
+            "ChatGPT sandbox: links are internal container paths and cannot be downloaded externally."
+        );
+        err.nonRetryable = true;
+        throw err;
+    }
+
+    const isHttpTarget = /^https?:\/\//i.test(payload?.url || "");
+    const isNonHttpUrl = u => !u || u.startsWith("blob:") || u.startsWith("magnet:") || u.startsWith("torrent:") || isSandboxUrl(u);
+
+    // Scoped credential binding (SM-13): ONLY attach cookies belonging to payload.url's origin.
+    // Never merge page/referrer cookies from a different origin.
+    if (isHttpTarget) {
+        const cookieData = await getCookiesForUrl(payload.url);
+        payload.cookies = cookieData.cookies;
+        payload.cookieString = cookieData.cookieString;
+
+        const headersInfo = resolveHeadersForUrl(payload.url);
         if (headersInfo) {
-            payload.requestHeaders  = headersInfo.requestHeaders  || {};
-            payload.responseHeaders = headersInfo.responseHeaders || {};
+            payload.requestHeaders  = headersInfo.requestHeaders || {};
             payload.method          = headersInfo.method;
             payload.statusCode      = headersInfo.statusCode;
             payload.contentType     = payload.contentType || headersInfo.contentType;
         }
+    } else {
+        payload.cookies = [];
+        payload.cookieString = "";
     }
 
     if (!payload.referrer && payload.originalUrl && !isNonHttpUrl(payload.originalUrl)) {
@@ -1110,61 +1299,95 @@ async function sendToApp(payload) {
         payload.downloadMode = streamTypeToDownloadMode(payload.streamType);
     }
 
-    return new Promise((resolve, reject) => {
-        try {
-            const port    = chrome.runtime.connectNative(HOST_NAME);
-            let   settled = false;
-
-            port.onMessage.addListener(msg => {
-                settled = true;
-                resolve(msg);
-                port.disconnect();
-            });
-
-            port.onDisconnect.addListener(() => {
-                if (!settled) {
-                    const err = chrome.runtime.lastError;
-                    reject(new Error(err?.message || "Native port disconnected"));
-                }
-            });
-
-            port.postMessage(payload);
-        } catch (err) {
-            reject(err);
-        }
-    });
+    const resp = await sendNativeRaw(payload);
+    if (
+        resp &&
+        (resp.status === "rejected" ||
+            resp.retryable === false ||
+            (resp.error && resp.status !== "received" && resp.status !== "accepted" && resp.ok !== true))
+    ) {
+        const err = new Error(resp.error || resp.message || "Native host rejected download");
+        err.nonRetryable = resp.retryable === false;
+        throw err;
+    }
+    return resp;
 }
 
-// ─── Blob URL capture ─────────────────────────────────────────────────────────
+// ─── Blob URL capture (SM-14) ─────────────────────────────────────────────────
+
+function isNonMediaDocumentBlob(meta = {}) {
+    const mime = String(meta.mime || meta.contentType || "").toLowerCase();
+    const fname = String(meta.filename || "").toLowerCase();
+    if (mime.startsWith("video/") || mime.startsWith("audio/")) return false;
+    if (mime.includes("pdf") || mime.includes("zip") || mime.includes("json") || mime.includes("csv") || mime.includes("text/") || mime.includes("word") || mime.includes("sheet") || mime.includes("octet-stream")) {
+        return true;
+    }
+    const ext = extractEffectiveExtension("", fname);
+    if (ext && DEFAULT_INTERCEPT_POLICY.allowedExtensions.includes(ext)) {
+        return true;
+    }
+    return false;
+}
 
 async function captureBlobUrl(tabId, blobUrl, meta = {}) {
-    /**
-     * Blob URLs cannot be fetched from outside the tab.
-     * We inject a content script that reads the blob and posts it as a
-     * base64-encoded data URL to the background, then we forward it to the app.
-     * For very large blobs (video) this is impractical — instead we tell the
-     * native app to use yt-dlp on the page URL.
-     */
     try {
-        const tab = await chrome.tabs.get(tabId);
-        const pageUrl = tab.url;
+        if (isSandboxUrl(blobUrl)) return { ok: false, error: "sandbox_url_unsupported" };
+        const tab = tabId != null ? await chrome.tabs.get(tabId) : null;
+        const pageUrl = tab?.url || meta.referrer || "";
 
-        console.log(`[Spider] Blob URL on page ${pageUrl} — forwarding page URL to yt-dlp`);
+        const hasTabMedia = Boolean(
+            isNonMediaDocumentBlob(meta)
+                ? false
+                : (detectPlatformStream(pageUrl) ||
+                   detectedMedia.some(m => m.tabId === tabId && (m.streamType === "hls" || m.streamType === "dash" || m.blobUrl === blobUrl)))
+        );
 
-        addToQueue({
-            url:           pageUrl,
-            filename:      meta.filename || "blob_video.mp4",
-            originalUrl:   pageUrl,
-            streamType:    "blob",
-            downloadMode:  "blob",
-            blobUrl:       blobUrl,
-            pageTitle:     tab.title || "",
-            fallbackYtdlp: true,
-            _isBlob:       true,
-        }, "normal");
+        if (!hasTabMedia && tabId != null && chrome?.tabs?.sendMessage) {
+            const transferResp = await new Promise(resolve => {
+                chrome.tabs.sendMessage(
+                    tabId,
+                    {
+                        type: "TRANSFER_BLOB_CHUNKED",
+                        blobUrl,
+                        filename: meta.filename || "",
+                        mime: meta.mime || meta.contentType || "",
+                    },
+                    resp => {
+                        if (chrome.runtime?.lastError) {
+                            resolve({ ok: false, error: chrome.runtime.lastError.message });
+                        } else {
+                            resolve(resp || { ok: false, error: "empty_response" });
+                        }
+                    }
+                );
+            });
+            if (transferResp?.ok || transferResp?.status === "received" || transferResp?.status === "accepted") {
+                return transferResp;
+            }
+            if (isNonMediaDocumentBlob(meta) || transferResp?.error === "blob_too_large") {
+                return transferResp;
+            }
+        }
 
+        if (hasTabMedia && pageUrl) {
+            console.log(`[Spider] Media blob URL on page ${pageUrl} — routing to yt-dlp`);
+            addToQueue({
+                url:           pageUrl,
+                filename:      meta.filename || "blob_video.mp4",
+                originalUrl:   pageUrl,
+                streamType:    "blob",
+                downloadMode:  "blob",
+                blobUrl:       blobUrl,
+                pageTitle:     tab?.title || "",
+                fallbackYtdlp: true,
+                _isBlob:       true,
+            }, "normal");
+            return { ok: true, status: "queued_media_blob" };
+        }
+        return { ok: false, error: "blob_requires_chunked_transfer" };
     } catch (err) {
         console.error("[Spider] Blob capture failed:", err);
+        return { ok: false, error: err?.message || "blob_capture_failed" };
     }
 }
 
@@ -1731,6 +1954,125 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ info });
         return;
     }
+
+    if (msg.type === "GET_INTERCEPT_POLICY") {
+        (async () => {
+            const policy = await ensureInterceptPolicy();
+            sendResponse({ ok: true, policy });
+        })();
+        return true;
+    }
+
+    if (msg.type === "SET_INTERCEPT_POLICY") {
+        (async () => {
+            const policy = await saveInterceptPolicy(msg.policy || {});
+            sendResponse({ ok: true, policy });
+        })();
+        return true;
+    }
+
+    if (msg.type === "BLOB_TRANSFER_START") {
+        (async () => {
+            const totalSize = Number(msg.totalSize) || 0;
+            if (totalSize > MAX_IPC_BLOB_TOTAL_BYTES) {
+                sendResponse({ ok: false, error: "blob_too_large", retryable: false });
+                return;
+            }
+            const tabId = sender?.tab?.id ?? msg.tabId ?? null;
+            if (tabId != null && msg.transferId) {
+                if (!activeTabBlobTransfers.has(tabId)) activeTabBlobTransfers.set(tabId, new Set());
+                activeTabBlobTransfers.get(tabId).add(msg.transferId);
+                blobTransferMeta.set(msg.transferId, { tabId });
+            }
+            try {
+                const resp = await sendNativeRaw({
+                    type: "BLOB_START",
+                    transferId: msg.transferId,
+                    filename: sanitizeFilenameBasic(msg.filename || "") || "download",
+                    totalSize: totalSize,
+                    mimeType: msg.mime || "",
+                    blobUrl: msg.blobUrl || "",
+                    pageUrl: msg.pageUrl || "",
+                    tabId: tabId,
+                });
+                sendResponse(resp || { ok: true });
+            } catch (err) {
+                sendResponse({ ok: false, error: err?.message || "blob_start_failed" });
+            }
+        })();
+        return true;
+    }
+
+    if (msg.type === "BLOB_TRANSFER_CHUNK") {
+        (async () => {
+            const b64 = String(msg.dataB64 || "");
+            if (b64.length > MAX_IPC_BLOB_CHUNK_CHARS) {
+                sendResponse({ ok: false, error: "chunk_too_large", retryable: false });
+                return;
+            }
+            try {
+                const resp = await sendNativeRaw({
+                    type: "BLOB_CHUNK",
+                    transferId: msg.transferId,
+                    seq: Number(msg.seq),
+                    data: b64,
+                });
+                sendResponse(resp || { ok: true });
+            } catch (err) {
+                sendResponse({ ok: false, error: err?.message || "blob_chunk_failed" });
+            }
+        })();
+        return true;
+    }
+
+    if (msg.type === "BLOB_TRANSFER_END") {
+        (async () => {
+            const tid = msg.transferId;
+            try {
+                const rawSha = String(msg.sha256 || "");
+                const cleanSha = rawSha.toLowerCase().startsWith("sha256:") ? rawSha.slice(7) : rawSha;
+                const resp = await sendNativeRaw({
+                    type: "BLOB_FINISH",
+                    transferId: tid,
+                    sha256: cleanSha,
+                    totalSize: Number(msg.totalSize) || 0,
+                    pageUrl: msg.pageUrl || "",
+                });
+                sendResponse(resp || { ok: true });
+            } catch (err) {
+                sendResponse({ ok: false, error: err?.message || "blob_finish_failed" });
+            } finally {
+                const meta = blobTransferMeta.get(tid);
+                blobTransferMeta.delete(tid);
+                if (meta?.tabId != null) {
+                    activeTabBlobTransfers.get(meta.tabId)?.delete(tid);
+                }
+            }
+        })();
+        return true;
+    }
+
+    if (msg.type === "BLOB_TRANSFER_ABORT") {
+        (async () => {
+            const tid = msg.transferId;
+            try {
+                const resp = await sendNativeRaw({
+                    type: "BLOB_ABORT",
+                    transferId: tid,
+                });
+                sendResponse(resp || { ok: true });
+            } catch (err) {
+                sendResponse({ ok: false, error: err?.message || "blob_abort_failed" });
+            } finally {
+                const meta = blobTransferMeta.get(tid);
+                blobTransferMeta.delete(tid);
+                if (meta?.tabId != null) {
+                    activeTabBlobTransfers.get(meta.tabId)?.delete(tid);
+                }
+            }
+        })();
+        return true;
+    }
 });
 
 // ─── Toolbar click ────────────────────────────────────────────────────────────
@@ -1825,13 +2167,18 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
     addToQueue(payload, "high");
 });
 
-// ─── Request header capture ───────────────────────────────────────────────────
+// ─── Request header & redirect capture ────────────────────────────────────────
 
 const onBeforeSendHeadersListener = details => {
     if (details.type === "image" || details.type === "stylesheet" || details.type === "font" || details.type === "script") {
         return;
     }
-    const shouldTrack = isMediaUrl(details.url) || details.type === "media" || details.type === "xmlhttprequest" || details.type === "other";
+    const shouldTrack = isMediaUrl(details.url) ||
+        details.type === "main_frame" ||
+        details.type === "sub_frame" ||
+        details.type === "media" ||
+        details.type === "xmlhttprequest" ||
+        details.type === "other";
     if (!shouldTrack) return;
 
     const headers = {};
@@ -1839,16 +2186,22 @@ const onBeforeSendHeadersListener = details => {
         headers[h.name.toLowerCase()] = h.value;
     }
 
-    requestHeadersMap.set(details.url, {
+    const entry = {
         requestHeaders:  headers,
         method:          details.method,
         responseHeaders: null,
         statusCode:      null,
         contentType:     "",
+        origin:          getOriginSafe(details.url),
         tabId:           details.tabId,
         initiator:       details.initiator || details.documentUrl || "",
         timestamp:       Date.now(),
-    });
+    };
+    requestHeadersMap.set(details.url, entry);
+    const canon = canonicalUrlKey(details.url);
+    if (canon && canon !== details.url) {
+        requestHeadersMap.set(canon, entry);
+    }
 
     if (requestHeadersMap.size > 500) pruneOldHeaders();
 };
@@ -1866,6 +2219,33 @@ try {
         ["requestHeaders"]
     );
 }
+
+try {
+    chrome?.webRequest?.onBeforeRedirect?.addListener?.(
+        details => {
+            if (!details?.url || !details?.redirectUrl) return;
+            const targetKey = canonicalUrlKey(details.redirectUrl);
+            const fromKey = canonicalUrlKey(details.url);
+            if (targetKey && fromKey && targetKey !== fromKey) {
+                redirectParentMap.set(targetKey, { fromUrl: fromKey, timestamp: Date.now() });
+                if (redirectParentMap.size > 500) pruneOldHeaders();
+            }
+        },
+        { urls: ["<all_urls>"] }
+    );
+} catch {}
+
+try {
+    chrome?.tabs?.onRemoved?.addListener?.(tabId => {
+        const tids = activeTabBlobTransfers.get(tabId);
+        if (!tids || !tids.size) return;
+        for (const tid of tids) {
+            blobTransferMeta.delete(tid);
+            sendNativeRaw({ type: "TAB_CLOSED", tabId, transferId: tid }).catch(() => {});
+        }
+        activeTabBlobTransfers.delete(tabId);
+    });
+} catch {}
 
 // ─── Response header capture + stream detection ───────────────────────────────
 
@@ -2009,45 +2389,145 @@ chrome.webRequest.onHeadersReceived.addListener(
     ["responseHeaders"]
 );
 
-// ─── Download intercept (IDM-style) ───────────────────────────────────────────
+// ─── Download intercept (opt-in generic + media, safe cancel timing) ──────────
+
+function isDomainExcluded(url = "", referrer = "", excludedDomains = []) {
+    if (!Array.isArray(excludedDomains) || excludedDomains.length === 0) return false;
+    const candidates = [url, referrer].filter(Boolean);
+    for (const candidate of candidates) {
+        try {
+            const host = new URL(candidate).hostname.toLowerCase();
+            if (!host) continue;
+            for (const rawRule of excludedDomains) {
+                const rule = String(rawRule || "").trim().toLowerCase().replace(/^\.+/, "");
+                if (rule && (host === rule || host.endsWith("." + rule))) {
+                    return true;
+                }
+            }
+        } catch {}
+    }
+    return false;
+}
+
+function shouldInterceptDownload(item, policy = interceptPolicy) {
+    const url = item?.url || "";
+    if (!isAllowedDownloadScheme(url)) return false;
+
+    const canon = canonicalUrlKey(url);
+    const now = Date.now();
+    const lastTs = recentlyInterceptedMap.get(canon);
+    if (lastTs && now - lastTs < INTERCEPT_DEDUPE_TTL_MS) {
+        return false;
+    }
+
+    if (isDomainExcluded(url, item?.referrer || "", policy.excludedDomains)) {
+        return false;
+    }
+
+    const effExt = extractEffectiveExtension(url, item?.filename || "");
+    if (effExt && Array.isArray(policy.excludedExtensions) && policy.excludedExtensions.includes(effExt)) {
+        return false;
+    }
+
+    const fsize = Number(item?.fileSize) || 0;
+    if (fsize > 0) {
+        if (policy.minSizeBytes > 0 && fsize < policy.minSizeBytes) return false;
+        if (policy.maxSizeBytes > 0 && fsize > policy.maxSizeBytes) return false;
+    }
+
+    const mime = String(item?.mime || "").toLowerCase();
+    const isMediaMime = mime.startsWith("video/") || mime.startsWith("audio/");
+    const isMediaExt = effExt ? MEDIA_EXTENSIONS.has("." + effExt) : false;
+    const streamType = detectStreamType(url, mime);
+    const isStreamingTarget = streamType === "hls" || streamType === "dash" || streamType === "torrent" || streamType === "magnet" || streamType === "ftp";
+
+    if (isMediaMime || isMediaExt || isStreamingTarget) {
+        return true;
+    }
+
+    // Ordinary / non-media downloads and generated blob: files require explicit user opt-in
+    if (!policy.interceptGenericDownloads) {
+        return false;
+    }
+
+    if (url.toLowerCase().startsWith("blob:")) {
+        return true;
+    }
+
+    if (effExt) {
+        if (Array.isArray(policy.allowedExtensions) && policy.allowedExtensions.length > 0) {
+            return policy.allowedExtensions.includes(effExt) || Boolean(item?.filename);
+        }
+        return true;
+    }
+
+    // Extensionless URLs, redirects, or responses with Content-Disposition filename
+    return true;
+}
 
 chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
     let suggested = false;
-    const safeSuggest = () => { if (!suggested) { suggested = true; suggest(); } };
-
-    const url = item.url || "";
-    if (!url.startsWith("http")) { safeSuggest(); return; }
-
-    // Only intercept if it looks like media
-    const ext        = urlExtension(url);
-    const isMime     = (item.mime || "").startsWith("video/") ||
-                       (item.mime || "").startsWith("audio/");
-    const isMediaExt = MEDIA_EXTENSIONS.has(ext);
-
-    // Intercept all media and all streaming URLs regardless of MIME
-    const streamType = detectStreamType(url, item.mime || "");
-    if (!isMime && !isMediaExt && !streamType) { safeSuggest(); return; }
-
-    try {
-        addToQueue({
-            url:          url,
-            filename:     item.filename || "",
-            referrer:     item.referrer || "",
-            streamType:   streamType || "",
-            downloadMode: streamTypeToDownloadMode(streamType),
-        }, "high");
-
-        chrome.downloads.cancel(item.id).catch(() => {});
-        // Don't call suggest() — we've taken over the download
-        return;
-
-    } catch (e) {
-        console.error("[Spider] Intercept failed:", e.message);
-        if (e.message?.includes("forbidden") || e.message?.includes("host not found")) {
-            console.warn("[Spider] Check native host manifest for correct extension ID");
+    const safeSuggest = () => {
+        if (!suggested) {
+            suggested = true;
+            try { suggest(); } catch {}
         }
+    };
+
+    const url = item?.url || "";
+    if (!isAllowedDownloadScheme(url)) {
         safeSuggest();
+        return false;
     }
+
+    (async () => {
+        try {
+            const policy = await ensureInterceptPolicy();
+            if (!shouldInterceptDownload(item, policy)) {
+                safeSuggest();
+                return;
+            }
+
+            const canon = canonicalUrlKey(url);
+            recentlyInterceptedMap.set(canon, Date.now());
+
+            if (url.toLowerCase().startsWith("blob:")) {
+                const res = await captureBlobUrl(item.tabId ?? null, url, {
+                    filename: item.filename || "",
+                    mime: item.mime || "",
+                    referrer: item.referrer || "",
+                });
+                if (res && (res.ok || res.status === "received" || res.status === "accepted" || res.status === "queued_media_blob")) {
+                    chrome?.downloads?.cancel?.(item.id)?.catch?.(() => {});
+                } else {
+                    safeSuggest();
+                }
+                return;
+            }
+
+            const streamType = detectStreamType(url, item.mime || "");
+            const payload = {
+                url,
+                filename:     item.filename || "",
+                referrer:     item.referrer || "",
+                contentType:  item.mime || "",
+                streamType:   streamType || "",
+                downloadMode: streamTypeToDownloadMode(streamType),
+            };
+
+            const resp = await sendToApp(payload);
+            if (resp && (resp.status === "received" || resp.status === "accepted" || resp.ok === true)) {
+                chrome?.downloads?.cancel?.(item.id)?.catch?.(() => {});
+            } else {
+                safeSuggest();
+            }
+        } catch (err) {
+            console.error("[Spider] Intercept handover failed, falling back to browser download:", err?.message || err);
+            safeSuggest();
+        }
+    })();
+
+    return true;
 });
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

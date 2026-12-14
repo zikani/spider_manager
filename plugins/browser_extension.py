@@ -9,7 +9,12 @@ import asyncio
 import socket
 import os
 import time
-from typing import Optional
+from typing import Any, Optional
+
+import base64
+import hashlib
+import tempfile
+import uuid
 
 try:
     import win32pipe
@@ -28,8 +33,20 @@ from plugins.plugin_base import (
     PluginError,
 )
 from utils.logger import get_logger
+from utils.security import (
+    format_cookie_header,
+    redact_ipc_message,
+    redact_text,
+    redact_url,
+    sanitize_outbound_headers,
+    select_cookies_for_url,
+)
 
 log = get_logger(__name__)
+
+MAX_BLOB_CHUNK_BYTES = 512 * 1024  # 512 KiB ceiling per decoded chunk
+MAX_BLOB_TOTAL_BYTES = 64 * 1024 * 1024  # 64 MiB ceiling per staged browser blob
+_TRANSFER_ID_RE_STR = r"^[A-Za-z0-9_-]{8,64}$"
 
 
 class BrowserExtensionPlugin(SpiderPlugin):
@@ -55,13 +72,15 @@ class BrowserExtensionPlugin(SpiderPlugin):
 
     def can_handle(self, url: str) -> bool:
         """
-        Browser extension plugin handles all URL types for interception.
-        The actual processing is delegated to the appropriate plugin via the registry.
+        Browser extension plugin handles supported network/torrent URL types.
+        Explicitly rejects ChatGPT sandbox: references and internal browser schemes.
         """
         if not url:
             return False
-        from core.protocol_handler import is_torrent_or_magnet_url
+        from core.protocol_handler import is_sandbox_url, is_torrent_or_magnet_url
 
+        if is_sandbox_url(url):
+            return False
         if is_torrent_or_magnet_url(url):
             return True
         url_lower = url.strip().lower()
@@ -107,10 +126,11 @@ class BrowserExtensionPlugin(SpiderPlugin):
                     sys.stderr.flush()
                     break
 
-                sys.stderr.write(f"Received from browser: {message}\n")
+                safe_msg_log = redact_ipc_message(message)
+                sys.stderr.write(f"Received from browser: {safe_msg_log}\n")
                 sys.stderr.flush()
 
-                reply = {"status": "received", "url": message.get("url")}
+                reply = {"status": "received", "url": redact_url(str(message.get("url") or ""))}
                 sys.stderr.write(f"Connecting to app on 127.0.0.1:{cls.IPC_PORT}\n")
                 sys.stderr.flush()
                 try:
@@ -134,7 +154,7 @@ class BrowserExtensionPlugin(SpiderPlugin):
                         if chunks:
                             raw_reply = b"".join(chunks).decode("utf-8", errors="replace").strip()
                             if raw_reply:
-                                sys.stderr.write(f"Reply from app: {raw_reply}\n")
+                                sys.stderr.write(f"Reply from app: {redact_text(raw_reply)}\n")
                                 sys.stderr.flush()
                                 parsed_reply = json.loads(raw_reply)
                                 if isinstance(parsed_reply, dict):
@@ -147,22 +167,26 @@ class BrowserExtensionPlugin(SpiderPlugin):
                     sys.stderr.write(
                         "Please start Spider Manager application to enable download interception.\n"
                     )
+                    reply = {"status": "error", "error": "app_not_running", "retryable": False}
                 except socket.timeout:
                     sys.stderr.write(
                         f"ERROR: No reply from app within 10s on port {cls.IPC_PORT} "
                         "(app may be busy or the message was dropped)\n"
                     )
+                    reply = {"status": "error", "error": "ipc_timeout", "retryable": False}
                 except OSError as e:
                     sys.stderr.write(
-                        f"ERROR: Network error connecting to port {cls.IPC_PORT}: {e}\n"
+                        f"ERROR: Network error connecting to port {cls.IPC_PORT}: {redact_text(str(e))}\n"
                     )
+                    reply = {"status": "error", "error": "ipc_network_error", "retryable": False}
                 except Exception as e:
-                    sys.stderr.write(f"ERROR: Unexpected socket error: {e}\n")
+                    sys.stderr.write(f"ERROR: Unexpected socket error: {redact_text(str(e))}\n")
+                    reply = {"status": "error", "error": "ipc_unexpected_error", "retryable": False}
 
                 sys.stderr.flush()
                 cls.send_message(reply)
         except Exception as e:
-            sys.stderr.write(f"Native Messaging Host error: {e}\n")
+            sys.stderr.write(f"Native Messaging Host error: {redact_text(str(e))}\n")
             sys.stderr.flush()
         finally:
             sys.stderr.write("=== Native Host Stopped ===\n")
@@ -172,12 +196,16 @@ class BrowserExtensionPlugin(SpiderPlugin):
 class ExtensionIPCHandler:
     """Server inside the main app to receive messages from the native host."""
 
-    def __init__(self, queue_manager, dialog_callback=None):
+    def __init__(self, queue_manager, dialog_callback=None, staging_dir: Optional[str] = None):
         self.queue_manager = queue_manager
         self.server = None
         self.dialog_callback = dialog_callback
-        self.detected_streams = {}
+        self.detected_streams: dict[str, Any] = {}
         self.running = False
+        self._blob_transfers: dict[str, dict] = {}
+        self._blob_temp_dir = staging_dir or os.path.join(
+            tempfile.gettempdir(), "spider_manager_blobs"
+        )
 
     @staticmethod
     def is_streaming_url(url: str) -> bool:
@@ -215,6 +243,8 @@ class ExtensionIPCHandler:
 
     async def stop(self):
         self.running = False
+        for tid in list(self._blob_transfers.keys()):
+            self._abort_blob_transfer(tid)
         if self.server is not None:
             try:
                 self.server.close()
@@ -222,6 +252,271 @@ class ExtensionIPCHandler:
             except Exception:
                 pass
             self.server = None
+
+    @staticmethod
+    def _is_valid_transfer_id(tid: object) -> bool:
+        import re
+
+        return isinstance(tid, str) and bool(re.match(_TRANSFER_ID_RE_STR, tid))
+
+    def _abort_blob_transfer(self, transfer_id: str) -> None:
+        entry = self._blob_transfers.pop(transfer_id, None)
+        if not entry:
+            return
+        fh = entry.get("file")
+        if fh is not None:
+            try:
+                fh.close()
+            except Exception:
+                pass
+        path = entry.get("temp_path") or ""
+        if path and os.path.exists(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+    def _handle_blob_start(self, message: dict) -> dict:
+        from utils.file_utils import sanitize_filename
+
+        transfer_id = message.get("transferId") or str(uuid.uuid4())
+        if not self._is_valid_transfer_id(transfer_id):
+            return {"ok": False, "error": "invalid_transfer_id"}
+        if transfer_id in self._blob_transfers:
+            return {"ok": False, "error": "duplicate_transfer_id"}
+
+        try:
+            total_size = int(message.get("totalSize") or 0)
+        except (TypeError, ValueError):
+            return {"ok": False, "error": "invalid_total_size"}
+
+        if total_size < 0:
+            return {"ok": False, "error": "invalid_total_size"}
+        if total_size > MAX_BLOB_TOTAL_BYTES:
+            return {
+                "ok": False,
+                "error": "blob_too_large",
+                "retryable": False,
+                "maxTotalBytes": MAX_BLOB_TOTAL_BYTES,
+                "message": (
+                    f"Generated file size ({total_size:,} B) exceeds the bounded browser-transfer "
+                    f"limit ({MAX_BLOB_TOTAL_BYTES:,} B). Save the file directly in your browser."
+                ),
+            }
+
+        os.makedirs(self._blob_temp_dir, exist_ok=True)
+        raw_name = str(message.get("filename") or "download.bin")
+        filename = sanitize_filename(raw_name) or "download.bin"
+        temp_path = os.path.join(self._blob_temp_dir, f"blob_{transfer_id}.part")
+        try:
+            fh = open(temp_path, "wb")
+        except OSError as exc:
+            return {"ok": False, "error": "staging_open_failed", "message": str(exc)}
+
+        self._blob_transfers[transfer_id] = {
+            "transfer_id": transfer_id,
+            "filename": filename,
+            "mime_type": str(message.get("mimeType") or "application/octet-stream"),
+            "total_size": total_size,
+            "received_bytes": 0,
+            "next_seq": 0,
+            "sha256": hashlib.sha256(),
+            "expected_sha256": str(message.get("expectedSha256") or "").lower().strip(),
+            "temp_path": temp_path,
+            "file": fh,
+            "page_url": str(message.get("pageUrl") or message.get("originalUrl") or ""),
+            "blob_url": str(message.get("blobUrl") or ""),
+            "tab_id": message.get("tabId"),
+            "created_at": time.time(),
+        }
+        return {
+            "ok": True,
+            "transferId": transfer_id,
+            "maxChunkBytes": MAX_BLOB_CHUNK_BYTES,
+            "maxTotalBytes": MAX_BLOB_TOTAL_BYTES,
+        }
+
+    def _handle_blob_chunk(self, message: dict) -> dict:
+        transfer_id = message.get("transferId")
+        if not self._is_valid_transfer_id(transfer_id) or transfer_id not in self._blob_transfers:
+            return {"ok": False, "error": "unknown_transfer_id"}
+
+        entry = self._blob_transfers[transfer_id]
+        try:
+            raw_seq = message.get("seq")
+            if raw_seq is None:
+                raise ValueError("missing seq")
+            seq = int(raw_seq)
+        except (TypeError, ValueError):
+            self._abort_blob_transfer(transfer_id)
+            return {"ok": False, "error": "invalid_chunk_sequence"}
+
+        if seq != entry["next_seq"]:
+            self._abort_blob_transfer(transfer_id)
+            return {
+                "ok": False,
+                "error": "out_of_order_chunk",
+                "expectedSeq": entry["next_seq"],
+                "gotSeq": seq,
+            }
+
+        raw_b64 = message.get("data")
+        if not isinstance(raw_b64, str) or not raw_b64:
+            self._abort_blob_transfer(transfer_id)
+            return {"ok": False, "error": "empty_or_invalid_chunk"}
+
+        try:
+            raw_bytes = base64.b64decode(raw_b64, validate=True)
+        except Exception:
+            self._abort_blob_transfer(transfer_id)
+            return {"ok": False, "error": "malformed_chunk_encoding"}
+
+        if len(raw_bytes) > MAX_BLOB_CHUNK_BYTES:
+            self._abort_blob_transfer(transfer_id)
+            return {
+                "ok": False,
+                "error": "chunk_too_large",
+                "maxChunkBytes": MAX_BLOB_CHUNK_BYTES,
+            }
+
+        new_total = entry["received_bytes"] + len(raw_bytes)
+        declared_total = entry["total_size"]
+        if new_total > MAX_BLOB_TOTAL_BYTES or (declared_total > 0 and new_total > declared_total):
+            self._abort_blob_transfer(transfer_id)
+            return {
+                "ok": False,
+                "error": "blob_size_exceeded",
+                "maxTotalBytes": MAX_BLOB_TOTAL_BYTES,
+            }
+
+        try:
+            entry["file"].write(raw_bytes)
+        except OSError as exc:
+            self._abort_blob_transfer(transfer_id)
+            return {"ok": False, "error": "staging_write_failed", "message": str(exc)}
+
+        entry["sha256"].update(raw_bytes)
+        entry["received_bytes"] = new_total
+        entry["next_seq"] += 1
+        return {"ok": True, "transferId": transfer_id, "seq": seq, "receivedBytes": new_total}
+
+    async def _handle_blob_finish(self, message: dict, writer) -> dict:
+        from config.settings import get_download_directory
+
+        transfer_id = message.get("transferId")
+        if not self._is_valid_transfer_id(transfer_id) or transfer_id not in self._blob_transfers:
+            return {"ok": False, "error": "unknown_transfer_id"}
+
+        entry = self._blob_transfers.pop(transfer_id)
+        try:
+            entry["file"].flush()
+            entry["file"].close()
+        except Exception:
+            pass
+
+        temp_path = entry["temp_path"]
+        received = entry["received_bytes"]
+        declared = entry["total_size"]
+        if declared > 0 and received != declared:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+            return {
+                "ok": False,
+                "error": "blob_size_mismatch",
+                "expected": declared,
+                "received": received,
+            }
+
+        actual_sha = entry["sha256"].hexdigest().lower()
+        expected_sha = (
+            str(message.get("sha256") or entry.get("expected_sha256") or "").lower().strip()
+        )
+        if expected_sha.startswith("sha256:"):
+            expected_sha = expected_sha.split(":", 1)[1].strip()
+        if expected_sha and actual_sha != expected_sha:
+            try:
+                os.remove(temp_path)
+            except OSError:
+                pass
+            return {
+                "ok": False,
+                "error": "checksum_mismatch",
+                "expected": expected_sha,
+                "actual": actual_sha,
+            }
+
+        page_url = entry["page_url"]
+        blob_url = entry["blob_url"] or page_url
+        filename = entry["filename"]
+        save_dir = get_download_directory()
+        checksum_spec = f"sha256:{actual_sha}"
+
+        download_info = {
+            "url": blob_url,
+            "filename": filename,
+            "referrer": page_url,
+            "cookie_string": "",
+            "cookie_records": [],
+            "source_user_agent": "",
+            "save_path": save_dir,
+            "headers": {},
+            "request_headers": {},
+            "response_headers": {},
+            "method": "BLOB",
+            "status_code": 200,
+            "is_streaming": False,
+            "is_torrent": False,
+            "stream_type": "blob",
+            "download_mode": "blob_staged",
+            "blob_url": blob_url,
+            "staged_blob_path": temp_path,
+            "total_size": received,
+            "expected_checksum": checksum_spec,
+            "content_type": entry["mime_type"],
+            "priority": "high",
+            "use_ytdlp": False,
+            "page_title": filename,
+        }
+
+        if self.dialog_callback:
+            loop = asyncio.get_running_loop()
+            loop.call_soon(self.dialog_callback, download_info)
+        else:
+            task = self.queue_manager.create_task(
+                url=blob_url,
+                filename=filename,
+                save_path=save_dir,
+                referrer=page_url,
+                headers={},
+            )
+            task.download_mode = "blob_staged"
+            task.staged_blob_path = temp_path
+            task.total_size = received
+            task.expected_checksum = checksum_spec
+            await self.queue_manager.add(task)
+
+        return {
+            "status": "received",
+            "ok": True,
+            "transferId": transfer_id,
+            "bytes": received,
+            "sha256": actual_sha,
+        }
+
+    def _handle_blob_abort(self, message: dict) -> dict:
+        transfer_id = message.get("transferId")
+        tab_id = message.get("tabId")
+        aborted = 0
+        if transfer_id and transfer_id in self._blob_transfers:
+            self._abort_blob_transfer(transfer_id)
+            aborted += 1
+        elif tab_id is not None:
+            for tid in [k for k, v in self._blob_transfers.items() if v.get("tab_id") == tab_id]:
+                self._abort_blob_transfer(tid)
+                aborted += 1
+        return {"ok": True, "aborted": aborted}
 
     async def handle_client(self, reader, writer):
         try:
@@ -242,7 +537,7 @@ class ExtensionIPCHandler:
 
             try:
                 message = json.loads(data.decode("utf-8"))
-                log.debug(f"Received message from extension: {message}")
+                log.debug(f"Received message from extension: {redact_ipc_message(message)}")
             except json.JSONDecodeError as e:
                 log.error(f"Invalid JSON received from extension: {e}")
                 return
@@ -250,7 +545,7 @@ class ExtensionIPCHandler:
             msg_type = message.get("type")
             log.info(
                 f"IPC message from extension: type={msg_type!r} "
-                f"url={str(message.get('url'))[:160]!r} bytes={len(data)}"
+                f"url={redact_url(str(message.get('url') or ''))[:160]!r} bytes={len(data)}"
             )
 
             if msg_type == "GET_QUALITIES":
@@ -285,38 +580,104 @@ class ExtensionIPCHandler:
                 await self._send_response(writer, {"ok": True})
                 return
 
+            if msg_type == "BLOB_START":
+                response = self._handle_blob_start(message)
+                await self._send_response(writer, response)
+                return
+
+            if msg_type == "BLOB_CHUNK":
+                response = self._handle_blob_chunk(message)
+                await self._send_response(writer, response)
+                return
+
+            if msg_type == "BLOB_FINISH":
+                response = await self._handle_blob_finish(message, writer)
+                await self._send_response(writer, response)
+                return
+
+            if msg_type in ("BLOB_ABORT", "TAB_CLOSED"):
+                response = self._handle_blob_abort(message)
+                await self._send_response(writer, response)
+                return
+
             if (
                 msg_type in ("DOWNLOAD", "DOWNLOAD_HIGH")
                 or message.get("action") == "download"
                 or "url" in message
             ):
-                url = message.get("url")
+                from core.protocol_handler import (
+                    SandboxResourceError,
+                    _clean_raw_source,
+                    _extract_bare_magnet_uri,
+                    is_sandbox_url,
+                    is_torrent_or_magnet_url,
+                    normalize_url,
+                    sandbox_explanation_message,
+                )
+                import html
 
-                if url and url.startswith("blob:"):
+                raw_url = message.get("url")
+                if isinstance(raw_url, str) and is_sandbox_url(raw_url):
+                    reason = sandbox_explanation_message(raw_url)
+                    log.warning("Rejected sandbox URL from extension: %s", redact_url(raw_url))
+                    await self._send_response(
+                        writer,
+                        {
+                            "status": "rejected",
+                            "error": "unsupported_sandbox_resource",
+                            "retryable": False,
+                            "message": reason,
+                        },
+                    )
+                    return
+
+                url = raw_url
+                if url and isinstance(url, str) and url.startswith("blob:"):
                     original_url = message.get("originalUrl") or message.get("pageTitle") or ""
-                    if original_url and original_url.startswith(("http://", "https://")):
-                        log.info(f"Blob URL detected, using page URL for yt-dlp: {original_url}")
+                    if (
+                        message.get("fallbackYtdlp")
+                        and original_url
+                        and original_url.startswith(("http://", "https://"))
+                    ):
+                        log.info(
+                            f"Blob URL detected with explicit media fallback, using page URL: {redact_url(original_url)}"
+                        )
                         url = original_url
                         message["fallbackYtdlp"] = True
                     else:
-                        log.error(f"Blob URL without valid page URL fallback: {url}")
+                        await self._send_response(
+                            writer,
+                            {
+                                "status": "rejected",
+                                "error": "blob_requires_chunked_transfer",
+                                "retryable": False,
+                                "message": "Blob URL must be transferred using chunked browser capture.",
+                            },
+                        )
                         return
 
                 if not url or not isinstance(url, str):
                     log.error(f"Invalid URL received from extension: {url}")
+                    await self._send_response(
+                        writer, {"status": "rejected", "error": "invalid_url", "retryable": False}
+                    )
                     return
 
-                # Decode HTML entities (e.g., &amp; -> &) and clean whitespace/quotes
-                from core.protocol_handler import (
-                    is_torrent_or_magnet_url,
-                    normalize_url,
-                    _clean_raw_source,
-                    _extract_bare_magnet_uri,
-                )
-                import html
-
                 url = _clean_raw_source(html.unescape(url))
-                log.info(f"IPC download URL after clean/unescape: {url[:200]!r}")
+                if is_sandbox_url(url):
+                    reason = sandbox_explanation_message(url)
+                    await self._send_response(
+                        writer,
+                        {
+                            "status": "rejected",
+                            "error": "unsupported_sandbox_resource",
+                            "retryable": False,
+                            "message": reason,
+                        },
+                    )
+                    return
+
+                log.info(f"IPC download URL after clean/unescape: {redact_url(url)[:200]!r}")
 
                 from_hash = _extract_bare_magnet_uri(url)
                 if from_hash is not None:
@@ -335,19 +696,48 @@ class ExtensionIPCHandler:
                     "ed2k://",
                 )
                 if not (url_lower.startswith(valid_schemes) or is_torrent_source):
-                    log.error(f"Invalid URL scheme received from extension: {url}")
+                    log.error(f"Invalid URL scheme received from extension: {redact_url(url)}")
+                    await self._send_response(
+                        writer,
+                        {
+                            "status": "rejected",
+                            "error": "unsupported_url_scheme",
+                            "retryable": False,
+                            "message": "Unsupported URL scheme",
+                        },
+                    )
                     return
 
                 from utils.url_parser import safe_filename_from_url, is_valid_url
                 from config.settings import get_download_directory
                 from plugins.torrent_plugin import parse_magnet_uri_basic
 
-                # Normalize HTTP/HTTPS/torrent/magnet/ed2k URLs; allow FTP/FTPS through without HTTP-only rejection
+                # Normalize HTTP/HTTPS/torrent/magnet/ed2k URLs
                 if url_lower.startswith(("http://", "https://")):
                     if not is_valid_url(url):
-                        log.error(f"URL validation failed: {url}")
+                        log.error(f"URL validation failed: {redact_url(url)}")
+                        await self._send_response(
+                            writer,
+                            {
+                                "status": "rejected",
+                                "error": "invalid_url",
+                                "retryable": False,
+                            },
+                        )
                         return
-                    url = normalize_url(url)
+                    try:
+                        url = normalize_url(url)
+                    except SandboxResourceError as s_err:
+                        await self._send_response(
+                            writer,
+                            {
+                                "status": "rejected",
+                                "error": "unsupported_sandbox_resource",
+                                "retryable": False,
+                                "message": str(s_err),
+                            },
+                        )
+                        return
                     url_lower = url.lower()
                 elif is_torrent_source or url_lower.startswith("ed2k://"):
                     try:
@@ -357,7 +747,21 @@ class ExtensionIPCHandler:
                         pass
 
                 referrer = message.get("referrer", "")
-                cookie_string = message.get("cookieString")
+                raw_cookies = message.get("cookies")
+                structured_cookies = (
+                    [dict(c) for c in raw_cookies if isinstance(c, dict) and c.get("name")]
+                    if isinstance(raw_cookies, list)
+                    else []
+                )
+                # Scope cookies strictly to destination URL (RFC-6265 domain/path/secure/expiry)
+                cookie_string = ""
+                if structured_cookies and url_lower.startswith(("http://", "https://")):
+                    structured_cookies = select_cookies_for_url(structured_cookies, url)
+                    cookie_string = format_cookie_header(structured_cookies, url)
+                elif not structured_cookies and message.get("cookieString"):
+                    # Legacy caller passed flat cookieString without structured records
+                    cookie_string = str(message.get("cookieString") or "")
+
                 stream_type = message.get("streamType", "")
                 download_mode = message.get("downloadMode", "")
                 blob_url = message.get("blobUrl", "")
@@ -403,13 +807,13 @@ class ExtensionIPCHandler:
                 ):
                     download_mode = "ed2k"
 
-                headers = {}
+                headers: dict[str, str] = {}
                 if cookie_string:
                     headers["Cookie"] = cookie_string
                 if referrer:
                     headers["Referer"] = referrer
 
-                request_headers = message.get("requestHeaders", {})
+                request_headers = sanitize_outbound_headers(message.get("requestHeaders", {}))
                 if request_headers:
                     important_headers = [
                         "user-agent",
@@ -419,21 +823,20 @@ class ExtensionIPCHandler:
                         "authorization",
                         "x-requested-with",
                         "origin",
-                        "sec-fetch-*",
+                        "sec-fetch-",
                     ]
                     for key, value in request_headers.items():
-                        if (
-                            any(pattern in key.lower() for pattern in important_headers)
-                            or key.lower() not in headers
-                        ):
+                        kl = key.lower()
+                        # Never overwrite scoped Cookie header with an unscoped one
+                        if kl == "cookie" and cookie_string:
+                            continue
+                        if any(
+                            kl.startswith(pattern) or kl == pattern for pattern in important_headers
+                        ) or kl not in {hk.lower() for hk in headers}:
                             headers[key] = value
 
+                # Never forward response-* headers as outbound request headers!
                 response_headers = message.get("responseHeaders", {})
-                if response_headers:
-                    auth_headers = ["www-authenticate", "set-cookie", "authorization"]
-                    for key, value in response_headers.items():
-                        if any(pattern in key.lower() for pattern in auth_headers):
-                            headers[f"response-{key}"] = value
 
                 is_streaming = stream_type in ("hls", "dash", "blob") or self.is_streaming_url(url)
 
@@ -471,11 +874,12 @@ class ExtensionIPCHandler:
                     "filename": filename,
                     "referrer": referrer,
                     "cookie_string": cookie_string,
+                    "cookie_records": structured_cookies,
                     "source_user_agent": source_user_agent,
                     "save_path": get_download_directory(),
                     "headers": headers,
                     "request_headers": request_headers,
-                    "response_headers": response_headers,
+                    "response_headers": {},
                     "method": message.get("method", "GET"),
                     "status_code": message.get("statusCode"),
                     "is_streaming": is_streaming,
@@ -543,24 +947,35 @@ class ExtensionIPCHandler:
                             headers=headers,
                         )
                         task.source_user_agent = source_user_agent
+                        task.cookie_records = structured_cookies
                         await self.queue_manager.add(task)
                         log.info(
-                            f"Download added from browser (no dialog): {url} -> {filename} (priority: {priority})"
+                            f"Download added from browser (no dialog): {redact_url(url)} -> {filename} (priority: {priority})"
                         )
                         log.debug(
-                            f"Captured headers: {len(headers)} request headers, {len(response_headers)} response headers"
+                            f"Captured headers: {len(headers)} request headers, "
+                            f"{len(response_headers or {})} response headers ignored"
                         )
                     except Exception as e:
-                        log.error(f"Failed to create download task: {e}")
+                        log.error(f"Failed to create download task: {redact_text(str(e))}")
+                        await self._send_response(
+                            writer,
+                            {
+                                "status": "error",
+                                "error": "task_creation_failed",
+                                "retryable": False,
+                            },
+                        )
+                        return
 
                 await self._send_response(writer, {"status": "received", "url": url})
                 return
             else:
-                log.warning(f"Unknown message format from extension: {message}")
+                log.warning(f"Unknown message format from extension: {redact_ipc_message(message)}")
                 await self._send_response(writer, {"error": "unknown_message_type"})
 
         except Exception as e:
-            log.error(f"Error handling extension IPC client: {e}")
+            log.error(f"Error handling extension IPC client: {redact_text(str(e))}")
         finally:
             # Writer is already closed in the dialog callback path
             # Only close here if not already closed

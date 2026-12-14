@@ -481,6 +481,51 @@
       0%, 100% { opacity: 1; }
       50% { opacity: 0.5; }
     }
+
+    .intercept-settings-box {
+      padding: 8px 14px;
+      border-bottom: 1px solid #30363d;
+      background: #0d1117;
+      font-size: 11px;
+    }
+
+    .intercept-settings-box summary {
+      cursor: pointer;
+      color: #8b949e;
+      font-weight: 600;
+      user-select: none;
+      outline: none;
+    }
+
+    .intercept-settings-body {
+      margin-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .intercept-toggle-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      color: #e6edf3;
+      cursor: pointer;
+    }
+
+    .intercept-input {
+      width: 100%;
+      background: #161b22;
+      color: #e6edf3;
+      border: 1px solid #30363d;
+      border-radius: 5px;
+      padding: 4px 8px;
+      font-size: 11px;
+      outline: none;
+    }
+
+    .intercept-input:focus {
+      border-color: #388bfd;
+    }
   </style>
 </head>
 <body>
@@ -554,6 +599,19 @@
       </div>
     </div>
   </div>
+
+  <details class="intercept-settings-box">
+    <summary>Browser Download Interception (Opt-In)</summary>
+    <div class="intercept-settings-body">
+      <label class="intercept-toggle-row">
+        <input type="checkbox" id="opt-generic-downloads" />
+        <span>Intercept non-media files (PDF, DOCX, ZIP, JSON, etc.)</span>
+      </label>
+      <input id="opt-excluded-domains" class="intercept-input" type="text" placeholder="Excluded domains (comma-separated, e.g. github.com)" />
+      <input id="opt-excluded-exts" class="intercept-input" type="text" placeholder="Excluded extensions (comma-separated, e.g. exe, dmg)" />
+      <button id="save-intercept-policy" type="button" class="secondary" style="padding: 5px 10px; font-size: 11px;">Save Interception Rules</button>
+    </div>
+  </details>
 
   <div id="toast" class="toast"></div>
   

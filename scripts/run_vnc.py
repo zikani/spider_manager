@@ -81,7 +81,7 @@ def _terminate_stale_processes() -> None:
     proc_root = Path("/proc")
     if not proc_root.is_dir():
         return
-    killed = False
+    killed_pids: list[int] = []
     for entry in proc_root.iterdir():
         if not entry.name.isdigit():
             continue
@@ -95,11 +95,18 @@ def _terminate_stale_processes() -> None:
         if any(pat in cmdline for pat in patterns):
             try:
                 os.kill(pid, signal.SIGTERM)
-                killed = True
+                killed_pids.append(pid)
             except OSError:
                 pass
-    if killed:
+    if killed_pids:
         time.sleep(0.4)
+        for pid in killed_pids:
+            try:
+                os.kill(pid, 0)
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+        time.sleep(0.1)
 
 
 def _ensure_novnc_index() -> None:
@@ -185,6 +192,7 @@ def _ensure_runtime_environment() -> None:
     if not _needs_runtime_setup():
         return
 
+    _terminate_stale_processes()
     bootstrap_srv = _start_bootstrap_http_server(WEB_PORT)
     try:
         missing_bins = [

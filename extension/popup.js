@@ -220,7 +220,53 @@ chrome.runtime.onMessage?.addListener(msg => {
 
 document.addEventListener("DOMContentLoaded", () => {
     loadMedia(true);
+    loadInterceptPolicy();
 });
+
+function loadInterceptPolicy() {
+    try {
+        chrome.runtime.sendMessage({ type: "GET_INTERCEPT_POLICY" }, (resp) => {
+            if (chrome.runtime?.lastError || !resp?.policy) return;
+            const p = resp.policy;
+            const chk = document.getElementById("opt-generic-downloads");
+            const domEl = document.getElementById("opt-excluded-domains");
+            const extEl = document.getElementById("opt-excluded-exts");
+            if (chk) chk.checked = Boolean(p.interceptGenericDownloads);
+            if (domEl && Array.isArray(p.excludedDomains)) domEl.value = p.excludedDomains.join(", ");
+            if (extEl && Array.isArray(p.excludedExtensions)) extEl.value = p.excludedExtensions.join(", ");
+        });
+    } catch {}
+}
+
+function saveInterceptPolicyFromUi() {
+    const chk = document.getElementById("opt-generic-downloads");
+    const domEl = document.getElementById("opt-excluded-domains");
+    const extEl = document.getElementById("opt-excluded-exts");
+    const parseCsv = (val) =>
+        String(val || "")
+            .split(",")
+            .map(s => s.trim().toLowerCase())
+            .filter(Boolean);
+    const policy = {
+        interceptGenericDownloads: Boolean(chk?.checked),
+        excludedDomains: parseCsv(domEl?.value),
+        excludedExtensions: parseCsv(extEl?.value).map(e => e.replace(/^\./, "")),
+    };
+    chrome.runtime.sendMessage({ type: "SET_INTERCEPT_POLICY", policy }, (resp) => {
+        if (chrome.runtime?.lastError || !resp?.ok) {
+            showToast("Failed to save interception rules", true);
+        } else {
+            showToast(
+                policy.interceptGenericDownloads
+                    ? "Generic browser interception enabled"
+                    : "Generic browser interception disabled"
+            );
+        }
+    });
+}
+
+document.getElementById("save-intercept-policy")?.addEventListener?.("click", saveInterceptPolicyFromUi);
+document.getElementById("opt-generic-downloads")?.addEventListener?.("change", saveInterceptPolicyFromUi);
 
 async function loadMedia(runScan = false) {
     currentTab = await getActiveTab();
@@ -515,6 +561,10 @@ function submitManualUrl() {
         }
     }
     const low = raw.toLowerCase();
+    if (low.startsWith("sandbox:")) {
+        showToast("ChatGPT sandbox: links are internal container paths and cannot be downloaded over HTTP.", true);
+        return;
+    }
     const pathOnly = low.split("?")[0].split("#")[0];
     const isMagnet = low.startsWith("magnet:");
     const isTorrent = low.startsWith("torrent:") || pathOnly.endsWith(".torrent");
@@ -558,6 +608,10 @@ document.getElementById("manual-url-input")?.addEventListener("keydown", (e) => 
 
 function downloadMedia(opts) {
     const url = typeof opts === "string" ? opts : opts.url;
+    if (String(url || "").trim().toLowerCase().startsWith("sandbox:")) {
+        showToast("ChatGPT sandbox: links are internal container paths and cannot be downloaded over HTTP.", true);
+        return;
+    }
     const tabUrl = currentTab?.url || "";
     const payload = {
         url,
