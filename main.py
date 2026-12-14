@@ -195,10 +195,28 @@ def main():
         lambda task_id: sound_manager.play(sound_manager.EVENT_DOWNLOAD_FAILED)
     )
     queue.queue_finished.connect(lambda: sound_manager.play(sound_manager.EVENT_QUEUE_FINISHED))
-    window.show()
-
+    start_minimized = any(flag in args for flag in ("--minimized", "--tray")) or (
+        app_settings.get_start_minimized_to_tray()
+    )
+    has_url_arg = False
     from core.protocol_handler import is_torrent_or_magnet_url
     from plugins.ed2k_plugin import is_ed2k_url
+
+    for arg in sys.argv[1:]:
+        if not arg or arg.startswith("-"):
+            continue
+        if (
+            is_torrent_or_magnet_url(arg)
+            or is_ed2k_url(arg)
+            or arg.lower().startswith(("http://", "https://", "ftp://", "ftps://"))
+        ):
+            has_url_arg = True
+            break
+
+    if start_minimized and not has_url_arg:
+        window.start_minimized_to_tray()
+    else:
+        window.show()
 
     for arg in sys.argv[1:]:
         if not arg or arg.startswith("-"):
@@ -211,7 +229,11 @@ def main():
             loop.call_soon(lambda src=arg: window._open_add_download(initial_url=src))
             break
 
-    ipc_handler = ExtensionIPCHandler(queue, dialog_callback=window._on_intercepted_download)
+    ipc_handler = ExtensionIPCHandler(
+        queue,
+        dialog_callback=window._on_intercepted_download,
+        batch_callback=window._on_batch_intercepted,
+    )
     loop.call_soon(lambda: asyncio.create_task(ipc_handler.start()))
 
     from core.aria2_rpc import Aria2RPCServer, is_strong_rpc_secret

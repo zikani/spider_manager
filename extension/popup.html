@@ -533,7 +533,7 @@
     <img src="icons/icon48.png" alt="Spider Logo" class="header-icon">
     <div class="header-text">
       <h1>Spider Manager</h1>
-      <p>Video, Stream &amp; Torrent Detector</p>
+      <p>IDM-Style File, Video &amp; Torrent Grabber</p>
     </div>
   </div>
   
@@ -547,20 +547,31 @@
         </svg>
         Download Page Video
       </button>
-      <button id="refresh-media" class="secondary">
+      <button id="grab-page-links" class="secondary" title="Grab all downloadable links on this page into Batch Download">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/>
+          <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/>
+        </svg>
+        Grab Links
+      </button>
+      <button id="refresh-media" class="secondary" style="flex: 0 0 auto; padding: 10px 10px;" title="Scan Page">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
           <polyline points="23 4 23 10 17 10"/>
           <polyline points="1 20 1 14 7 14"/>
           <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15"/>
         </svg>
-        Scan
       </button>
     </div>
 
     <div class="quick-url-row">
-      <input id="manual-url-input" class="quick-url-input" type="text" placeholder="Paste magnet:?xt=…, .torrent, or media URL…" />
+      <input id="manual-url-input" class="quick-url-input" type="text" placeholder="Paste file, magnet:?xt=…, .torrent, or video URL…" />
       <button id="download-manual-url" class="quick-url-btn">Add URL</button>
     </div>
+
+    <label class="intercept-toggle-row" style="margin-top: 10px; padding: 7px 9px; background: #0d1117; border: 1px solid #30363d; border-radius: 6px; font-size: 11px;">
+      <input type="checkbox" id="opt-generic-downloads" />
+      <span><strong>IDM Auto-Intercept</strong> — capture browser downloads automatically</span>
+    </label>
 
     <div id="page-stream-card" class="page-stream-card">
       <div class="page-stream-top">
@@ -586,7 +597,7 @@
 
   <div class="section">
     <div class="section-header">
-      <h2>Streams, Media &amp; Torrents</h2>
+      <h2>Captured Files, Media &amp; Torrents</h2>
       <div style="display:flex; align-items:center; gap:6px;">
         <button id="download-all-magnets" class="mini-action-btn" title="Send all detected magnets and torrents to Spider Manager">Queue All Torrents</button>
         <span class="section-count" id="media-count">0</span>
@@ -595,18 +606,14 @@
     <div id="media-list" class="media-list">
       <div class="status">
         <div class="status-icon">&#128269;</div>
-        <div>Scanning page for videos, streams &amp; magnets...</div>
+        <div>Scanning page for files, videos &amp; magnets...</div>
       </div>
     </div>
   </div>
 
   <details class="intercept-settings-box">
-    <summary>Browser Download Interception (Opt-In)</summary>
+    <summary>Interception Exclusions &amp; Filters</summary>
     <div class="intercept-settings-body">
-      <label class="intercept-toggle-row">
-        <input type="checkbox" id="opt-generic-downloads" />
-        <span>Intercept non-media files (PDF, DOCX, ZIP, JSON, etc.)</span>
-      </label>
       <input id="opt-excluded-domains" class="intercept-input" type="text" placeholder="Excluded domains (comma-separated, e.g. github.com)" />
       <input id="opt-excluded-exts" class="intercept-input" type="text" placeholder="Excluded extensions (comma-separated, e.g. exe, dmg)" />
       <button id="save-intercept-policy" type="button" class="secondary" style="padding: 5px 10px; font-size: 11px;">Save Interception Rules</button>

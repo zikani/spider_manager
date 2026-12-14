@@ -56,6 +56,43 @@ const MEDIA_EXTENSIONS = new Set([
     ".torrent",  // BitTorrent files
 ]);
 
+// Extensions recognized as IDM-style downloadable files during response sniffing & page scanning
+const DOWNLOADABLE_FILE_EXTENSIONS = new Set([
+    ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx", ".odt", ".ods", ".odp", ".rtf",
+    ".zip", ".rar", ".7z", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".zst", ".iso", ".img",
+    ".exe", ".msi", ".dmg", ".pkg", ".deb", ".rpm", ".apk", ".appimage", ".bin", ".jar",
+    ".csv", ".epub", ".mobi", ".azw3", ".sqlite", ".db", ".sql", ".torrent",
+]);
+
+const DOWNLOADABLE_MIME_PREFIXES = [
+    "application/pdf",
+    "application/zip",
+    "application/x-zip",
+    "application/x-rar",
+    "application/vnd.rar",
+    "application/x-7z-compressed",
+    "application/x-tar",
+    "application/gzip",
+    "application/x-gzip",
+    "application/x-bzip2",
+    "application/x-xz",
+    "application/octet-stream",
+    "application/x-msdownload",
+    "application/x-dosexec",
+    "application/vnd.microsoft.portable-executable",
+    "application/x-apple-diskimage",
+    "application/x-iso9660-image",
+    "application/vnd.android.package-archive",
+    "application/x-debian-package",
+    "application/x-redhat-package-manager",
+    "application/msword",
+    "application/vnd.ms-excel",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.openxmlformats-officedocument.",
+    "application/epub+zip",
+    "application/x-bittorrent",
+];
+
 // Content-Type → stream type mapping
 const STREAM_CONTENT_TYPES = {
     "application/vnd.apple.mpegurl":  "hls",
@@ -289,6 +326,53 @@ function inferResolutionFromUrl(url = "") {
     } catch {
         return inferResolutionFromText(url);
     }
+}
+
+function hasDownloadableFileExtension(url = "") {
+    const ext = urlExtension(url);
+    return Boolean(ext && (DOWNLOADABLE_FILE_EXTENSIONS.has(ext) || MEDIA_EXTENSIONS.has(ext)));
+}
+
+function parseContentDisposition(headerVal = "") {
+    const raw = String(headerVal || "").trim();
+    if (!raw) return { isAttachment: false, filename: "" };
+    const lower = raw.toLowerCase();
+    let filename = "";
+    const starMatch = raw.match(/filename\*\s*=\s*(?:UTF-8''|utf-8''|[^']*')([^;\r\n]+)/i);
+    if (starMatch && starMatch[1]) {
+        try {
+            filename = decodeURIComponent(starMatch[1].trim().replace(/^["']|["']$/g, ""));
+        } catch {
+            filename = starMatch[1].trim().replace(/^["']|["']$/g, "");
+        }
+    }
+    if (!filename) {
+        const plainMatch = raw.match(/filename\s*=\s*"([^"]+)"|filename\s*=\s*([^;\s\r\n]+)/i);
+        const val = plainMatch ? (plainMatch[1] || plainMatch[2] || "") : "";
+        if (val) filename = val.trim();
+    }
+    const isAttachment = lower.startsWith("attachment") || /\battachment\b/i.test(lower) || Boolean(filename);
+    return {
+        isAttachment,
+        filename: filename ? sanitizeFilenameBasic(filename.split(/[\\/]/).pop() || "") : "",
+    };
+}
+
+function isDownloadableFileResponse(url = "", contentType = "", respHeaders = {}) {
+    if (!url || !/^https?:\/\//i.test(url)) return false;
+    if (isSegmentFragmentUrl(url)) return false;
+    const cd = parseContentDisposition(respHeaders?.["content-disposition"] || "");
+    if (cd.isAttachment) return true;
+
+    const ct = (contentType || "").toLowerCase().split(";")[0].trim();
+    if (ct === "text/html" || ct === "application/xhtml+xml" || ct === "text/css" || ct.startsWith("image/") || ct.startsWith("font/")) {
+        return false;
+    }
+    if (DOWNLOADABLE_MIME_PREFIXES.some(p => ct === p || ct.startsWith(p))) {
+        return true;
+    }
+    const ext = urlExtension(url);
+    return Boolean(ext && DOWNLOADABLE_FILE_EXTENSIONS.has(ext));
 }
 
 function isMediaUrl(url = "", contentType = "") {
@@ -1275,6 +1359,12 @@ async function sendToApp(payload) {
             payload.method          = headersInfo.method;
             payload.statusCode      = headersInfo.statusCode;
             payload.contentType     = payload.contentType || headersInfo.contentType;
+            if (!Number(payload.fileSize) && Number(headersInfo.contentLength) > 0) {
+                payload.fileSize = Number(headersInfo.contentLength);
+            }
+            if ((!payload.filename || payload.filename === "download") && headersInfo.cdFilename) {
+                payload.filename = sanitizeFilenameBasic(headersInfo.cdFilename);
+            }
         }
     } else {
         payload.cookies = [];
@@ -1692,7 +1782,8 @@ function getMediaForTab(tabId = null, tabUrl = "") {
         if (st === "hls" || st === "dash") return 3;
         if (st === "magnet" || st === "torrent") return 2;
         if (vInfo || hInfo || (m.contentType || "").startsWith("video/")) return 2;
-        if ((m.contentType || "").startsWith("audio/")) return 1;
+        if (m.type === "file" && (m.contentLength || 0) > 0) return 2;
+        if (m.type === "file" || (m.contentType || "").startsWith("audio/")) return 1;
         return 0;
     };
 
@@ -1971,6 +2062,17 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return true;
     }
 
+    if (msg.type === "GRAB_PAGE_LINKS") {
+        (async () => {
+            const tabId = msg.tabId ?? sender?.tab?.id ?? null;
+            const pageUrl = msg.pageUrl || sender?.tab?.url || "";
+            const pageTitle = msg.pageTitle || sender?.tab?.title || "";
+            const result = await grabPageDownloadableLinks(tabId, pageUrl, pageTitle, msg.links || null);
+            sendResponse(result);
+        })();
+        return true;
+    }
+
     if (msg.type === "BLOB_TRANSFER_START") {
         (async () => {
             const totalSize = Number(msg.totalSize) || 0;
@@ -2105,6 +2207,63 @@ chrome.action.onClicked.addListener(tab => {
 
 // ─── Context menu setup ───────────────────────────────────────────────────────
 
+async function grabPageDownloadableLinks(tabId = null, pageUrl = "", pageTitle = "", explicitLinks = null) {
+    await ensureHydrated();
+    const collected = [];
+    const seen = new Set();
+    const pushAllowed = (rawUrl) => {
+        const u = String(rawUrl || "").trim();
+        if (!u || isSandboxUrl(u)) return;
+        const low = u.toLowerCase();
+        if (!(low.startsWith("http://") || low.startsWith("https://") || low.startsWith("ftp://") || low.startsWith("ftps://") || low.startsWith("magnet:") || low.startsWith("torrent:"))) {
+            return;
+        }
+        if (isSegmentFragmentUrl(u)) return;
+        if (!seen.has(u)) {
+            seen.add(u);
+            collected.push(u);
+        }
+    };
+
+    if (Array.isArray(explicitLinks)) {
+        for (const entry of explicitLinks) {
+            pushAllowed(typeof entry === "string" ? entry : entry?.url);
+        }
+    } else if (tabId != null && chrome?.tabs?.sendMessage) {
+        try {
+            const scanResp = await new Promise(resolve => {
+                chrome.tabs.sendMessage(tabId, { type: "SCAN_PAGE_LINKS" }, resp => {
+                    if (chrome.runtime?.lastError) resolve(null);
+                    else resolve(resp || null);
+                });
+            });
+            for (const entry of (scanResp?.links || [])) {
+                pushAllowed(typeof entry === "string" ? entry : entry?.url);
+            }
+        } catch {}
+    }
+
+    for (const m of filterScopedMedia(tabId, pageUrl)) {
+        pushAllowed(m?.url);
+    }
+
+    if (collected.length === 0) {
+        return { ok: false, count: 0, error: "no_downloadable_links_found" };
+    }
+
+    try {
+        const resp = await sendNativeRaw({
+            type: "DOWNLOAD_BATCH",
+            urls: collected.slice(0, 500),
+            pageUrl: pageUrl || "",
+            pageTitle: pageTitle || "",
+        });
+        return { ok: true, count: collected.length, response: resp };
+    } catch (err) {
+        return { ok: false, count: collected.length, error: err?.message || "native_batch_failed" };
+    }
+}
+
 function setupContextMenus() {
     chrome.contextMenus.removeAll(() => {
         chrome.contextMenus.create({
@@ -2122,6 +2281,11 @@ function setupContextMenus() {
             title:    "Download page video with Spider Manager",
             contexts: ["page"],
         });
+        chrome.contextMenus.create({
+            id:       "spider-grab-all-links",
+            title:    "Grab all downloadable links on page (Batch)",
+            contexts: ["page"],
+        });
     });
 }
 
@@ -2129,6 +2293,10 @@ chrome.runtime.onInstalled.addListener(setupContextMenus);
 chrome.runtime.onStartup.addListener(setupContextMenus);
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
+    if (info.menuItemId === "spider-grab-all-links") {
+        grabPageDownloadableLinks(tab?.id ?? null, tab?.url || info.pageUrl || "", tab?.title || "");
+        return;
+    }
     const url = info.linkUrl || info.srcUrl || info.pageUrl;
     if (!url) return;
 
@@ -2174,6 +2342,7 @@ const onBeforeSendHeadersListener = details => {
         return;
     }
     const shouldTrack = isMediaUrl(details.url) ||
+        hasDownloadableFileExtension(details.url) ||
         details.type === "main_frame" ||
         details.type === "sub_frame" ||
         details.type === "media" ||
@@ -2259,21 +2428,46 @@ chrome.webRequest.onHeadersReceived.addListener(
         }
 
         const contentType = (respHeaders["content-type"] || "").split(";")[0].trim();
-        if (!isMediaUrl(url, contentType)) return;
         if (isSegmentFragmentUrl(url)) return;
 
-        const entry = requestHeadersMap.get(url);
+        const isMedia = isMediaUrl(url, contentType);
+        const cdInfo = parseContentDisposition(respHeaders["content-disposition"] || "");
+        const isDownloadFile = !isMedia && isDownloadableFileResponse(url, contentType, respHeaders);
+        if (!isMedia && !isDownloadFile) return;
 
-        if (entry) {
-            entry.responseHeaders = respHeaders;
-            entry.statusCode      = details.statusCode;
-            entry.contentType     = contentType;
+        let entry = requestHeadersMap.get(url) || requestHeadersMap.get(canonicalUrlKey(url));
+        if (!entry) {
+            entry = {
+                requestHeaders:  {},
+                method:          details.method || "GET",
+                responseHeaders: null,
+                statusCode:      null,
+                contentType:     "",
+                contentLength:   0,
+                cdFilename:      "",
+                origin:          getOriginSafe(url),
+                tabId:           details.tabId,
+                initiator:       details.initiator || details.documentUrl || "",
+                timestamp:       Date.now(),
+            };
+            requestHeadersMap.set(url, entry);
+            const canon = canonicalUrlKey(url);
+            if (canon && canon !== url) requestHeadersMap.set(canon, entry);
         }
 
         const contentLength = parseInt(respHeaders["content-length"] || "0", 10) || 0;
+        entry.responseHeaders = respHeaders;
+        entry.statusCode      = details.statusCode;
+        entry.contentType     = contentType;
+        entry.contentLength   = contentLength;
+        entry.cdFilename      = cdInfo.filename || entry.cdFilename || "";
+
         // Skip tiny probing blobs/beacons (< 32 KB) when not a playlist manifest
         const streamType = detectStreamType(url, contentType);
-        if (!streamType && contentLength > 0 && contentLength < 32_768 && (contentType.startsWith("video/") || contentType.startsWith("audio/"))) {
+        if (isMedia && !streamType && contentLength > 0 && contentLength < 32_768 && (contentType.startsWith("video/") || contentType.startsWith("audio/"))) {
+            return;
+        }
+        if (isDownloadFile && !cdInfo.isAttachment && contentLength > 0 && contentLength < 1024) {
             return;
         }
 
@@ -2288,26 +2482,34 @@ chrome.webRequest.onHeadersReceived.addListener(
         }
 
         const initiator = details.initiator || details.documentUrl || entry?.initiator || "";
+        const derivedFileTitle = cdInfo.filename || (() => {
+            try {
+                const last = new URL(url).pathname.split("/").filter(Boolean).pop();
+                return last ? decodeURIComponent(last) : "";
+            } catch {
+                return "";
+            }
+        })();
 
-        // Build base media item & store immediately so it isn't lost while manifest parses
+        // Build base media/file item & store immediately so it isn't lost while manifest parses
         const mediaItem = {
             url,
-            type:          streamType ? "stream" : "media",
+            type:          isDownloadFile ? "file" : (streamType ? "stream" : "media"),
             contentType,
             contentLength,
             timestamp:     Date.now(),
             streamType,
             tabId:         details.tabId >= 0 ? details.tabId : null,
             tabUrl,
-            title:         tabTitle,
+            title:         isDownloadFile ? (derivedFileTitle || tabTitle) : tabTitle,
             referrer:      entry?.requestHeaders?.referer || tabUrl || initiator || "",
             initiator,
         };
         upsertDetectedMedia(mediaItem);
 
-        // Notify content script about detected video/audio media (skip background .torrent files)
+        // Notify content script about detected video/audio media (skip background .torrent & generic files)
         const isVideoAudioStream = (mediaItem.streamType && mediaItem.streamType !== "torrent" && mediaItem.streamType !== "magnet");
-        if (isVideoAudioStream || contentType.startsWith("video/") || contentType.startsWith("audio/")) {
+        if (!isDownloadFile && (isVideoAudioStream || contentType.startsWith("video/") || contentType.startsWith("audio/"))) {
             try {
                 const targetTabId = details.tabId >= 0 ? details.tabId : null;
                 if (targetTabId !== null) {
@@ -2410,12 +2612,14 @@ function isDomainExcluded(url = "", referrer = "", excludedDomains = []) {
 }
 
 function shouldInterceptDownload(item, policy = interceptPolicy) {
-    const url = item?.url || "";
+    const url = item?.finalUrl || item?.url || "";
+    const rawUrl = item?.rawUrl || item?.url || "";
     if (!isAllowedDownloadScheme(url)) return false;
 
     const canon = canonicalUrlKey(url);
+    const rawCanon = rawUrl && rawUrl !== url ? canonicalUrlKey(rawUrl) : "";
     const now = Date.now();
-    const lastTs = recentlyInterceptedMap.get(canon);
+    const lastTs = recentlyInterceptedMap.get(canon) || (rawCanon ? recentlyInterceptedMap.get(rawCanon) : 0);
     if (lastTs && now - lastTs < INTERCEPT_DEDUPE_TTL_MS) {
         return false;
     }
@@ -2474,8 +2678,9 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
         }
     };
 
-    const url = item?.url || "";
-    if (!isAllowedDownloadScheme(url)) {
+    const resolvedUrl = item?.finalUrl || item?.url || "";
+    const originalUrl = item?.url && item.url !== resolvedUrl ? item.url : "";
+    if (!isAllowedDownloadScheme(resolvedUrl)) {
         safeSuggest();
         return false;
     }
@@ -2483,16 +2688,20 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
     (async () => {
         try {
             const policy = await ensureInterceptPolicy();
-            if (!shouldInterceptDownload(item, policy)) {
+            if (!shouldInterceptDownload({ ...item, url: resolvedUrl, rawUrl: originalUrl }, policy)) {
                 safeSuggest();
                 return;
             }
 
-            const canon = canonicalUrlKey(url);
-            recentlyInterceptedMap.set(canon, Date.now());
+            const nowTs = Date.now();
+            const canon = canonicalUrlKey(resolvedUrl);
+            recentlyInterceptedMap.set(canon, nowTs);
+            if (originalUrl) {
+                recentlyInterceptedMap.set(canonicalUrlKey(originalUrl), nowTs);
+            }
 
-            if (url.toLowerCase().startsWith("blob:")) {
-                const res = await captureBlobUrl(item.tabId ?? null, url, {
+            if (resolvedUrl.toLowerCase().startsWith("blob:")) {
+                const res = await captureBlobUrl(item.tabId ?? null, resolvedUrl, {
                     filename: item.filename || "",
                     mime: item.mime || "",
                     referrer: item.referrer || "",
@@ -2505,12 +2714,16 @@ chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
                 return;
             }
 
-            const streamType = detectStreamType(url, item.mime || "");
+            const headersInfo = resolveHeadersForUrl(resolvedUrl) || (originalUrl ? resolveHeadersForUrl(originalUrl) : null);
+            const streamType = detectStreamType(resolvedUrl, item.mime || headersInfo?.contentType || "");
+            const fileSize = Math.max(Number(item?.fileSize) || 0, Number(headersInfo?.contentLength) || 0);
             const payload = {
-                url,
-                filename:     item.filename || "",
+                url:          resolvedUrl,
+                originalUrl:  originalUrl || item?.referrer || "",
+                filename:     item.filename || headersInfo?.cdFilename || "",
                 referrer:     item.referrer || "",
-                contentType:  item.mime || "",
+                contentType:  item.mime || headersInfo?.contentType || "",
+                fileSize,
                 streamType:   streamType || "",
                 downloadMode: streamTypeToDownloadMode(streamType),
             };

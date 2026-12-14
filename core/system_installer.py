@@ -55,6 +55,7 @@ class InstallOptions:
     install_browser_host: bool = True
     add_to_path: bool = True
     autostart: bool = False
+    start_minimized: bool = False
     copy_runtime_files: bool = True
 
 
@@ -70,6 +71,7 @@ class InstallStatus:
     browser_host: bool = False
     path_launcher: bool = False
     autostart: bool = False
+    start_minimized: bool = False
     manifest_path: str = ""
 
 
@@ -283,23 +285,36 @@ class SystemInstaller:
         if not install_dir_str and default_dir.exists():
             install_dir_str = str(default_dir)
 
+        start_minimized_flag = bool(manifest.get("start_minimized"))
         if self.platform_name == "linux":
             menu_exists = self._linux_desktop_path().is_file()
             desktop_exists = self._desktop_shortcut_path().is_file()
             path_exists = (self._posix_bin_dir() / "spider-manager").exists()
-            autostart_exists = self._linux_autostart_path().is_file()
+            auto_path = self._linux_autostart_path()
+            autostart_exists = auto_path.is_file()
+            if autostart_exists and not start_minimized_flag:
+                try:
+                    start_minimized_flag = "--minimized" in auto_path.read_text(encoding="utf-8")
+                except OSError:
+                    pass
         elif self.platform_name == "darwin":
             app_dir = Path(install_dir_str) if install_dir_str else default_dir
             menu_exists = (app_dir / "Contents" / "Info.plist").is_file()
             desktop_exists = self._desktop_shortcut_path().exists()
             path_exists = (self._posix_bin_dir() / "spider-manager").exists()
-            autostart_exists = self._mac_launch_agent_path().is_file()
+            auto_plist = self._mac_launch_agent_path()
+            autostart_exists = auto_plist.is_file()
+            if autostart_exists and not start_minimized_flag:
+                try:
+                    start_minimized_flag = "--minimized" in auto_plist.read_text(encoding="utf-8")
+                except OSError:
+                    pass
         else:
             sm_dir = self._windows_start_menu_dir()
             menu_exists = (sm_dir / "Spider Manager.lnk").is_file()
             desktop_exists = self._desktop_shortcut_path().is_file()
             path_exists = bool(manifest.get("add_to_path"))
-            autostart_exists = bool(manifest.get("autostart"))
+            autostart_exists = bool(manifest.get("autostart")) or self._win_has_autostart()
 
         browser_host = any(p.is_file() for _, p in self._browser_manifest_paths())
         protocols = bool(manifest.get("register_protocols", menu_exists))
@@ -323,6 +338,7 @@ class SystemInstaller:
             browser_host=browser_host,
             path_launcher=path_exists,
             autostart=autostart_exists,
+            start_minimized=start_minimized_flag,
             manifest_path=str(self._manifest_path) if self._manifest_path.is_file() else "",
         )
 
@@ -439,7 +455,9 @@ class SystemInstaller:
 
         if options.autostart:
             try:
-                auto_files = self._install_autostart(install_dir, exec_cmd)
+                auto_files = self._install_autostart(
+                    install_dir, exec_cmd, start_minimized=options.start_minimized
+                )
                 created_files.extend(auto_files)
                 actions.append("Enabled automatic launch on system startup")
             except Exception as exc:
@@ -464,6 +482,7 @@ class SystemInstaller:
             "install_browser_host": options.install_browser_host,
             "add_to_path": options.add_to_path,
             "autostart": options.autostart,
+            "start_minimized": options.start_minimized,
             "created_files": sorted(set(created_files)),
             "created_dirs": sorted(set(created_dirs)),
         }
@@ -989,16 +1008,96 @@ class SystemInstaller:
                 log.debug("Windows PATH update failed: %s", exc)
         return created
 
-    def _install_autostart(self, install_dir: Path, exec_cmd: str) -> list[str]:
+    def _win_has_autostart(self) -> bool:
+        if self.platform_name != "windows" or self.dry_run:
+            return False
+        try:
+            import winreg  # type: ignore[import-not-found]
+
+            with winreg.OpenKey(  # type: ignore[attr-defined]
+                winreg.HKEY_CURRENT_USER,  # type: ignore[attr-defined]
+                r"Software\Microsoft\Windows\CurrentVersion\Run",
+                0,
+                winreg.KEY_READ,  # type: ignore[attr-defined]
+            ) as k:
+                winreg.QueryValueEx(k, "SpiderManager")  # type: ignore[attr-defined]
+                return True
+        except Exception:
+            return False
+
+    def _resolve_startup_launch_command(self) -> tuple[Path, str, list[str]]:
+        """Resolve executable/command and optional extra args for OS login startup."""
+        manifest = self._read_manifest()
+        install_dir_str = str(manifest.get("install_dir") or "")
+        exec_cmd = str(manifest.get("exec_cmd") or "")
+        if exec_cmd and Path(exec_cmd).exists():
+            return Path(install_dir_str or Path(exec_cmd).parent), exec_cmd, []
+
+        if getattr(sys, "frozen", False):
+            exe = str(self.executable_path)
+            return self.executable_path.parent, exe, []
+
+        if self.platform_name == "windows":
+            pythonw = self.executable_path.with_name("pythonw.exe")
+            py_exe = str(pythonw if pythonw.is_file() else self.executable_path)
+        else:
+            py_exe = str(self.executable_path)
+        main_script = str((self.source_root / "main.py").resolve())
+        return self.source_root, py_exe, [main_script]
+
+    def sync_startup_entry(self, enabled: bool, *, start_minimized: bool = False) -> bool:
+        """Register or remove OS-level login autostart (used by Preferences)."""
+        manifest = self._read_manifest()
+        if enabled:
+            install_dir, exec_cmd, extra_args = self._resolve_startup_launch_command()
+            self._install_autostart(
+                install_dir,
+                exec_cmd,
+                extra_args=extra_args,
+                start_minimized=start_minimized,
+            )
+            if manifest:
+                manifest["autostart"] = True
+                manifest["start_minimized"] = bool(start_minimized)
+                try:
+                    self._write_manifest(manifest)
+                except OSError:
+                    pass
+            return True
+
+        self._remove_autostart()
+        if manifest:
+            manifest["autostart"] = False
+            manifest["start_minimized"] = bool(start_minimized)
+            try:
+                self._write_manifest(manifest)
+            except OSError:
+                pass
+        return True
+
+    def _install_autostart(
+        self,
+        install_dir: Path,
+        exec_cmd: str,
+        *,
+        extra_args: list[str] | None = None,
+        start_minimized: bool = False,
+    ) -> list[str]:
         created: list[str] = []
+        args = [str(a) for a in (extra_args or []) if a]
+        if start_minimized:
+            args.append("--minimized")
+
         if self.platform_name == "linux":
             auto_file = self._linux_autostart_path()
             auto_file.parent.mkdir(parents=True, exist_ok=True)
             svg_icon, _ = self._linux_icon_paths()
+            quoted_args = " ".join(f'"{a}"' if " " in a else a for a in args)
+            exec_line = f'"{exec_cmd}" {quoted_args}'.strip()
             auto_file.write_text(
                 self._render_linux_desktop(
                     name=APP_NAME,
-                    exec_line=f'"{exec_cmd}"',
+                    exec_line=exec_line,
                     icon_name=str(svg_icon) if svg_icon.is_file() else "spider-manager",
                     comment=APP_DESCRIPTION,
                 ),
@@ -1008,6 +1107,7 @@ class SystemInstaller:
         elif self.platform_name == "darwin":
             plist = self._mac_launch_agent_path()
             plist.parent.mkdir(parents=True, exist_ok=True)
+            prog_items = "\n".join(f"        <string>{item}</string>" for item in [exec_cmd, *args])
             plist.write_text(
                 f"""<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -1017,7 +1117,7 @@ class SystemInstaller:
     <string>{APP_IDENTIFIER}</string>
     <key>ProgramArguments</key>
     <array>
-        <string>{exec_cmd}</string>
+{prog_items}
     </array>
     <key>RunAtLoad</key>
     <true/>
@@ -1030,12 +1130,14 @@ class SystemInstaller:
         elif self.platform_name == "windows" and not self.dry_run:
             import winreg  # type: ignore[import-not-found]
 
+            quoted_parts = [f'"{exec_cmd}"'] + [f'"{a}"' if " " in a else a for a in args]
+            win_cmd = " ".join(quoted_parts)
             with winreg.CreateKey(  # type: ignore[attr-defined]
                 winreg.HKEY_CURRENT_USER,  # type: ignore[attr-defined]
                 r"Software\Microsoft\Windows\CurrentVersion\Run",
             ) as k:
                 winreg.SetValueEx(  # type: ignore[attr-defined]
-                    k, "SpiderManager", 0, winreg.REG_SZ, exec_cmd  # type: ignore[attr-defined]
+                    k, "SpiderManager", 0, winreg.REG_SZ, win_cmd  # type: ignore[attr-defined]
                 )
         return created
 
@@ -1230,3 +1332,20 @@ class SystemInstaller:
             winreg.DeleteKey(hive, subkey)
         except FileNotFoundError:
             pass
+
+
+def sync_startup_registration(
+    enabled: bool,
+    *,
+    start_minimized: bool = False,
+    platform_name: str | None = None,
+    home_dir: Path | None = None,
+) -> bool:
+    """Apply user's OS autostart and start-minimized preference immediately."""
+    try:
+        return SystemInstaller(platform_name=platform_name, home_dir=home_dir).sync_startup_entry(
+            enabled, start_minimized=start_minimized
+        )
+    except Exception as exc:
+        log.warning("Failed to synchronize OS startup entry: %s", exc)
+        return False

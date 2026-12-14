@@ -88,7 +88,7 @@ def set_scheduler_end(value: str) -> None:
 
 
 def get_clipboard_monitor() -> bool:
-    return bool(_settings().value("clipboard_monitor", False))
+    return _parse_bool(_settings().value("clipboard_monitor", False), default=False)
 
 
 def set_clipboard_monitor(enabled: bool) -> None:
@@ -106,15 +106,39 @@ def set_ui_theme(theme: str) -> None:
 
 
 def get_launch_on_startup() -> bool:
-    return bool(_settings().value("launch_on_startup", False))
+    return _parse_bool(_settings().value("launch_on_startup", False), default=False)
 
 
 def set_launch_on_startup(enabled: bool) -> None:
     _settings().setValue("launch_on_startup", bool(enabled))
 
 
+def get_start_minimized_to_tray() -> bool:
+    return _parse_bool(_settings().value("start_minimized_to_tray", False), default=False)
+
+
+def set_start_minimized_to_tray(enabled: bool) -> None:
+    _settings().setValue("start_minimized_to_tray", bool(enabled))
+
+
+def get_minimize_to_tray() -> bool:
+    return _parse_bool(_settings().value("minimize_to_tray", True), default=True)
+
+
+def set_minimize_to_tray(enabled: bool) -> None:
+    _settings().setValue("minimize_to_tray", bool(enabled))
+
+
+def get_close_to_tray() -> bool:
+    return _parse_bool(_settings().value("close_to_tray", True), default=True)
+
+
+def set_close_to_tray(enabled: bool) -> None:
+    _settings().setValue("close_to_tray", bool(enabled))
+
+
 def get_show_start_dialog() -> bool:
-    return bool(_settings().value("show_start_dialog", True))
+    return _parse_bool(_settings().value("show_start_dialog", True), default=True)
 
 
 def set_show_start_dialog(enabled: bool) -> None:
@@ -122,7 +146,7 @@ def set_show_start_dialog(enabled: bool) -> None:
 
 
 def get_show_complete_dialog() -> bool:
-    return bool(_settings().value("show_complete_dialog", True))
+    return _parse_bool(_settings().value("show_complete_dialog", True), default=True)
 
 
 def set_show_complete_dialog(enabled: bool) -> None:
@@ -690,4 +714,8 @@ def get_settings() -> dict:
         "ed2k_web_gateway": get_ed2k_web_gateway(),
         "zero_merge_direct": get_zero_merge_direct(),
         "github_adapter_enabled": get_github_adapter_enabled(),
+        "launch_on_startup": get_launch_on_startup(),
+        "start_minimized_to_tray": get_start_minimized_to_tray(),
+        "minimize_to_tray": get_minimize_to_tray(),
+        "close_to_tray": get_close_to_tray(),
     }

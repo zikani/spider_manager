@@ -148,6 +148,7 @@ function getBadgeText(item) {
     } catch {}
     if (ct.includes("video")) return "VIDEO";
     if (ct.includes("audio")) return "AUDIO";
+    if (item.type === "file") return "FILE";
     return "STREAM";
 }
 
@@ -474,6 +475,7 @@ function renderMediaList(media) {
                 streamType: item.streamType || (isTorrentLike ? mediaClass : ""),
                 downloadMode: isTorrentLike ? "torrent" : "",
                 contentType: item.contentType || "",
+                fileSize: Number(item.contentLength || item.fileSize || 0),
                 selectedQuality: selectedQuality || primaryResolution || "",
                 magnetMeta: mediaClass === "magnet" ? (item.magnetMeta || parseMagnetUri(item.url)) : undefined,
             });
@@ -542,6 +544,49 @@ document.getElementById("download-page-quality")?.addEventListener("click", asyn
 document.getElementById("refresh-media").addEventListener("click", () => {
     loadMedia(true);
 });
+
+async function grabPageLinksForBatch() {
+    const tab = currentTab || await getActiveTab();
+    if (!tab?.id || !tab.url?.startsWith("http")) {
+        showToast("Open an HTTP/HTTPS page to grab links", true);
+        return;
+    }
+    const sendScanLinks = () =>
+        new Promise(resolve => {
+            chrome.tabs.sendMessage(tab.id, { type: "SCAN_PAGE_LINKS" }, resp => {
+                if (chrome.runtime?.lastError) resolve({ __error: chrome.runtime.lastError.message });
+                else resolve(resp || null);
+            });
+        });
+
+    let scanResp = await sendScanLinks();
+    if (scanResp && scanResp.__error) {
+        await ensureContentScriptsInjected(tab);
+        scanResp = await sendScanLinks();
+    }
+    const links = Array.isArray(scanResp?.links) ? scanResp.links : null;
+    chrome.runtime.sendMessage(
+        {
+            type: "GRAB_PAGE_LINKS",
+            tabId: tab.id,
+            pageUrl: tab.url || "",
+            pageTitle: tab.title || "",
+            links,
+        },
+        (resp) => {
+            if (chrome.runtime?.lastError || !resp?.ok) {
+                const msg = resp?.error === "no_downloadable_links_found"
+                    ? "No downloadable links found on this page"
+                    : "Failed to send batch links to Spider Manager";
+                showToast(msg, true);
+            } else {
+                showToast(`Sent ${resp.count} link(s) to Batch Download`);
+            }
+        }
+    );
+}
+
+document.getElementById("grab-page-links")?.addEventListener("click", grabPageLinksForBatch);
 
 function submitManualUrl() {
     const input = document.getElementById("manual-url-input");
@@ -623,6 +668,7 @@ function downloadMedia(opts) {
         streamType: opts.streamType || "",
         downloadMode: opts.downloadMode || "",
         contentType: opts.contentType || "",
+        fileSize: Number(opts.fileSize || opts.contentLength || 0),
         selectedQuality: opts.selectedQuality || "",
         tabId: currentTab?.id ?? null,
         ...(opts.magnetMeta ? { magnetMeta: opts.magnetMeta } : {}),

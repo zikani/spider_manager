@@ -3,7 +3,9 @@ main_window.py - QMainWindow shell, layout orchestration.
 """
 
 import asyncio
+import fnmatch
 from pathlib import Path
+from urllib.parse import urlparse
 
 from PyQt6.QtCore import Qt, QEvent, QTimer, QUrl, pyqtSlot, pyqtSignal
 from PyQt6.QtGui import QAction, QDesktopServices
@@ -23,7 +25,7 @@ from resources.icons.icons import Icons
 from qasync import asyncSlot, asyncWrap
 
 from config import settings as app_settings
-from config.constants import DownloadState, APP_NAME, APP_VERSION
+from config.constants import DownloadState, APP_NAME, APP_VERSION, category_for_filename
 from core.acquisition import (
     AcquisitionContext,
     AcquisitionError,
@@ -69,6 +71,7 @@ from ui.widgets.toolbar import DownloadToolbar
 class SpiderMainWindow(QMainWindow):
     # Signal for handling intercepted downloads from browser extension
     intercepted_download = pyqtSignal(dict)  # type: ignore[call-arg]
+    batch_intercepted = pyqtSignal(dict)  # type: ignore[call-arg]
 
     def __init__(
         self,
@@ -109,8 +112,10 @@ class SpiderMainWindow(QMainWindow):
 
         # Connect intercepted download signal to handler
         self.intercepted_download.connect(self._on_intercepted_download_slot)
+        self.batch_intercepted.connect(self._on_batch_intercepted_slot)
 
         self._folder_opening = False
+        self._force_quit = False
         self._detached_dialogs: set = set()
         self.rpc_sync_callback = None
 
@@ -759,7 +764,7 @@ class SpiderMainWindow(QMainWindow):
     def _setup_tray(self):
         self.tray_manager = SystemTrayManager(self)
         self.tray_manager.show_window_requested.connect(self._restore_from_tray)
-        self.tray_manager.quit_requested.connect(self.close)
+        self.tray_manager.quit_requested.connect(self._force_quit_from_tray)
         self.tray_manager.add_url_requested.connect(
             lambda: self._open_add_download(
                 "", detached=(not self.isVisible() or self.isMinimized())
@@ -770,6 +775,18 @@ class SpiderMainWindow(QMainWindow):
         self.tray_manager.show_downloads_requested.connect(self._show_downloads_window)
 
         self._downloads_window = None
+
+    def _force_quit_from_tray(self):
+        self._force_quit = True
+        self.close()
+
+    def start_minimized_to_tray(self):
+        """Keep the main window hidden on startup while tray & background capture stay active."""
+        try:
+            self.tray_manager.tray_icon.show()
+        except Exception:
+            pass
+        self.hide()
 
     def _show_downloads_window(self):
         if self._downloads_window is None or not self._downloads_window.isVisible():
@@ -789,6 +806,7 @@ class SpiderMainWindow(QMainWindow):
         self._bridge.tasks_changed.emit()
 
     def _restore_from_tray(self):
+        self.showNormal()
         self.show()
         self.activateWindow()
         self.raise_()
@@ -1244,6 +1262,49 @@ class SpiderMainWindow(QMainWindow):
             )
         )
 
+    def _on_batch_intercepted(self, batch_info: dict):
+        """Handle batch link grab triggered from browser extension."""
+        self.batch_intercepted.emit(batch_info)
+
+    @pyqtSlot(dict)
+    def _on_batch_intercepted_slot(self, batch_info: dict):
+        urls = [str(u).strip() for u in (batch_info.get("urls") or []) if str(u).strip()]
+        if not urls:
+            return
+        self._restore_from_tray()
+        dlg = BatchDownloadDialog(self, self._engine, self._queue, self._bridge)
+        dlg.set_urls(urls)
+        dlg.exec()
+
+    @staticmethod
+    def _is_site_ignored(url: str, referrer: str = "") -> bool:
+        raw_rules = (app_settings.get_ignore_sites() or "").strip()
+        if not raw_rules:
+            return False
+        rules = [
+            tok.strip().lower().lstrip(".")
+            for tok in raw_rules.replace(",", "\n").splitlines()
+            if tok.strip()
+        ]
+        if not rules:
+            return False
+        for candidate in (url, referrer):
+            if not candidate:
+                continue
+            try:
+                host = (urlparse(candidate).hostname or "").lower()
+            except Exception:
+                host = ""
+            if not host:
+                continue
+            for rule in rules:
+                if "*" in rule:
+                    if fnmatch.fnmatch(host, rule):
+                        return True
+                elif host == rule or host.endswith("." + rule):
+                    return True
+        return False
+
     async def _handle_intercepted_download(
         self,
         url: str,
@@ -1274,6 +1335,12 @@ class SpiderMainWindow(QMainWindow):
                     None,
                     "Unsupported Sandbox Link",
                     sandbox_explanation_message(url),
+                )
+                return
+
+            if self._is_site_ignored(url, referrer):
+                log.info(
+                    f"Skipping intercepted download from ignored site: {redact_url(url)[:160]!r}"
                 )
                 return
 
@@ -1640,6 +1707,7 @@ class SpiderMainWindow(QMainWindow):
                 headers,
                 cookie_records=extra_meta.get("cookie_records"),
                 expected_checksum=str(extra_meta.get("expected_checksum") or ""),
+                known_size=int(extra_meta.get("total_size") or 0),
                 detached=True,
                 instant_dialog=True,
             )
@@ -1736,6 +1804,7 @@ class SpiderMainWindow(QMainWindow):
         headers: dict,
         cookie_records: list | None = None,
         expected_checksum: str = "",
+        known_size: int = 0,
         detached: bool = False,
         instant_dialog: bool = False,
     ):
@@ -1759,12 +1828,12 @@ class SpiderMainWindow(QMainWindow):
                     )
                 )
                 meta = {}
-                size = 0
+                size = max(0, int(known_size or 0))
                 ctype = ""
                 probed_name = filename or "download"
             else:
                 meta = await self._engine.probe(url, headers=headers, cookie_records=cookie_records)
-                size = int(meta.get("size", 0))
+                size = int(meta.get("size", 0) or known_size or 0)
                 ctype = (meta.get("content_type") or "").lower()
                 probed_name = meta.get("filename") or filename or "download"
             if (
@@ -1801,9 +1870,26 @@ class SpiderMainWindow(QMainWindow):
                     )
                 return
 
-            dlg = DownloadFileInfoDialog(dlg_parent, url, filename, size)
-            if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
-                info = dlg.get_info()
+            show_dialog = True if not instant_dialog else app_settings.get_show_start_dialog()
+            accepted = True
+            start_dlg: DownloadFileInfoDialog | None = None
+            if show_dialog:
+                start_dlg = DownloadFileInfoDialog(dlg_parent, url, filename, size)
+                accepted = (
+                    await asyncWrap(start_dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted
+                )
+
+            if accepted:
+                if start_dlg is not None:
+                    info = start_dlg.get_info()
+                else:
+                    default_dir = save_path or app_settings.get_download_directory()
+                    base_name = filename or probed_name or "download"
+                    info = {
+                        "filename": base_name,
+                        "save_path": default_dir,
+                        "category": category_for_filename(base_name),
+                    }
 
                 if probe_task is not None:
                     try:
@@ -1815,9 +1901,12 @@ class SpiderMainWindow(QMainWindow):
                             f"size={meta.get('size')} filename={meta.get('filename')!r} "
                             f"is_torrent={meta.get('is_torrent')}"
                         )
-                        size = int(meta.get("size", 0) or 0)
+                        size = int(meta.get("size", 0) or known_size or 0)
                         ctype = (meta.get("content_type") or "").lower()
                         probed_name = meta.get("filename") or filename or "download"
+                        if start_dlg is None and meta.get("filename"):
+                            info["filename"] = meta["filename"]
+                            info["category"] = category_for_filename(meta["filename"])
                     except (
                         AuthenticationRequiredError,
                         SandboxResourceError,
@@ -1838,7 +1927,7 @@ class SpiderMainWindow(QMainWindow):
                             f"Background probe failed for {redact_url(url)[:160]!r}: {redact_text(str(probe_exc))}"
                         )
                         meta = {}
-                        size = 0
+                        size = max(0, int(known_size or 0))
                         ctype = ""
                         probed_name = filename or "download"
                     if (
@@ -1854,7 +1943,7 @@ class SpiderMainWindow(QMainWindow):
                             referrer,
                             headers,
                             protocol_options=info.get("protocol_options")
-                            or getattr(dlg, "protocol_options", None),
+                            or getattr(start_dlg, "protocol_options", None),
                             selected_files=info.get("selected_files"),
                             torrent_info=info.get("torrent_info") or torrent_info,
                             total_size=info.get("size_bytes", size),
@@ -2289,23 +2378,43 @@ class SpiderMainWindow(QMainWindow):
             event.accept()
 
     def closeEvent(self, event):
-        active_downloads = len(self._queue._active)
+        from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
 
-        if active_downloads > 0:
+        active_downloads = len(self._queue._active)
+        tray_available = False
+        try:
+            tray_available = (
+                QSystemTrayIcon.isSystemTrayAvailable() and self.tray_manager.tray_icon.isVisible()
+            )
+        except Exception:
+            tray_available = False
+
+        if not self._force_quit and (
+            active_downloads > 0 or (app_settings.get_close_to_tray() and tray_available)
+        ):
             self.hide()
             event.ignore()
             return
 
         # Cleanup is handled by main.py's cleanup function
         event.accept()
-        from PyQt6.QtWidgets import QApplication
-
         app = QApplication.instance()
         if app is not None and not app.quitOnLastWindowClosed():
             app.quit()
 
     def minimize_window(self, event):
-        self.showMinimized()
+        from PyQt6.QtWidgets import QSystemTrayIcon
+
+        try:
+            tray_available = (
+                QSystemTrayIcon.isSystemTrayAvailable() and self.tray_manager.tray_icon.isVisible()
+            )
+        except Exception:
+            tray_available = False
+        if app_settings.get_minimize_to_tray() and tray_available:
+            self.hide()
+        else:
+            self.showMinimized()
 
     def toggle_maximize(self, event):
         if self.isMaximized():
@@ -2321,6 +2430,17 @@ class SpiderMainWindow(QMainWindow):
         """Handle window state changes."""
         if event.type() == QEvent.Type.WindowStateChange:
             self._update_window_state()
+            if self.isMinimized() and app_settings.get_minimize_to_tray():
+                from PyQt6.QtWidgets import QSystemTrayIcon
+
+                try:
+                    if (
+                        QSystemTrayIcon.isSystemTrayAvailable()
+                        and self.tray_manager.tray_icon.isVisible()
+                    ):
+                        QTimer.singleShot(0, self.hide)
+                except Exception:
+                    pass
         super().changeEvent(event)
 
     def show_about(self):

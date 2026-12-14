@@ -196,10 +196,17 @@ class BrowserExtensionPlugin(SpiderPlugin):
 class ExtensionIPCHandler:
     """Server inside the main app to receive messages from the native host."""
 
-    def __init__(self, queue_manager, dialog_callback=None, staging_dir: Optional[str] = None):
+    def __init__(
+        self,
+        queue_manager,
+        dialog_callback=None,
+        staging_dir: Optional[str] = None,
+        batch_callback=None,
+    ):
         self.queue_manager = queue_manager
         self.server = None
         self.dialog_callback = dialog_callback
+        self.batch_callback = batch_callback
         self.detected_streams: dict[str, Any] = {}
         self.running = False
         self._blob_transfers: dict[str, dict] = {}
@@ -600,6 +607,80 @@ class ExtensionIPCHandler:
                 await self._send_response(writer, response)
                 return
 
+            if msg_type == "DOWNLOAD_BATCH":
+                from core.protocol_handler import (
+                    SandboxResourceError,
+                    _clean_raw_source,
+                    is_sandbox_url,
+                    is_torrent_or_magnet_url,
+                    normalize_url,
+                )
+                import html
+
+                raw_urls = message.get("urls")
+                if not isinstance(raw_urls, list):
+                    await self._send_response(
+                        writer,
+                        {"status": "rejected", "error": "invalid_batch_urls", "retryable": False},
+                    )
+                    return
+
+                clean_urls: list[str] = []
+                seen_urls: set[str] = set()
+                for entry in raw_urls[:500]:
+                    raw = entry.get("url") if isinstance(entry, dict) else entry
+                    if not isinstance(raw, str):
+                        continue
+                    candidate = _clean_raw_source(html.unescape(raw))
+                    if not candidate or is_sandbox_url(candidate):
+                        continue
+                    low = candidate.lower()
+                    if not (
+                        low.startswith(
+                            ("http://", "https://", "ftp://", "ftps://", "magnet:", "torrent:")
+                        )
+                        or is_torrent_or_magnet_url(candidate)
+                    ):
+                        continue
+                    if low.startswith(("http://", "https://")):
+                        try:
+                            candidate = normalize_url(candidate)
+                        except (SandboxResourceError, ValueError):
+                            continue
+                    if candidate not in seen_urls:
+                        seen_urls.add(candidate)
+                        clean_urls.append(candidate)
+
+                if not clean_urls:
+                    await self._send_response(
+                        writer,
+                        {
+                            "status": "rejected",
+                            "error": "no_valid_batch_urls",
+                            "retryable": False,
+                        },
+                    )
+                    return
+
+                await self._send_response(
+                    writer, {"status": "received", "ok": True, "count": len(clean_urls)}
+                )
+                if self.batch_callback:
+                    try:
+                        writer.close()
+                    except Exception:
+                        pass
+                    loop = asyncio.get_running_loop()
+                    loop.call_soon(
+                        self.batch_callback,
+                        {
+                            "urls": clean_urls,
+                            "page_url": str(message.get("pageUrl") or ""),
+                            "page_title": str(message.get("pageTitle") or ""),
+                        },
+                    )
+                return
+
             if (
                 msg_type in ("DOWNLOAD", "DOWNLOAD_HIGH")
                 or message.get("action") == "download"
@@ -869,6 +950,11 @@ class ExtensionIPCHandler:
                     or ""
                 )
 
+                try:
+                    total_size = max(0, int(message.get("fileSize") or 0))
+                except (TypeError, ValueError):
+                    total_size = 0
+
                 download_info = {
                     "url": url,
                     "filename": filename,
@@ -882,6 +968,7 @@ class ExtensionIPCHandler:
                     "response_headers": {},
                     "method": message.get("method", "GET"),
                     "status_code": message.get("statusCode"),
+                    "total_size": total_size,
                     "is_streaming": is_streaming,
                     "is_torrent": is_torrent,
                     "stream_type": stream_type,

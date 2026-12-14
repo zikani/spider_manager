@@ -282,6 +282,10 @@ class InstallerWizardDialog(FramelessDialog):
         self.chk_path.setChecked(True)
         self.chk_autostart = QCheckBox("Launch Spider Manager automatically on system login")
         self.chk_autostart.setChecked(self._status.autostart)
+        self.chk_start_minimized = QCheckBox("Start minimized to system tray")
+        self.chk_start_minimized.setChecked(self._status.start_minimized)
+        self.chk_start_minimized.setEnabled(self.chk_autostart.isChecked())
+        self.chk_autostart.toggled.connect(self.chk_start_minimized.setEnabled)
         self.chk_copy_runtime = QCheckBox(
             "Install persistent executable / AppImage copy into destination folder"
         )
@@ -294,6 +298,7 @@ class InstallerWizardDialog(FramelessDialog):
             self.chk_browser_host,
             self.chk_path,
             self.chk_autostart,
+            self.chk_start_minimized,
             self.chk_copy_runtime,
         ):
             vbox.addWidget(chk)
@@ -546,6 +551,7 @@ class InstallerWizardDialog(FramelessDialog):
             install_browser_host=self.chk_browser_host.isChecked(),
             add_to_path=self.chk_path.isChecked(),
             autostart=self.chk_autostart.isChecked(),
+            start_minimized=self.chk_start_minimized.isChecked(),
             copy_runtime_files=self.chk_copy_runtime.isChecked(),
         )
 
@@ -583,6 +589,17 @@ class InstallerWizardDialog(FramelessDialog):
         self._go_to_page(self.PAGE_FINISH)
 
         if result.success:
+            from config import settings as app_settings
+
+            if result.action == "uninstall":
+                app_settings.set_launch_on_startup(False)
+                app_settings.set_start_minimized_to_tray(False)
+            else:
+                launch_on = self.chk_autostart.isChecked()
+                app_settings.set_launch_on_startup(launch_on)
+                app_settings.set_start_minimized_to_tray(
+                    launch_on and self.chk_start_minimized.isChecked()
+                )
             self.header_title.setText("Completed Successfully")
             self.finish_title.setText(result.message)
             self.finish_title.setStyleSheet("font-size: 15px; font-weight: 700; color: #3fb950;")

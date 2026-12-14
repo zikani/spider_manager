@@ -99,13 +99,30 @@ class PreferencesDialog(FramelessDialog):
         w = QWidget()
         layout = QVBoxLayout(w)
 
+        startup_group = QGroupBox("Startup & System Tray")
+        startup_layout = QVBoxLayout(startup_group)
+
+        self.launch_startup = QCheckBox("Launch Spider Manager on system startup")
+        self.launch_startup.setChecked(app_settings.get_launch_on_startup())
+        startup_layout.addWidget(self.launch_startup)
+
+        self.start_minimized_tray = QCheckBox("Start minimized to system tray")
+        self.start_minimized_tray.setChecked(app_settings.get_start_minimized_to_tray())
+        startup_layout.addWidget(self.start_minimized_tray)
+
+        self.tray_min = QCheckBox("Minimize to system tray")
+        self.tray_min.setChecked(app_settings.get_minimize_to_tray())
+        startup_layout.addWidget(self.tray_min)
+
+        self.close_min = QCheckBox("Close to system tray (keep running in background)")
+        self.close_min.setChecked(app_settings.get_close_to_tray())
+        startup_layout.addWidget(self.close_min)
+
+        layout.addWidget(startup_group)
+
         integration_label = QLabel("Browser & System Integration")
         integration_label.setStyleSheet("font-weight: 600; padding-bottom: 4px;")
         layout.addWidget(integration_label)
-
-        self.launch_startup = QCheckBox("Launch Spider Manager on startup")
-        self.launch_startup.setChecked(app_settings.get_launch_on_startup())
-        layout.addWidget(self.launch_startup)
 
         self.auto_clipboard = QCheckBox(
             "Automatically start downloading of URLs placed to clipboard"
@@ -560,14 +577,6 @@ class PreferencesDialog(FramelessDialog):
         self.theme_combo.setCurrentIndex(idx)
         form.addRow("Interface Theme:", self.theme_combo)
 
-        self.tray_min = QCheckBox("Minimize to system tray")
-        self.tray_min.setChecked(True)
-        form.addRow(self.tray_min)
-
-        self.close_min = QCheckBox("Close to system tray")
-        self.close_min.setChecked(True)
-        form.addRow(self.close_min)
-
         self._tabs.addTab(w, "Appearance")
 
     def _browse(self):
@@ -586,7 +595,15 @@ class PreferencesDialog(FramelessDialog):
             self.cookies_file_edit.setText(path)
 
     def _save(self):
-        app_settings.set_launch_on_startup(self.launch_startup.isChecked())
+        from core.system_installer import sync_startup_registration
+
+        launch_enabled = self.launch_startup.isChecked()
+        start_min = self.start_minimized_tray.isChecked()
+        app_settings.set_launch_on_startup(launch_enabled)
+        app_settings.set_start_minimized_to_tray(start_min)
+        app_settings.set_minimize_to_tray(self.tray_min.isChecked())
+        app_settings.set_close_to_tray(self.close_min.isChecked())
+        sync_startup_registration(launch_enabled, start_minimized=start_min)
         app_settings.set_clipboard_monitor(self.auto_clipboard.isChecked())
 
         app_settings.set_auto_file_types(self.ext_edit.toPlainText())

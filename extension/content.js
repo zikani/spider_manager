@@ -1470,10 +1470,13 @@ function collectPageMedia() {
         if (m.content) pushItem(m.content, { contentType: "video/mp4" });
     });
 
-    // Anchors: streaming media + magnet links + .torrent links
+    // Anchors: streaming media + magnet links + .torrent links + downloadable files
+    const DOWNLOADABLE_LINK_EXT_RE = /\.(m3u8|mpd|mp4|webm|mkv|mov|avi|flv|wmv|mp3|m4a|flac|aac|ogg|opus|wav|pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|zip|rar|7z|tar|gz|tgz|bz2|xz|zst|iso|img|exe|msi|dmg|pkg|deb|rpm|apk|appimage|epub|csv|json|torrent)(\?|$|#)/i;
+    const FILE_LINK_EXT_RE = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|zip|rar|7z|tar|gz|tgz|bz2|xz|zst|iso|img|exe|msi|dmg|pkg|deb|rpm|apk|appimage|epub|csv)(\?|$|#)/i;
+
     document.querySelectorAll('a[href]').forEach(a => {
         const href = (a.href || "").trim();
-        if (!href) return;
+        if (!href || isSandboxUrl(href)) return;
         const st = detectStreamType(href);
         if (st === "magnet" || st === "torrent") {
             const linkLabel = (a.getAttribute("title") || a.textContent || "").replace(/\s*\[(MAGNET|TORRENT)\]\s*$/i, "").trim();
@@ -1484,6 +1487,13 @@ function collectPageMedia() {
             });
         } else if (/\.(m3u8|mpd|mp4|webm|mkv|mov|mp3|m4a)(\?|$)/i.test(href)) {
             pushItem(href);
+        } else if (FILE_LINK_EXT_RE.test(href) || (a.hasAttribute("download") && /^https?:/i.test(href))) {
+            const dlName = (a.getAttribute("download") || "").trim();
+            const linkLabel = dlName || (a.getAttribute("title") || a.textContent || "").trim();
+            pushItem(href, {
+                type: "file",
+                title: linkLabel && linkLabel.length <= 120 ? linkLabel : undefined,
+            });
         }
     });
 
@@ -1524,6 +1534,60 @@ function collectPageMedia() {
     return items;
 }
 
+function collectDownloadableLinks() {
+    const DOWNLOADABLE_EXT_RE = /\.(m3u8|mpd|mp4|webm|mkv|mov|avi|flv|wmv|mp3|m4a|flac|aac|ogg|opus|wav|pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|zip|rar|7z|tar|gz|tgz|bz2|xz|zst|iso|img|exe|msi|dmg|pkg|deb|rpm|apk|appimage|bin|jar|epub|mobi|csv|sql|sqlite|db|torrent)(\?|$|#)/i;
+    const links = [];
+    const seen = new Set();
+
+    const addUrl = (rawUrl, filename = "", kind = "file") => {
+        if (!rawUrl || typeof rawUrl !== "string") return;
+        const trimmed = rawUrl.trim();
+        if (!trimmed || isSandboxUrl(trimmed)) return;
+        const low = trimmed.toLowerCase();
+        if (low.startsWith("javascript:") || low.startsWith("data:") || low.startsWith("mailto:") || low.startsWith("tel:") || trimmed.startsWith("#")) {
+            return;
+        }
+        let abs = trimmed;
+        try {
+            if (!/^(https?|ftps?|magnet|torrent):/i.test(abs)) {
+                abs = new URL(abs, window.location.href).toString();
+            }
+        } catch {
+            return;
+        }
+        const absLow = abs.toLowerCase();
+        if (!/^(https?|ftps?|magnet|torrent):/i.test(absLow)) return;
+        if (seen.has(abs)) return;
+        seen.add(abs);
+        links.push({ url: abs, filename: String(filename || "").trim(), kind });
+    };
+
+    document.querySelectorAll("a[href]").forEach(a => {
+        const rawHref = (a.getAttribute("href") || a.href || "").trim();
+        if (!rawHref) return;
+        const absHref = a.href || rawHref;
+        const st = detectStreamType(absHref);
+        const hasDlAttr = a.hasAttribute("download");
+        if (st === "magnet" || st === "torrent" || st === "ftp" || hasDlAttr || DOWNLOADABLE_EXT_RE.test(absHref)) {
+            const fname = (a.getAttribute("download") || a.getAttribute("title") || a.textContent || "").trim();
+            addUrl(absHref, fname, st || "file");
+        }
+    });
+
+    document.querySelectorAll('[data-magnet], [data-clipboard-text^="magnet:"]').forEach(el => {
+        const mag = (el.getAttribute("data-magnet") || el.getAttribute("data-clipboard-text") || "").trim();
+        if (mag) addUrl(mag, el.getAttribute("title") || "", "magnet");
+    });
+
+    for (const item of collectPageMedia()) {
+        if (item?.url && !item.url.startsWith("blob:")) {
+            addUrl(item.url, item.title || "", item.streamType || item.type || "media");
+        }
+    }
+
+    return links;
+}
+
 async function reportPageMedia() {
     try {
         const items = collectPageMedia();
@@ -1551,6 +1615,20 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
             sendResponse({ items, pageTitle: extractPageTitle() || document.title || "" });
         })();
         return true;
+    }
+    if (msg.type === "SCAN_PAGE_LINKS") {
+        try {
+            const links = collectDownloadableLinks();
+            sendResponse({
+                ok: true,
+                links,
+                pageUrl: window.location.href,
+                pageTitle: extractPageTitle() || document.title || "",
+            });
+        } catch (err) {
+            sendResponse({ ok: false, links: [], error: err?.message || "scan_failed" });
+        }
+        return false;
     }
     if (msg.type === "FETCH_TEXT" && msg.url) {
         (async () => {

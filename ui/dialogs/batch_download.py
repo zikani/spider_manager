@@ -72,6 +72,10 @@ class BatchDownloadDialog(FramelessDialog):
         if d:
             self.path_edit.setText(d)
 
+    def set_urls(self, urls: list[str]) -> None:
+        cleaned = [str(u).strip() for u in (urls or []) if str(u).strip()]
+        self.urls_edit.setPlainText("\n".join(cleaned))
+
     def _on_add(self):
         self._do_add()
 
