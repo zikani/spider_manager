@@ -139,7 +139,11 @@ class SpiderMainWindow(QMainWindow):
                 self.rpc_sync_callback()
             except Exception:
                 pass
-        asyncio.ensure_future(self._queue.wake_dispatch())
+        try:
+            loop = asyncio.get_running_loop()
+            loop.create_task(self._queue.wake_dispatch())
+        except RuntimeError:
+            pass
 
     def _sync_clipboard_monitor(self) -> None:
         self._clipboard_monitor.set_enabled(app_settings.get_clipboard_monitor())
@@ -1021,6 +1025,7 @@ class SpiderMainWindow(QMainWindow):
                 probed_name = "video_download"
                 probed_size = 0
                 probed_formats = []
+                probed_subtitles = []
                 probed_stream_type = "youtube" if is_youtube else ""
                 probed_manifest_url = ""
                 probed_duration = 0.0
@@ -1034,6 +1039,16 @@ class SpiderMainWindow(QMainWindow):
                     if res.size and res.size > 0:
                         probed_size = int(res.size)
                     probed_formats = list(res.all_formats or [])
+                    if getattr(res, "subtitles", None):
+                        raw_subs = res.subtitles
+                        if isinstance(raw_subs, dict):
+                            probed_subtitles = [
+                                {"lang": str(k), "url": str(v), "label": str(k)}
+                                for k, v in raw_subs.items()
+                                if v
+                            ]
+                        elif isinstance(raw_subs, list):
+                            probed_subtitles = list(raw_subs)
                     probed_stream_type = res.stream_type or probed_stream_type or "ytdlp"
                     probed_manifest_url = res.stream_manifest_url or ""
                     probed_duration = float(res.duration_sec or 0.0)
@@ -1048,6 +1063,7 @@ class SpiderMainWindow(QMainWindow):
                     stream_type=probed_stream_type,
                     formats=probed_formats,
                     duration_sec=probed_duration,
+                    subtitles=probed_subtitles,
                 )
                 if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
@@ -1062,6 +1078,9 @@ class SpiderMainWindow(QMainWindow):
                         selected_format_id=info.get("selected_format_id", ""),
                         stream_manifest_url=probed_manifest_url,
                         stream_type=probed_stream_type,
+                        embed_subtitles=info.get("embed_subtitles"),
+                        subtitles=info.get("subtitles") or probed_subtitles,
+                        subtitle_langs=info.get("subtitle_langs"),
                         detached=detached,
                     )
                 return
@@ -1248,6 +1267,9 @@ class SpiderMainWindow(QMainWindow):
             "staged_blob_path": str(download_info.get("staged_blob_path") or ""),
             "expected_checksum": str(download_info.get("expected_checksum") or ""),
             "total_size": int(download_info.get("total_size") or 0),
+            "subtitles": list(download_info.get("subtitles") or []),
+            "subtitle_langs": list(download_info.get("subtitle_langs") or []),
+            "embed_subtitles": download_info.get("embed_subtitles"),
         }
 
         # Use ensure_future to schedule the async task
@@ -1541,12 +1563,18 @@ class SpiderMainWindow(QMainWindow):
                 probed_name = filename or "video_download"
                 probed_size = 0
                 probed_formats = []
-                if isinstance(hls_info, dict) and hls_info.get("variants"):
-                    probed_formats = list(hls_info["variants"])
+                probed_subtitles = list(extra_meta.get("subtitles") or [])
+                if isinstance(hls_info, dict):
+                    if hls_info.get("variants"):
+                        probed_formats = list(hls_info["variants"])
+                    if hls_info.get("subtitles") and not probed_subtitles:
+                        probed_subtitles.extend(hls_info["subtitles"])
                 elif isinstance(video_info, dict):
                     probed_formats = list(
                         video_info.get("variants") or video_info.get("qualities") or []
                     )
+                    if video_info.get("subtitles") and not probed_subtitles:
+                        probed_subtitles.extend(video_info["subtitles"])
                 probed_stream_type = extra_meta.get("stream_type") or (
                     "youtube" if is_youtube else ("hls" if hls_info else "")
                 )
@@ -1565,6 +1593,16 @@ class SpiderMainWindow(QMainWindow):
                             probed_size = int(res.size)
                         if res.all_formats and not probed_formats:
                             probed_formats = list(res.all_formats)
+                        if getattr(res, "subtitles", None) and not probed_subtitles:
+                            raw_subs = res.subtitles
+                            if isinstance(raw_subs, dict):
+                                probed_subtitles = [
+                                    {"lang": str(k), "url": str(v), "label": str(k)}
+                                    for k, v in raw_subs.items()
+                                    if v
+                                ]
+                            elif isinstance(raw_subs, list):
+                                probed_subtitles = list(raw_subs)
                         if res.stream_type and not probed_stream_type:
                             probed_stream_type = res.stream_type
                         if res.stream_manifest_url and not probed_manifest_url:
@@ -1582,6 +1620,9 @@ class SpiderMainWindow(QMainWindow):
                     formats=probed_formats,
                     duration_sec=probed_duration,
                     selected_quality=extra_meta.get("selected_quality", ""),
+                    subtitles=probed_subtitles,
+                    selected_format_id=extra_meta.get("selected_format_id", ""),
+                    embed_subtitles=extra_meta.get("embed_subtitles"),
                 )
                 if await asyncWrap(dlg.exec) == DownloadFileInfoDialog.DialogCode.Accepted:
                     info = dlg.get_info()
@@ -1603,6 +1644,10 @@ class SpiderMainWindow(QMainWindow):
                         download_mode=extra_meta.get("download_mode", ""),
                         source_user_agent=extra_meta.get("source_user_agent", ""),
                         cookie_records=extra_meta.get("cookie_records"),
+                        embed_subtitles=info.get("embed_subtitles"),
+                        subtitles=info.get("subtitles") or probed_subtitles,
+                        subtitle_langs=info.get("subtitle_langs")
+                        or extra_meta.get("subtitle_langs"),
                         detached=True,
                     )
                 return
@@ -2033,6 +2078,9 @@ class SpiderMainWindow(QMainWindow):
         download_mode: str = "",
         source_user_agent: str = "",
         cookie_records: list | None = None,
+        embed_subtitles: bool | None = None,
+        subtitles: list | None = None,
+        subtitle_langs: list[str] | None = None,
         detached: bool = False,
     ):
         """Handle streaming download through the download queue."""
@@ -2061,6 +2109,17 @@ class SpiderMainWindow(QMainWindow):
             task.source_user_agent = source_user_agent or str(
                 (headers or {}).get("User-Agent") or (headers or {}).get("user-agent") or ""
             )
+            if embed_subtitles is not None:
+                task.embed_subtitles = bool(embed_subtitles)
+            if subtitles:
+                task.subtitles = list(subtitles)
+            if subtitle_langs:
+                if isinstance(subtitle_langs, list):
+                    task.subtitle_langs = ",".join(
+                        str(x).strip() for x in subtitle_langs if str(x).strip()
+                    )
+                else:
+                    task.subtitle_langs = str(subtitle_langs).strip()
             if cookie_records:
                 task.cookie_records = list(cookie_records)
 

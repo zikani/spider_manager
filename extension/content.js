@@ -21,6 +21,7 @@
 const overlayButtons = [];          // { button, video, cleanup }
 let   pageTitle      = "";
 const blobManifestMap = new Map();  // blob: URL → real manifest URL (from MSE intercept)
+const detectedSubtitles = new Map(); // subtitle URL → { url, lang, label, format }
 let   floatingButton = null;
 let   floatingButtonTimeout = null;
 
@@ -73,8 +74,12 @@ function detectStreamType(url = "") {
     if (u.startsWith("ftp://") || u.startsWith("ftps://"))              return "ftp";
     if (u.startsWith("magnet:"))                                        return "magnet";
     if (u.startsWith("torrent:") || pathOnly.endsWith(".torrent"))      return "torrent";
+    if (/\.(vtt|srt|ass|ssa|ttml|dfxp|sbv|srv1|srv2|srv3)(\?|$)/i.test(pathOnly) ||
+        (u.includes("api/timedtext") && (u.includes("fmt=") || u.includes("lang=")))) {
+        return "subtitle";
+    }
     if (u.includes(".m3u8") || u.includes(".m3u") || u.includes("/hls/")) return "hls";
-    if (u.includes(".mpd")  || u.includes("/dash/"))                    return "dash";
+    if (u.includes(".mpd")  || u.includes("/dash/") || u.includes(".ism/manifest")) return "dash";
     return "";
 }
 
@@ -196,8 +201,29 @@ window.addEventListener("message", event => {
                 contentLength: data.contentLength || 0,
                 blobUrl:       data.blobUrl || "",
                 streamType:    detectStreamType(data.mediaUrl),
+                resolution:    data.resolution || "",
+                qualityLabel:  data.qualityLabel || "",
+                width:         data.width || 0,
+                height:        data.height || 0,
+                bandwidth:     data.bandwidth || 0,
+                groupKey:      data.groupKey || "",
                 pageUrl:       data.pageUrl || window.location.href,
                 pageTitle:     extractPageTitle() || document.title || "",
+            }).catch(() => {});
+        } else if (data.type === "SUBTITLE_DETECTED" && data.subtitleUrl) {
+            const subObj = {
+                url: data.subtitleUrl,
+                lang: data.lang || "und",
+                label: data.label || data.lang || "Subtitle",
+                format: data.format || "vtt",
+                contentType: data.contentType || "text/vtt",
+            };
+            detectedSubtitles.set(data.subtitleUrl, subObj);
+            chrome.runtime.sendMessage({
+                type: "SUBTITLE_DETECTED",
+                ...subObj,
+                pageUrl: data.pageUrl || window.location.href,
+                pageTitle: extractPageTitle() || document.title || "",
             }).catch(() => {});
         }
     } catch {}
@@ -287,6 +313,14 @@ function getSmartFilename(url, streamType) {
     const title = extractPageTitle() || pageTitle || "download";
     let ext = ".mp4";
 
+    if (streamType === "subtitle") {
+        let subExt = ".vtt";
+        const pathOnly = String(url || "").toLowerCase().split("?")[0].split("#")[0];
+        const em = pathOnly.match(/\.(vtt|srt|ass|ssa|ttml|dfxp|sbv|srv1|srv2|srv3)$/);
+        if (em) subExt = `.${em[1]}`;
+        return sanitizeFilename(title) + subExt;
+    }
+
     if (streamType === "ftp") {
         // Try to guess extension from URL
         if (/\.mp4(\?|$)/i.test(url))   ext = ".mp4";
@@ -314,22 +348,106 @@ function formatFileSize(bytes) {
     return `${(bytes / k ** i).toFixed(1)} ${sizes[i]}`;
 }
 
-// ─── Get effective video source URL ──────────────────────────────────────────
+// ─── Get effective video source URL & multi-source variants ─────────────────
+function resolveAbsoluteUrl(rawUrl = "") {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) return "";
+    if (/^(https?|blob|magnet|torrent|ftps?):/i.test(trimmed)) return trimmed;
+    try {
+        return new URL(trimmed, window.location.href).toString();
+    } catch {
+        return trimmed;
+    }
+}
+
+function getAllVideoSources(video) {
+    const sources = [];
+    const seen = new Set();
+    const addSource = (rawUrl, el = null, defaultType = "") => {
+        const resolved = resolveAbsoluteUrl(rawUrl);
+        if (!resolved || seen.has(resolved)) return;
+        seen.add(resolved);
+        let finalUrl = resolved;
+        let blobUrl = "";
+        if (resolved.startsWith("blob:") && blobManifestMap.has(resolved)) {
+            blobUrl = resolved;
+            finalUrl = blobManifestMap.get(resolved);
+        } else if (resolved.startsWith("blob:")) {
+            blobUrl = resolved;
+        }
+        const meta = el ? extractAttrResolution(el) : { resolution: "", qualityLabel: "" };
+        const st = detectStreamType(finalUrl);
+        sources.push({
+            url: finalUrl,
+            blobUrl,
+            type: (el && el.getAttribute?.("type")) || defaultType || "",
+            streamType: st,
+            resolution: meta.resolution || "",
+            qualityLabel: meta.qualityLabel || "",
+        });
+    };
+
+    if (video) {
+        if (video.currentSrc) addSource(video.currentSrc, video);
+        if (video.src) addSource(video.src, video);
+        for (const attr of ["data-src", "data-hls", "data-stream", "data-video-src", "data-url"]) {
+            const val = video.getAttribute?.(attr);
+            if (val) addSource(val, video);
+        }
+        video.querySelectorAll?.("source").forEach(s => {
+            const sUrl = s.src || s.getAttribute("src") || s.getAttribute("data-src") || "";
+            if (sUrl) addSource(sUrl, s, s.type || "video/mp4");
+        });
+    }
+    return sources;
+}
+
+function getVideoSubtitles(video) {
+    const subs = [];
+    const seen = new Set();
+    const addSub = (url, meta = {}) => {
+        const abs = resolveAbsoluteUrl(url);
+        if (!abs || seen.has(abs) || isSandboxUrl(abs)) return;
+        seen.add(abs);
+        const pathOnly = abs.toLowerCase().split("?")[0].split("#")[0];
+        const m = pathOnly.match(/\.(vtt|srt|ass|ssa|ttml|dfxp|sbv|srv1|srv2|srv3)$/);
+        subs.push({
+            url: abs,
+            lang: meta.lang || "und",
+            label: meta.label || meta.lang || "Subtitle",
+            format: meta.format || (m ? m[1] : "vtt"),
+        });
+    };
+    if (video) {
+        video.querySelectorAll?.("track").forEach(tr => {
+            const kind = (tr.getAttribute("kind") || tr.kind || "subtitles").toLowerCase();
+            if (kind && !["subtitles", "captions", "descriptions"].includes(kind)) return;
+            const src = tr.src || tr.getAttribute("src") || tr.getAttribute("data-src") || "";
+            if (src) {
+                addSub(src, {
+                    lang: tr.srclang || tr.getAttribute("srclang") || "",
+                    label: tr.label || tr.getAttribute("label") || "",
+                });
+            }
+        });
+    }
+    for (const s of detectedSubtitles.values()) {
+        addSub(s.url, s);
+    }
+    return subs;
+}
+
 function getVideoSrc(video) {
-    // Direct src attribute
-    let src = video.src || video.currentSrc || "";
-
-    // Check <source> children
-    if (!src) {
-        const sourceEl = video.querySelector("source");
-        if (sourceEl) src = sourceEl.src || "";
+    const all = getAllVideoSources(video);
+    if (all.length > 0) {
+        const primary = all.find(s => !s.url.startsWith("blob:")) || all[0];
+        return {
+            url: primary.url,
+            isMapped: Boolean(primary.blobUrl && primary.url !== primary.blobUrl),
+            blobUrl: primary.blobUrl,
+        };
     }
-
-    // Blob URL — try to map to real manifest
-    if (src.startsWith("blob:") && blobManifestMap.has(src)) {
-        return { url: blobManifestMap.get(src), isMapped: true, blobUrl: src };
-    }
-
+    const src = video?.src || video?.currentSrc || "";
     return { url: src, isMapped: false, blobUrl: src.startsWith("blob:") ? src : "" };
 }
 
@@ -550,6 +668,29 @@ function addOverlayButtonStyles() {
             display: flex; justify-content: space-between; align-items: center;
             position: sticky; bottom: 0;
         }
+        .spider-sub-section {
+            padding: 8px 12px;
+            background: #13131d;
+            border-top: 1px solid #2d2d3f;
+        }
+        .spider-sub-header {
+            display: flex; align-items: center; justify-content: space-between;
+            margin-bottom: 6px; font-size: 10px; font-weight: 700;
+            color: #94a3b8; text-transform: uppercase; letter-spacing: .05em;
+        }
+        .spider-sub-toggle {
+            display: inline-flex; align-items: center; gap: 4px;
+            color: #cbd5e1; font-size: 11px; font-weight: 500;
+            text-transform: none; cursor: pointer;
+        }
+        .spider-sub-list { display: flex; flex-wrap: wrap; gap: 5px; }
+        .spider-sub-chip {
+            padding: 3px 7px; border-radius: 4px;
+            border: 1px solid #334155; background: #1e293b;
+            color: #e2e8f0; font-size: 11px; cursor: pointer;
+            transition: background .12s, border-color .12s;
+        }
+        .spider-sub-chip:hover { background: #1d4ed8; border-color: #3b82f6; color: #fff; }
     `;
     document.head.appendChild(style);
 }
@@ -603,7 +744,7 @@ function closeExistingDropdown() {
 function buildQualityRow(q, isBest) {
     const label      = escapeHTML(q.label || q.resolution || "Auto");
     const url        = escapeAttr(q.url || "");
-    const isAudio    = /audio/i.test(q.type || "");
+    const isAudio    = /audio/i.test(q.type || "") || Boolean(q.isAudioOnly);
     const rowClass   = isBest ? " is-best" : isAudio ? " is-audio" : "";
 
     const tags = [
@@ -620,6 +761,8 @@ function buildQualityRow(q, isBest) {
     <div class="spider-quality-item${rowClass}"
          role="option" tabindex="0" aria-selected="${isBest}"
          data-url="${url}"
+         data-quality="${escapeAttr(q.resolution || q.label || "")}"
+         data-format-id="${escapeAttr(q.formatId || "")}"
          data-manifest="${escapeAttr(q.manifestUrl || url)}"
          data-stream-type="${escapeAttr(q.type || "Direct")}">
         <div class="spider-quality-main">
@@ -809,7 +952,7 @@ try {
 } catch {}
 
 // ─── Download helpers ─────────────────────────────────────────────────────────
-function downloadUrl(streamUrl, originalUrl, streamType) {
+function downloadUrl(streamUrl, originalUrl, streamType, extra = {}) {
     let url = streamUrl;
     if (isSandboxUrl(url)) {
         console.warn("[Spider] Ignoring sandbox: link (internal container path):", url);
@@ -827,7 +970,7 @@ function downloadUrl(streamUrl, originalUrl, streamType) {
             console.log("[Spider] Streaming media blob — using page URL for yt-dlp");
             url = window.location.href;
         } else {
-            transferBlobInChunks(url, { filename: getSmartFilename(url, streamType) });
+            transferBlobInChunks(url, { filename: extra.filename || getSmartFilename(url, streamType) });
             return;
         }
     }
@@ -836,7 +979,7 @@ function downloadUrl(streamUrl, originalUrl, streamType) {
     }
 
     const finalStreamType = detectStreamType(url) || streamType || "";
-    
+
     // Check if this is a YouTube URL
     const isYouTube = url.includes("youtube.com") || url.includes("youtu.be");
 
@@ -845,17 +988,23 @@ function downloadUrl(streamUrl, originalUrl, streamType) {
         const magnetMeta = finalStreamType === "magnet" ? parseMagnetUri(url) : undefined;
         const payload = {
             url,
-            filename:    getSmartFilename(url, finalStreamType),
+            filename:    extra.filename || getSmartFilename(url, finalStreamType),
             pageTitle:   extractPageTitle(),
             originalUrl: originalUrl || window.location.href,
             streamType:  finalStreamType,
             downloadMode: isYouTube ? "ytdlp" : (finalStreamType
                     ? (finalStreamType === "hls" ? "stream_hls"
                     : finalStreamType === "dash" ? "stream_dash"
-                    : finalStreamType === "ftp" ? "direct"
+                    : (finalStreamType === "ftp" || finalStreamType === "subtitle") ? "direct"
                     : isTorrentLike ? "torrent"
                     : "blob")
                     : "direct"),
+            ...(extra.selectedQuality ? { selectedQuality: extra.selectedQuality } : {}),
+            ...(extra.formatId ? { formatId: extra.formatId } : {}),
+            ...(extra.manifestUrl ? { manifestUrl: extra.manifestUrl } : {}),
+            ...(Array.isArray(extra.subtitles) && extra.subtitles.length ? { subtitles: extra.subtitles } : {}),
+            ...(typeof extra.embedSubtitles === "boolean" ? { embedSubtitles: extra.embedSubtitles } : {}),
+            ...(extra.subtitleLangs ? { subtitleLangs: extra.subtitleLangs } : {}),
             ...(magnetMeta ? { magnetMeta } : {}),
         };
 
@@ -863,7 +1012,7 @@ function downloadUrl(streamUrl, originalUrl, streamType) {
         if (isYouTube) {
             payload.streamType = "youtube";
         }
-        
+
         chrome.runtime.sendMessage({
             type: isYouTube ? "DOWNLOAD_HIGH" : (finalStreamType ? "DOWNLOAD_HIGH" : "DOWNLOAD"),
             payload,
@@ -881,27 +1030,44 @@ function downloadUrl(streamUrl, originalUrl, streamType) {
 
 function downloadBestQuality(video) {
     const { url: src, blobUrl } = getVideoSrc(video);
-    if (!src && !blobUrl) return;
+    const videoSources = getAllVideoSources(video);
+    const videoSubtitles = getVideoSubtitles(video);
+    if (!src && !blobUrl && !videoSources.length) return;
 
     const urlForQualities = src || window.location.href;
 
     try {
         chrome.runtime.sendMessage(
-            { type: "GET_QUALITIES", url: urlForQualities, pageUrl: window.location.href },
+            {
+                type: "GET_QUALITIES",
+                url: urlForQualities,
+                pageUrl: window.location.href,
+                videoSources,
+                videoSubtitles,
+            },
             response => {
             if (chrome.runtime.lastError || !response?.qualities?.length) {
-                downloadUrl(src || blobUrl, null, detectStreamType(src || blobUrl || ""));
+                downloadUrl(src || blobUrl, null, detectStreamType(src || blobUrl || ""), {
+                    subtitles: videoSubtitles,
+                });
                 return;
             }
 
-            // Best = highest bandwidth non-audio track
-            const videoTracks = response.qualities.filter(q => !/audio/i.test(q.type || ""));
+            // Best = highest resolution / bandwidth non-audio track
+            const videoTracks = response.qualities.filter(q => !/audio/i.test(q.type || "") && !q.isAudioOnly);
             const pool = videoTracks.length ? videoTracks : response.qualities;
-            const best = pool.reduce((a, b) =>
-                (parseFloat(b.bandwidthMbps) || 0) > (parseFloat(a.bandwidthMbps) || 0) ? b : a,
-                pool[0]
-            );
-            downloadUrl(best.url || src, src, best.type);
+            const best = pool.reduce((a, b) => {
+                const aH = parseInt(a.resolution || "0", 10) || 0;
+                const bH = parseInt(b.resolution || "0", 10) || 0;
+                if (bH !== aH) return bH > aH ? b : a;
+                return (parseFloat(b.bandwidthMbps) || 0) > (parseFloat(a.bandwidthMbps) || 0) ? b : a;
+            }, pool[0]);
+            downloadUrl(best.url || src, src, best.type, {
+                selectedQuality: best.resolution || best.label || "",
+                formatId: best.formatId || "",
+                manifestUrl: best.manifestUrl || "",
+                subtitles: response.subtitles || videoSubtitles,
+            });
         });
     } catch (err) {
         console.error("[Spider] Extension context invalidated. Reload the page:", err);
@@ -912,6 +1078,8 @@ function downloadBestQuality(video) {
 // ─── Quality dropdown ─────────────────────────────────────────────────────────
 async function showQualityDropdown(video, buttonEl, streamType, onClose) {
     const { url: src, blobUrl } = getVideoSrc(video);
+    const videoSources = getAllVideoSources(video);
+    const videoSubtitles = getVideoSubtitles(video);
     const urlForQualities = src || window.location.href;
 
     const dropdown = document.createElement("div");
@@ -957,8 +1125,15 @@ async function showQualityDropdown(video, buttonEl, streamType, onClose) {
     // Fetch quality list
     try {
         chrome.runtime.sendMessage(
-            { type: "GET_QUALITIES", url: urlForQualities, pageUrl: window.location.href },
+            {
+                type: "GET_QUALITIES",
+                url: urlForQualities,
+                pageUrl: window.location.href,
+                videoSources,
+                videoSubtitles,
+            },
             response => {
+            const mergedSubs = (response?.subtitles?.length ? response.subtitles : videoSubtitles) || [];
             if (chrome.runtime.lastError || !response?.qualities?.length) {
                 dropdown.innerHTML = `
                     <div class="spider-quality-header"><span>Format / Quality</span>${streamTag}</div>
@@ -968,13 +1143,32 @@ async function showQualityDropdown(video, buttonEl, streamType, onClose) {
                     </div>`;
                 setTimeout(() => {
                     close();
-                    downloadUrl(src || blobUrl, null, streamType);
+                    downloadUrl(src || blobUrl, null, streamType, { subtitles: mergedSubs });
                 }, 1800);
                 return;
             }
 
             const qualities = response.qualities;
-            const bestIdx   = qualities.findIndex(q => !/audio/i.test(q.type || ""));
+            const bestIdx   = qualities.findIndex(q => !/audio/i.test(q.type || "") && !q.isAudioOnly);
+
+            const subsSectionHtml = mergedSubs.length
+                ? `<div class="spider-sub-section">
+                    <div class="spider-sub-header">
+                        <span>Subtitles (${mergedSubs.length})</span>
+                        <label class="spider-sub-toggle">
+                            <input type="checkbox" id="spider-include-subs-cb" checked />
+                            Include with video
+                        </label>
+                    </div>
+                    <div class="spider-sub-list">
+                        ${mergedSubs.slice(0, 12).map((sub, idx) => `
+                            <button type="button" class="spider-sub-chip" data-sub-idx="${idx}"
+                                title="Download ${escapeAttr(sub.label || sub.lang || "subtitle")}.${escapeAttr(sub.format || "vtt")}">
+                                ⬇ ${escapeHTML((sub.label || sub.lang || "SUB").slice(0, 18))} (${escapeHTML((sub.format || "vtt").toUpperCase())})
+                            </button>`).join("")}
+                    </div>
+                   </div>`
+                : "";
 
             dropdown.innerHTML = `
                 <div class="spider-quality-header">
@@ -982,6 +1176,7 @@ async function showQualityDropdown(video, buttonEl, streamType, onClose) {
                     ${streamTag}
                 </div>
                 ${qualities.map((q, i) => buildQualityRow(q, i === bestIdx)).join("")}
+                ${subsSectionHtml}
                 <div class="spider-dropdown-footer">
                     <span>${qualities.length} format${qualities.length !== 1 ? "s" : ""} detected</span>
                     <span>↑↓ · Esc to close</span>
@@ -991,12 +1186,34 @@ async function showQualityDropdown(video, buttonEl, streamType, onClose) {
 
             dropdown.querySelectorAll(".spider-quality-item").forEach(item => {
                 const activate = () => {
-                    downloadUrl(item.dataset.url, src, item.dataset.streamType);
+                    const includeSubs = Boolean(dropdown.querySelector("#spider-include-subs-cb")?.checked);
+                    downloadUrl(item.dataset.url, src, item.dataset.streamType, {
+                        selectedQuality: item.dataset.quality || "",
+                        formatId: item.dataset.formatId || "",
+                        manifestUrl: item.dataset.manifest || "",
+                        subtitles: includeSubs ? mergedSubs : undefined,
+                        embedSubtitles: includeSubs,
+                    });
                     close();
                 };
                 item.addEventListener("click",   e => { e.stopPropagation(); activate(); });
                 item.addEventListener("keydown",  e => {
                     if (e.key === "Enter" || e.key === " ") { e.preventDefault(); activate(); }
+                });
+            });
+
+            dropdown.querySelectorAll(".spider-sub-chip").forEach(chip => {
+                chip.addEventListener("click", e => {
+                    e.stopPropagation();
+                    const sub = mergedSubs[Number(chip.dataset.subIdx)];
+                    if (!sub?.url) return;
+                    const base = sanitizeFilename(extractPageTitle() || pageTitle || "subtitle");
+                    const langTag = sanitizeFilename(sub.lang || "und");
+                    const ext = (sub.format || "vtt").replace(/^\./, "");
+                    downloadUrl(sub.url, window.location.href, "subtitle", {
+                        filename: `${base}.${langTag}.${ext}`,
+                    });
+                    close();
                 });
             });
 
@@ -1429,6 +1646,28 @@ function collectPageMedia() {
                     qualityLabel: sMeta.qualityLabel,
                 });
             });
+            v.querySelectorAll("track").forEach(tr => {
+                const kind = (tr.getAttribute("kind") || tr.kind || "subtitles").toLowerCase();
+                if (kind && !["subtitles", "captions", "descriptions"].includes(kind)) return;
+                const tUrl = tr.src || tr.getAttribute("src") || tr.getAttribute("data-src") || "";
+                if (!tUrl) return;
+                const lang = (tr.srclang || tr.getAttribute("srclang") || "und").trim();
+                const label = (tr.label || tr.getAttribute("label") || lang || "Subtitle").trim();
+                const abs = resolveAbsoluteUrl(tUrl);
+                detectedSubtitles.set(abs, {
+                    url: abs,
+                    lang,
+                    label,
+                    format: (abs.toLowerCase().split("?")[0].match(/\.(vtt|srt|ass|ssa|ttml)$/) || [])[1] || "vtt",
+                });
+                pushItem(abs, {
+                    type: "subtitle",
+                    streamType: "subtitle",
+                    contentType: "text/vtt",
+                    title: `${title} [${label}]`,
+                    qualityLabel: label,
+                });
+            });
         });
         doc.querySelectorAll("audio").forEach(a => {
             const src = a.currentSrc || a.src || "";
@@ -1470,8 +1709,31 @@ function collectPageMedia() {
         if (m.content) pushItem(m.content, { contentType: "video/mp4" });
     });
 
-    // Anchors: streaming media + magnet links + .torrent links + downloadable files
-    const DOWNLOADABLE_LINK_EXT_RE = /\.(m3u8|mpd|mp4|webm|mkv|mov|avi|flv|wmv|mp3|m4a|flac|aac|ogg|opus|wav|pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|zip|rar|7z|tar|gz|tgz|bz2|xz|zst|iso|img|exe|msi|dmg|pkg|deb|rpm|apk|appimage|epub|csv|json|torrent)(\?|$|#)/i;
+    // Inline JSON-LD & player config scripts (bounded scan for direct streams/subtitles)
+    try {
+        document.querySelectorAll('script[type="application/ld+json"], script:not([src])').forEach(sc => {
+            const raw = sc.textContent || "";
+            if (!raw || raw.length > 350_000) return;
+            if (!/(?:\.m3u8|\.mpd|\.vtt|\.srt|\.mp4|contentUrl)/i.test(raw)) return;
+            const norm = raw.replace(/\\\//g, "/").replace(/\\u0026/g, "&");
+            const re = /https?:\/\/[^\s"'<>\\`]+?\.(?:m3u8|mpd|mp4|webm|vtt|srt|ass|ttml)(?:\?[^\s"'<>\\`]*)?/gi;
+            let m;
+            let count = 0;
+            while ((m = re.exec(norm)) !== null && count < 20) {
+                count++;
+                const st = detectStreamType(m[0]);
+                if (st === "subtitle") {
+                    const abs = resolveAbsoluteUrl(m[0]);
+                    detectedSubtitles.set(abs, { url: abs, lang: "und", label: "Subtitle", format: "vtt" });
+                    pushItem(abs, { type: "subtitle", streamType: "subtitle", contentType: "text/vtt" });
+                } else {
+                    pushItem(m[0]);
+                }
+            }
+        });
+    } catch {}
+
+    // Anchors: streaming media + subtitles + magnet links + .torrent links + downloadable files
     const FILE_LINK_EXT_RE = /\.(pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|zip|rar|7z|tar|gz|tgz|bz2|xz|zst|iso|img|exe|msi|dmg|pkg|deb|rpm|apk|appimage|epub|csv)(\?|$|#)/i;
 
     document.querySelectorAll('a[href]').forEach(a => {
@@ -1483,6 +1745,16 @@ function collectPageMedia() {
             pushItem(href, {
                 type: "torrent",
                 streamType: st,
+                title: linkLabel || undefined,
+            });
+        } else if (st === "subtitle") {
+            const linkLabel = (a.getAttribute("title") || a.textContent || "").trim();
+            const abs = resolveAbsoluteUrl(href);
+            detectedSubtitles.set(abs, { url: abs, lang: "und", label: linkLabel || "Subtitle", format: "vtt" });
+            pushItem(abs, {
+                type: "subtitle",
+                streamType: "subtitle",
+                contentType: "text/vtt",
                 title: linkLabel || undefined,
             });
         } else if (/\.(m3u8|mpd|mp4|webm|mkv|mov|mp3|m4a)(\?|$)/i.test(href)) {
@@ -1510,7 +1782,7 @@ function collectPageMedia() {
         }
     });
 
-    // Performance resource timing entries (catches manifests/media fetched before hook or inside workers)
+    // Performance resource timing entries (catches manifests/media/subtitles fetched before hook or inside workers)
     try {
         if (typeof performance !== "undefined" && typeof performance.getEntriesByType === "function") {
             for (const entry of performance.getEntriesByType("resource")) {
@@ -1519,23 +1791,32 @@ function collectPageMedia() {
                 const pathOnly = resUrl.toLowerCase().split("?")[0].split("#")[0];
                 if (/\.(ts|m4s|cmfv|cmfa|js|css|png|jpg|jpeg|gif|webp|svg|woff2?)(\?|$)/i.test(pathOnly)) continue;
                 const st = detectStreamType(resUrl);
-                if (st === "hls" || st === "dash" || /\.(mp4|webm|mkv|mov|m4v)(\?|$)/i.test(pathOnly) || /videoplayback/i.test(resUrl)) {
+                if (st === "hls" || st === "dash" || st === "subtitle" || /\.(mp4|webm|mkv|mov|m4v)(\?|$)/i.test(pathOnly) || /videoplayback/i.test(resUrl)) {
                     pushItem(resUrl, { streamType: st });
                 }
             }
         }
     } catch {}
 
-    // Any fetch/XHR-discovered manifests mapped in this page
+    // Any fetch/XHR-discovered manifests & subtitles mapped in this page
     for (const [blobUrl, manifestUrl] of blobManifestMap.entries()) {
         pushItem(manifestUrl, { blobUrl, type: "stream" });
+    }
+    for (const sub of detectedSubtitles.values()) {
+        pushItem(sub.url, {
+            type: "subtitle",
+            streamType: "subtitle",
+            contentType: sub.contentType || "text/vtt",
+            title: `${title} [${sub.label || sub.lang || "sub"}]`,
+            qualityLabel: sub.label || sub.lang || "",
+        });
     }
 
     return items;
 }
 
 function collectDownloadableLinks() {
-    const DOWNLOADABLE_EXT_RE = /\.(m3u8|mpd|mp4|webm|mkv|mov|avi|flv|wmv|mp3|m4a|flac|aac|ogg|opus|wav|pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|zip|rar|7z|tar|gz|tgz|bz2|xz|zst|iso|img|exe|msi|dmg|pkg|deb|rpm|apk|appimage|bin|jar|epub|mobi|csv|sql|sqlite|db|torrent)(\?|$|#)/i;
+    const DOWNLOADABLE_EXT_RE = /\.(m3u8|mpd|mp4|webm|mkv|mov|avi|flv|wmv|mp3|m4a|flac|aac|ogg|opus|wav|vtt|srt|ass|ssa|ttml|pdf|doc|docx|xls|xlsx|ppt|pptx|odt|ods|odp|rtf|zip|rar|7z|tar|gz|tgz|bz2|xz|zst|iso|img|exe|msi|dmg|pkg|deb|rpm|apk|appimage|bin|jar|epub|mobi|csv|sql|sqlite|db|torrent)(\?|$|#)/i;
     const links = [];
     const seen = new Set();
 
@@ -1568,7 +1849,7 @@ function collectDownloadableLinks() {
         const absHref = a.href || rawHref;
         const st = detectStreamType(absHref);
         const hasDlAttr = a.hasAttribute("download");
-        if (st === "magnet" || st === "torrent" || st === "ftp" || hasDlAttr || DOWNLOADABLE_EXT_RE.test(absHref)) {
+        if (st === "magnet" || st === "torrent" || st === "ftp" || st === "subtitle" || hasDlAttr || DOWNLOADABLE_EXT_RE.test(absHref)) {
             const fname = (a.getAttribute("download") || a.getAttribute("title") || a.textContent || "").trim();
             addUrl(absHref, fname, st || "file");
         }
@@ -1591,10 +1872,12 @@ function collectDownloadableLinks() {
 async function reportPageMedia() {
     try {
         const items = collectPageMedia();
-        if (items.length > 0) {
+        const subtitles = Array.from(detectedSubtitles.values());
+        if (items.length > 0 || subtitles.length > 0) {
             await chrome.runtime.sendMessage({
                 type: "PAGE_MEDIA_DETECTED",
                 items,
+                subtitles,
                 pageUrl: window.location.href,
                 pageTitle: extractPageTitle() || document.title || "",
             }).catch(() => {});

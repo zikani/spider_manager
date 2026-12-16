@@ -6,6 +6,7 @@ import pytest
 import json
 import sys
 import os
+from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -474,6 +475,399 @@ async function dispatch(listeners, msg, sender = {}) {
         )
         assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
         assert "JS_EXTENSION_OK" in proc.stdout
+
+    def test_extension_js_detects_subtitles_and_page_hook_stealth(self, tmp_path):
+        """page_hook stealth masking + HLS/DASH/JSON subtitles + popup UI rendering."""
+        import shutil
+        import subprocess
+
+        node = shutil.which("node")
+        if not node:
+            pytest.skip("node not installed")
+
+        script = r"""
+const fs = require("fs");
+const vm = require("vm");
+const assert = require("assert");
+
+const bgCode = fs.readFileSync("extension/background.js", "utf8");
+const popupCode = fs.readFileSync("extension/popup.js", "utf8");
+const hookCode = fs.readFileSync("extension/page_hook.js", "utf8");
+
+function makeChromeEnv() {
+    const messageListeners = [];
+    const sessionData = {};
+    return {
+        messageListeners,
+        chrome: {
+            runtime: {
+                id: "test-ext-id",
+                lastError: null,
+                onInstalled: { addListener: () => {} },
+                onStartup: { addListener: () => {} },
+                onMessage: { addListener: fn => messageListeners.push(fn) },
+                sendMessage: (msg, cb) => { if (cb) cb({}); return Promise.resolve({}); },
+            },
+            storage: {
+                local: {
+                    get: (k, cb) => { if (cb) cb({}); return Promise.resolve({}); },
+                    set: (_o, cb) => { if (cb) cb(); return Promise.resolve(); },
+                },
+                session: {
+                    get: (k, cb) => { const r = { ...sessionData }; if (cb) cb(r); return Promise.resolve(r); },
+                    set: (o, cb) => { Object.assign(sessionData, o); if (cb) cb(); return Promise.resolve(); },
+                },
+            },
+            alarms: { create: () => {}, onAlarm: { addListener: () => {} } },
+            action: { onClicked: { addListener: () => {} }, setBadgeText: () => {}, setBadgeBackgroundColor: () => {} },
+            tabs: { onUpdated: { addListener: () => {} }, onRemoved: { addListener: () => {} }, query: (_q, cb) => { if (cb) cb([]); return Promise.resolve([]); }, sendMessage: async () => ({ ok: false }) },
+            downloads: { onCreated: { addListener: () => {} }, onDeterminingFilename: { addListener: () => {} } },
+            contextMenus: { removeAll: cb => cb && cb(), create: () => {}, onClicked: { addListener: () => {} } },
+            cookies: { getAll: (_q, cb) => { if (cb) cb([]); return Promise.resolve([]); } },
+            webRequest: { onHeadersReceived: { addListener: () => {} }, onBeforeSendHeaders: { addListener: () => {} } },
+            scripting: { executeScript: async () => [] },
+        },
+    };
+}
+
+function dispatch(listeners, msg, sender = {}) {
+    return new Promise((resolve, reject) => {
+        let settled = false;
+        const timer = setTimeout(() => {
+            if (!settled) { settled = true; reject(new Error("timeout for " + msg.type)); }
+        }, 2000);
+        for (const fn of listeners) {
+            fn(msg, sender, resp => {
+                if (!settled) { settled = true; clearTimeout(timer); resolve(resp); }
+            });
+        }
+    });
+}
+
+(async () => {
+    // 1. Verify page_hook.js native masking + JSON player config + subtitle sniffing
+    const postedMsgs = [];
+    function NativeFetch() {
+        return Promise.resolve({
+            ok: true,
+            status: 200,
+            headers: { get: (k) => (k.toLowerCase() === "content-type" ? "application/json" : null) },
+            clone() { return this; },
+            text: async () => JSON.stringify({
+                streamingData: {
+                    formats: [
+                        { itag: 22, url: "https://cdn.example.com/video_720.mp4", height: 720, mimeType: "video/mp4" },
+                        { itag: 137, url: "https://cdn.example.com/video_1080.mp4", height: 1080, mimeType: "video/mp4" },
+                    ],
+                },
+                captions: {
+                    playerCaptionsTracklistRenderer: {
+                        captionTracks: [
+                            { baseUrl: "https://cdn.example.com/subs/en.vtt", languageCode: "en", name: { simpleText: "English" } },
+                        ],
+                    },
+                },
+            }),
+        });
+    }
+    function NativeXHR() {}
+    NativeXHR.prototype.open = function() {};
+    NativeXHR.prototype.send = function() {};
+    NativeXHR.prototype.addEventListener = function() {};
+    function NativeMedia() {}
+    Object.defineProperty(NativeMedia.prototype, "src", { get() { return ""; }, set() {}, configurable: true });
+
+    const hookWin = {
+        fetch: NativeFetch,
+        XMLHttpRequest: NativeXHR,
+        URL: { createObjectURL: () => "blob:https://player.example.com/1", revokeObjectURL: () => {} },
+        MediaSource: function() {},
+        HTMLMediaElement: NativeMedia,
+        postMessage: (m) => postedMsgs.push(m),
+        location: { href: "https://player.example.com/watch/1" },
+    };
+    hookWin.window = hookWin;
+    hookWin.self = hookWin;
+    const hookCtx = vm.createContext({
+        ...hookWin,
+        document: { title: "Stealth Player" },
+        setTimeout,
+        clearTimeout,
+        URL,
+        URLSearchParams,
+    });
+    vm.runInContext(hookCode, hookCtx);
+
+    const fnStr = vm.runInContext("Function.prototype.toString.call(window.fetch)", hookCtx);
+    assert.ok(fnStr.includes("streamingData") && !fnStr.includes("emitToContent"), "hooked fetch must return original function string, not hook wrapper");
+    const nativeBoundStr = vm.runInContext("Function.prototype.toString.call(Math.max)", hookCtx);
+    assert.ok(nativeBoundStr.includes("[native code]"), "unhooked native functions stay native");
+    const toStrSelf = vm.runInContext("Function.prototype.toString.call(Function.prototype.toString)", hookCtx);
+    assert.ok(toStrSelf.includes("[native code]"), "toString itself must preserve native representation");
+
+    await vm.runInContext('window.fetch("https://player.example.com/api/player_config.json")', hookCtx);
+    await new Promise(r => setTimeout(r, 30));
+
+    const foundMedia = postedMsgs.some(m => m && m.source === "spider-page-hook" && m.type === "MEDIA_URL_DETECTED");
+    const foundSub = postedMsgs.some(m => m && m.source === "spider-page-hook" && m.type === "SUBTITLE_DETECTED");
+    assert.ok(foundMedia, "page_hook should extract player config video formats");
+    assert.ok(foundSub, "page_hook should extract player config subtitle tracks");
+
+    // 2. Verify background.js parses HLS & DASH subtitles and DOM subtitle reports
+    const env = makeChromeEnv();
+    const bgCtx = vm.createContext({
+        chrome: env.chrome,
+        URL,
+        URLSearchParams,
+        console,
+        setTimeout,
+        clearTimeout,
+        setInterval: () => 0,
+        fetch: async () => ({ ok: false, status: 404, text: async () => "" }),
+    });
+    vm.runInContext(bgCode, bgCtx);
+
+    const hlsWithSubs = [
+        "#EXTM3U",
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="subs/en.m3u8"',
+        '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="Spanish",LANGUAGE="es",URI="subs/es.vtt"',
+        '#EXT-X-STREAM-INF:BANDWIDTH=4500000,RESOLUTION=1920x1080,SUBTITLES="subs"',
+        "1080/index.m3u8",
+    ].join("\n");
+
+    await dispatch(
+        env.messageListeners,
+        {
+            type: "STREAM_MANIFEST_DETECTED",
+            manifestUrl: "https://cdn.example.com/hls/master.m3u8",
+            manifestText: hlsWithSubs,
+            streamType: "hls",
+            pageUrl: "https://player.example.com/watch/1",
+            pageTitle: "Subtitled Video",
+        },
+        { tab: { id: 77, url: "https://player.example.com/watch/1", title: "Subtitled Video" } }
+    );
+
+    await dispatch(
+        env.messageListeners,
+        {
+            type: "SUBTITLE_DETECTED",
+            url: "https://cdn.example.com/tracks/fr.srt",
+            lang: "fr",
+            label: "French",
+            format: "srt",
+            pageUrl: "https://player.example.com/watch/1",
+        },
+        { tab: { id: 77, url: "https://player.example.com/watch/1" } }
+    );
+
+    const mediaResp = await dispatch(env.messageListeners, {
+        type: "GET_MEDIA",
+        tabId: 77,
+        tabUrl: "https://player.example.com/watch/1",
+    });
+    assert.strictEqual(mediaResp.subtitles.length, 3);
+    assert.ok(mediaResp.subtitles.some(s => s.lang === "en"));
+    assert.ok(mediaResp.subtitles.some(s => s.lang === "es"));
+    assert.ok(mediaResp.subtitles.some(s => s.lang === "fr"));
+
+    // Verify DASH <AdaptationSet contentType="text"> parser helper directly
+    const dashXml = `<MPD><Period><AdaptationSet contentType="text" lang="de" mimeType="text/vtt"><Representation id="sub_de"><BaseURL>subs/de.vtt</BaseURL></Representation></AdaptationSet></Period></MPD>`;
+    const dashParsed = bgCtx.parseDASHManifestText("https://cdn.example.com/dash/manifest.mpd", dashXml);
+    assert.strictEqual(dashParsed.subtitles.length, 1);
+    assert.strictEqual(dashParsed.subtitles[0].lang, "de");
+    assert.strictEqual(dashParsed.subtitles[0].url, "https://cdn.example.com/dash/subs/de.vtt");
+
+    // 3. Verify popup.js renders subtitle rows and populates dynamic quality select
+    function makeEl(tag = "div") {
+        const el = {
+            tagName: tag.toUpperCase(),
+            className: "",
+            textContent: "",
+            innerHTML: "",
+            value: "best",
+            children: [],
+            options: [],
+            selectedIndex: 0,
+            dataset: {},
+            style: {},
+            classList: { add: () => {}, remove: () => {}, toggle: () => {} },
+            addEventListener: () => {},
+            appendChild: c => {
+                el.children.push(c);
+                if (c.tagName === "OPTION") el.options.push(c);
+            },
+            querySelector: () => makeEl(),
+            querySelectorAll: () => [],
+        };
+        return el;
+    }
+    const subListEl = makeEl("div");
+    const subSecEl = makeEl("div");
+    const subCountEl = makeEl("span");
+    const qualSelectEl = makeEl("select");
+    const domMap = {
+        "media-list": makeEl("div"),
+        "media-count": makeEl("span"),
+        "subtitles-section": subSecEl,
+        "subtitles-list": subListEl,
+        "subtitles-count": subCountEl,
+        "page-quality-select": qualSelectEl,
+        "page-include-subs-row": makeEl("label"),
+        "page-include-subs": makeEl("input"),
+        "download-all-magnets": makeEl("button"),
+        "download-page": makeEl("button"),
+        "download-page-quality": makeEl("button"),
+        "refresh-media": makeEl("button"),
+        "download-manual-url": makeEl("button"),
+        "manual-url-input": makeEl("input"),
+    };
+    const popupCtx = vm.createContext({
+        chrome: env.chrome,
+        URL,
+        URLSearchParams,
+        console,
+        setTimeout,
+        clearTimeout,
+        window: {},
+        document: {
+            addEventListener: () => {},
+            getElementById: id => domMap[id] || makeEl(),
+            createElement: tag => makeEl(tag),
+        },
+    });
+    vm.runInContext(popupCode, popupCtx);
+    popupCtx.renderSubtitlesList(mediaResp.subtitles);
+    assert.strictEqual(subCountEl.textContent, "3");
+    assert.strictEqual(subListEl.children.length, 3);
+    assert.ok(subListEl.children[0].innerHTML.includes("English"));
+
+    popupCtx.renderPageStreamBanner(
+        mediaResp.media[0],
+        { url: "https://player.example.com/watch/1", title: "Subtitled Video" },
+        mediaResp.subtitles
+    );
+    assert.ok(qualSelectEl.options.some(o => o.value === "1080p"));
+    assert.strictEqual(domMap["page-include-subs-row"].style.display, "flex");
+    console.log("SUBTITLES_AND_STEALTH_OK");
+    process.exit(0);
+})().catch(err => {
+    console.error(err);
+    process.exit(1);
+});
+"""
+        script_path = tmp_path / "ext_sub_stealth_test.js"
+        script_path.write_text(script, encoding="utf-8")
+        proc = subprocess.run(
+            [node, str(script_path)],
+            cwd=os.path.abspath(os.path.join(os.path.dirname(__file__), "..")),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        assert proc.returncode == 0, f"stderr: {proc.stderr}\nstdout: {proc.stdout}"
+        assert "SUBTITLES_AND_STEALTH_OK" in proc.stdout
+
+    @pytest.mark.asyncio
+    async def test_ipc_get_qualities_formats_subtitles_and_download_forwarding(self):
+        """GET_QUALITIES merges HLS/DASH/yt-dlp formats+subtitles and DOWNLOAD forwards subtitles."""
+        forwarded = []
+        handler = ExtensionIPCHandler(
+            queue_manager=MagicMock(),
+            dialog_callback=lambda info: forwarded.append(info),
+        )
+
+        hls_master = "\n".join(
+            [
+                "#EXTM3U",
+                '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",URI="subs/en.vtt"',
+                "#EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080",
+                "1080p.m3u8",
+                "#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720",
+                "720p.m3u8",
+            ]
+        )
+
+        with patch.object(handler, "_fetch_text_for_probe", AsyncMock(return_value=hls_master)):
+            hls_res = await handler._handle_get_qualities(
+                {
+                    "url": "https://cdn.example.com/master.m3u8",
+                    "headers": {"Referer": "https://player.example.com/"},
+                }
+            )
+
+        assert len(hls_res["qualities"]) >= 2
+        assert any(s.get("lang") == "en" for s in hls_res["subtitles"])
+
+        with patch.object(
+            handler,
+            "_probe_ytdlp_qualities",
+            AsyncMock(
+                return_value={
+                    "title": "Demo Stream",
+                    "qualities": [
+                        {
+                            "resolution": "1080p",
+                            "label": "1080p (vp9)",
+                            "formatId": "248",
+                            "ext": "webm",
+                            "codec": "vp9",
+                        }
+                    ],
+                    "subtitles": [
+                        {
+                            "lang": "es",
+                            "label": "Spanish",
+                            "url": "https://cdn.example/es.vtt",
+                            "format": "vtt",
+                        }
+                    ],
+                }
+            ),
+        ):
+            page_res = await handler._handle_get_qualities(
+                {
+                    "url": "https://player.example.com/watch/demo",
+                    "headers": {"Referer": "https://player.example.com/"},
+                }
+            )
+
+        assert page_res["title"] == "Demo Stream"
+        assert page_res["qualities"][0]["formatId"] == "248"
+        assert any(s.get("lang") == "es" for s in page_res["subtitles"])
+
+        combined_subs = list(hls_res["subtitles"]) + list(page_res["subtitles"])
+        msg = json.dumps(
+            {
+                "type": "DOWNLOAD_HIGH",
+                "url": "https://cdn.example.com/master.m3u8",
+                "filename": "movie.mp4",
+                "selected_format_id": "248",
+                "embed_subtitles": True,
+                "subtitle_langs": ["en", "es"],
+                "subtitles": combined_subs,
+            }
+        )
+        import asyncio
+
+        writer = AsyncMock()
+        writer.write = MagicMock()
+        writer.drain = AsyncMock()
+        writer.close = MagicMock()
+        writer.wait_closed = AsyncMock()
+        writer.is_closing = MagicMock(return_value=False)
+
+        reader = AsyncMock()
+        reader.read = AsyncMock(side_effect=[msg.encode("utf-8"), b""])
+        await handler.handle_client(reader, writer)
+        await asyncio.sleep(0)
+
+        assert len(forwarded) == 1
+        assert forwarded[0]["selected_format_id"] == "248"
+        assert forwarded[0]["embed_subtitles"] is True
+        assert forwarded[0]["subtitle_langs"] == ["en", "es"]
+        assert len(forwarded[0]["subtitles"]) == 2
 
 
 if __name__ == "__main__":

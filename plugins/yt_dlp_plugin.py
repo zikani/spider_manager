@@ -58,6 +58,10 @@ _ANTIBOT_MARKERS = (
     "forbidden",
     "cloudflare",
     "captcha",
+    "challenge",
+    "impersonat",
+    "access denied",
+    "just a moment",
     "http error 429",
     "too many requests",
 )
@@ -66,6 +70,8 @@ _YOUTUBE_FALLBACK_CLIENT_SETS: tuple[list[str], ...] = (
     ["tv", "web_safari", "android_vr"],
     ["mweb", "android"],
 )
+
+_GENERIC_IMPERSONATE_TARGETS: tuple[str, ...] = ("firefox", "chrome", "safari", "edge")
 
 _DIRECT_PROTOCOLS: frozenset[str] = frozenset({"https", "http"})
 
@@ -994,11 +1000,20 @@ class YtDlpPlugin(SpiderPlugin):
                         opts["cookiefile"] = cookie_io
 
         if ctx.embed_subs:
+            raw_sub_langs = ctx.extra.get("subtitle_langs") if isinstance(ctx.extra, dict) else None
+            if isinstance(raw_sub_langs, str):
+                sub_langs = [s.strip() for s in raw_sub_langs.split(",") if s.strip()]
+            elif isinstance(raw_sub_langs, list):
+                sub_langs = [str(s).strip() for s in raw_sub_langs if str(s).strip()]
+            else:
+                sub_langs = []
+            if not sub_langs:
+                sub_langs = ["en", "en-US", "en-GB", "en-orig"]
             opts.update(
                 {
                     "writesubtitles": True,
                     "writeautomaticsub": True,
-                    "subtitleslangs": ["en", "en-US", "en-GB", "en-orig"],
+                    "subtitleslangs": sub_langs,
                     "subtitlesformat": "srt/vtt/best",
                 }
             )
@@ -1114,23 +1129,106 @@ class YtDlpPlugin(SpiderPlugin):
 
         return q
 
-    async def preferred_formats(self, url: str, ctx: PluginContext) -> list[MediaFormat]:
+    @staticmethod
+    def _extract_subtitle_tracks(info: dict) -> list[dict[str, Any]]:
+        """Extract normalized subtitle & auto-caption tracks from a yt-dlp info dict."""
+        tracks: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        pref_order = ("vtt", "srt", "ass", "ssa", "ttml", "srv3")
+
+        def _collect(bucket: Any, is_auto: bool) -> None:
+            if not isinstance(bucket, dict):
+                return
+            for lang, sub_list in bucket.items():
+                if not isinstance(sub_list, list) or not sub_list:
+                    continue
+                chosen = None
+                for pref_ext in pref_order:
+                    chosen = next(
+                        (
+                            s
+                            for s in sub_list
+                            if isinstance(s, dict)
+                            and (s.get("ext") or "").lower() == pref_ext
+                            and s.get("url")
+                        ),
+                        None,
+                    )
+                    if chosen:
+                        break
+                if chosen is None:
+                    chosen = next(
+                        (s for s in sub_list if isinstance(s, dict) and s.get("url")), None
+                    )
+                if not chosen:
+                    continue
+                url = str(chosen.get("url") or "").strip()
+                if not url or not url.startswith(("http://", "https://")):
+                    continue
+                key = (str(lang), url)
+                if key in seen:
+                    continue
+                seen.add(key)
+                fmt = str(chosen.get("ext") or "vtt").lower()
+                label = str(chosen.get("name") or lang)
+                tracks.append(
+                    {
+                        "lang": str(lang),
+                        "label": label,
+                        "url": url,
+                        "format": fmt,
+                        "auto": bool(is_auto),
+                    }
+                )
+
+        _collect(info.get("subtitles"), False)
+        _collect(info.get("automatic_captions"), True)
+        return tracks
+
+    @staticmethod
+    def _build_impersonate_retry_opts(base_opts: dict, target_str: str) -> Optional[dict]:
+        """Build yt-dlp options switched to a clean alternate TLS/browser impersonation profile."""
+        try:
+            from yt_dlp.networking.impersonate import ImpersonateTarget
+
+            retry_opts = dict(base_opts)
+            retry_opts["impersonate"] = ImpersonateTarget.from_str(target_str)
+            clean_hdrs = {
+                k: v
+                for k, v in dict(retry_opts.get("http_headers") or {}).items()
+                if k.lower() != "user-agent" and not k.lower().startswith("sec-ch-ua")
+            }
+            if clean_hdrs:
+                retry_opts["http_headers"] = clean_hdrs
+            else:
+                retry_opts.pop("http_headers", None)
+            retry_ea = dict(retry_opts.get("extractor_args") or {})
+            retry_ea["generic"] = ["impersonate"]
+            retry_opts["extractor_args"] = retry_ea
+            return retry_opts
+        except Exception:
+            return None
+
+    async def probe_media_info(self, url: str, ctx: PluginContext) -> dict[str, Any]:
         """
-        Return all formats available for `url` without downloading.
-        Results are deduplicated by format_id and sorted:
-          1. Video (descending height, fps)
-          2. Audio-only (descending bitrate)
+        Probe formats, subtitles, and metadata for `url` without downloading,
+        applying cookie fallback and anti-bot impersonation retries.
         """
         cached = self._cache_get(url)
         if cached:
-            raw = cached.get("formats") or []
-            return self._process_format_list(raw)
+            return {
+                "title": str(cached.get("title") or cached.get("id") or ""),
+                "formats": self._process_format_list(cached.get("formats") or []),
+                "subtitles": self._extract_subtitle_tracks(cached),
+                "duration": float(cached.get("duration") or 0),
+                "is_live": bool(cached.get("is_live") or cached.get("was_live")),
+            }
 
         opts = self._build_ydl_opts(
             ctx, format_str="all", simulate=True, target_url=url, use_cookies=True
         )
 
-        def _extract() -> list[dict]:
+        def _extract_info_sync() -> Optional[dict]:
             import yt_dlp
 
             if WREQ_AVAILABLE:
@@ -1140,7 +1238,7 @@ class YtDlpPlugin(SpiderPlugin):
                     info = ydl.extract_info(url, download=False)
                     if info:
                         self._cache_put(url, info)
-                    return info.get("formats", []) if info else []
+                    return info
             except Exception as exc:
                 err_low = str(exc).lower()
                 if "cookiefile" in opts and "requested format is not available" in err_low:
@@ -1152,28 +1250,59 @@ class YtDlpPlugin(SpiderPlugin):
                             info = ydl.extract_info(url, download=False)
                             if info:
                                 self._cache_put(url, info)
-                            return info.get("formats", []) if info else []
+                            return info
                     except Exception:
                         pass
-                if self.is_youtube_url(url) and _is_antibot_error(exc):
-                    for clients in _YOUTUBE_FALLBACK_CLIENT_SETS:
-                        retry_opts = dict(opts)
-                        retry_ea = dict(retry_opts.get("extractor_args") or {})
-                        retry_ea["youtube"] = {"player_client": clients}
-                        retry_opts["extractor_args"] = retry_ea
+                if _is_antibot_error(exc):
+                    if self.is_youtube_url(url):
+                        for clients in _YOUTUBE_FALLBACK_CLIENT_SETS:
+                            retry_opts = dict(opts)
+                            retry_ea = dict(retry_opts.get("extractor_args") or {})
+                            retry_ea["youtube"] = {"player_client": clients}
+                            retry_opts["extractor_args"] = retry_ea
+                            try:
+                                with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                                    info = ydl.extract_info(url, download=False)
+                                    if info:
+                                        self._cache_put(url, info)
+                                    return info
+                            except Exception:
+                                continue
+                    for target_str in _GENERIC_IMPERSONATE_TARGETS:
+                        imp_opts = self._build_impersonate_retry_opts(opts, target_str)
+                        if not imp_opts:
+                            continue
                         try:
-                            with yt_dlp.YoutubeDL(retry_opts) as ydl:
+                            with yt_dlp.YoutubeDL(imp_opts) as ydl:
                                 info = ydl.extract_info(url, download=False)
                                 if info:
                                     self._cache_put(url, info)
-                                return info.get("formats", []) if info else []
+                                return info
                         except Exception:
                             continue
                 log.warning("[yt-dlp] preferred_formats failed: %s", exc)
-                return []
+                return None
 
-        extracted_raw: list[dict] = await self._run(_extract)
-        return self._process_format_list(extracted_raw)
+        info = await self._run(_extract_info_sync)
+        if not info:
+            return {"title": "", "formats": [], "subtitles": [], "duration": 0.0, "is_live": False}
+        return {
+            "title": str(info.get("title") or info.get("id") or ""),
+            "formats": self._process_format_list(info.get("formats") or []),
+            "subtitles": self._extract_subtitle_tracks(info),
+            "duration": float(info.get("duration") or 0),
+            "is_live": bool(info.get("is_live") or info.get("was_live")),
+        }
+
+    async def preferred_formats(self, url: str, ctx: PluginContext) -> list[MediaFormat]:
+        """
+        Return all formats available for `url` without downloading.
+        Results are deduplicated by format_id and sorted:
+          1. Video (descending height, fps)
+          2. Audio-only (descending bitrate)
+        """
+        probed = await self.probe_media_info(url, ctx)
+        return probed["formats"]
 
     def _process_format_list(self, raw: list[dict]) -> list[MediaFormat]:
         """Deduplicate, convert and sort a raw yt-dlp formats list."""
@@ -1352,24 +1481,46 @@ class YtDlpPlugin(SpiderPlugin):
                     info = None
 
                 if info is None:
-                    if self.is_youtube_url(url) and _is_antibot_error(exc):
+                    if _is_antibot_error(exc):
                         last_exc: Exception = exc
-                        for clients in _YOUTUBE_FALLBACK_CLIENT_SETS:
-                            retry_opts = dict(opts)
-                            retry_ea = dict(retry_opts.get("extractor_args") or {})
-                            retry_ea["youtube"] = {"player_client": clients}
-                            retry_opts["extractor_args"] = retry_ea
-                            log.info(
-                                "[yt-dlp] Retrying YouTube extraction via wreq + player_client=%s",
-                                ",".join(clients),
-                            )
-                            try:
-                                info = await self._run(_extract, retry_opts)
-                                if info:
-                                    break
-                            except yt_dlp.utils.DownloadError as retry_exc:
-                                last_exc = retry_exc
+                        if self.is_youtube_url(url):
+                            for clients in _YOUTUBE_FALLBACK_CLIENT_SETS:
+                                retry_opts = dict(opts)
+                                retry_ea = dict(retry_opts.get("extractor_args") or {})
+                                retry_ea["youtube"] = {"player_client": clients}
+                                retry_opts["extractor_args"] = retry_ea
+                                log.info(
+                                    "[yt-dlp] Retrying YouTube extraction via wreq + player_client=%s",
+                                    ",".join(clients),
+                                )
+                                try:
+                                    info = await self._run(_extract, retry_opts)
+                                    if info:
+                                        break
+                                except yt_dlp.utils.DownloadError as retry_exc:
+                                    last_exc = retry_exc
                         if not info:
+                            for target_str in _GENERIC_IMPERSONATE_TARGETS:
+                                imp_opts = self._build_impersonate_retry_opts(opts, target_str)
+                                if not imp_opts:
+                                    continue
+                                log.info(
+                                    "[yt-dlp] Retrying extraction with impersonate=%s",
+                                    target_str,
+                                )
+                                try:
+                                    info = await self._run(_extract, imp_opts)
+                                    if info:
+                                        break
+                                except yt_dlp.utils.DownloadError as retry_exc:
+                                    last_exc = retry_exc
+                        if not info:
+                            if is_streaming_url:
+                                log.warning(
+                                    "[yt-dlp] Anti-bot stream extraction failed, trying generic: %s",
+                                    last_exc,
+                                )
+                                return await self._handle_raw_stream(url, stream_type, ctx)
                             raise PluginError(
                                 f"[yt-dlp] {format_ytdlp_error(last_exc)}"
                             ) from last_exc

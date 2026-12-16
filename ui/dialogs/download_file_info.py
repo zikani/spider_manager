@@ -39,6 +39,9 @@ class DownloadFileInfoDialog(FramelessDialog):
         duration_sec: float = 0.0,
         selected_quality: str = "",
         torrent_info: dict | None = None,
+        subtitles: list | None = None,
+        selected_format_id: str = "",
+        embed_subtitles: bool | None = None,
     ):
         super().__init__(parent, stays_on_top=True, resizable=True)
         self.url = url
@@ -47,6 +50,13 @@ class DownloadFileInfoDialog(FramelessDialog):
         self.formats = list(formats or [])
         self.duration_sec = float(duration_sec or 0.0)
         self.selected_quality = (selected_quality or "").strip()
+        self.selected_format_id = (selected_format_id or "").strip()
+        self.subtitles = list(subtitles or [])
+        self.embed_subtitles = (
+            bool(embed_subtitles)
+            if embed_subtitles is not None
+            else bool(app_settings.get_embed_subtitles())
+        )
         self.torrent_info = dict(torrent_info or {})
         self.selected_directory = ""
         self.protocol = self._detect_protocol(url)
@@ -171,7 +181,11 @@ class DownloadFileInfoDialog(FramelessDialog):
         layout.addLayout(cat_main_layout)
 
         self.quality_combo = None
-        if not self.is_torrent and (self.stream_type or self.formats or self.category == "Video"):
+        self.embed_subs_cb = None
+        self.sub_lang_combo = None
+        if not self.is_torrent and (
+            self.stream_type or self.formats or self.subtitles or self.category == "Video"
+        ):
             stream_layout = QHBoxLayout()
             stream_layout.addWidget(QLabel("Stream Quality:"))
             self.quality_combo = QComboBox()
@@ -189,10 +203,24 @@ class DownloadFileInfoDialog(FramelessDialog):
                 self.quality_combo.addItem(q_label, {"quality": q_val, "format_id": ""})
 
             seen_fids: set[str] = set()
-            for fmt in self.formats[:20]:
+            for fmt in self.formats[:25]:
                 if isinstance(fmt, dict):
-                    fid = str(fmt.get("format_id") or fmt.get("itag") or "")
-                    label = str(fmt.get("label") or fmt.get("resolution") or fid or "Stream")
+                    fid = str(fmt.get("format_id") or fmt.get("formatId") or fmt.get("itag") or "")
+                    base_label = str(fmt.get("label") or fmt.get("resolution") or fid or "Stream")
+                    details = []
+                    ext_val = str(fmt.get("ext") or fmt.get("format") or "").strip()
+                    if ext_val and ext_val.lower() not in base_label.lower():
+                        details.append(ext_val.upper())
+                    codec = str(fmt.get("codec") or fmt.get("vcodec") or "").strip()
+                    if codec and codec != "none" and codec.lower() not in base_label.lower():
+                        details.append(codec)
+                    fps_val = fmt.get("fps")
+                    if fps_val and f"{fps_val}fps" not in base_label.lower():
+                        details.append(f"{fps_val}fps")
+                    fsize = int(fmt.get("size") or fmt.get("filesize") or 0)
+                    if fsize > 0:
+                        details.append(humanize.naturalsize(fsize, binary=True))
+                    label = f"{base_label} ({', '.join(details)})" if details else base_label
                 else:
                     fid = str(getattr(fmt, "format_id", "") or "")
                     label = str(fmt)
@@ -202,7 +230,15 @@ class DownloadFileInfoDialog(FramelessDialog):
                     seen_fids.add(fid)
                 self.quality_combo.addItem(f"Format: {label}", {"quality": "", "format_id": fid})
 
-            if self.selected_quality:
+            selected_by_fid = False
+            if self.selected_format_id:
+                for idx in range(self.quality_combo.count()):
+                    data = self.quality_combo.itemData(idx) or {}
+                    if str(data.get("format_id") or "") == self.selected_format_id:
+                        self.quality_combo.setCurrentIndex(idx)
+                        selected_by_fid = True
+                        break
+            if not selected_by_fid and self.selected_quality:
                 for idx in range(self.quality_combo.count()):
                     data = self.quality_combo.itemData(idx) or {}
                     if data.get("quality", "").lower() == self.selected_quality.lower():
@@ -223,6 +259,44 @@ class DownloadFileInfoDialog(FramelessDialog):
                 stream_badge.setStyleSheet("color: #3fb950; font-weight: bold; padding: 0 6px;")
                 stream_layout.addWidget(stream_badge)
             layout.addLayout(stream_layout)
+
+            sub_layout = QHBoxLayout()
+            self.embed_subs_cb = QCheckBox("Download / embed subtitles")
+            self.embed_subs_cb.setChecked(self.embed_subtitles or bool(self.subtitles))
+            sub_layout.addWidget(self.embed_subs_cb)
+
+            self.sub_lang_combo = QComboBox()
+            if self.subtitles:
+                self.sub_lang_combo.addItem(f"All Detected ({len(self.subtitles)})", "")
+                seen_subs: set[tuple[str, str]] = set()
+                for sub in self.subtitles[:30]:
+                    if isinstance(sub, dict):
+                        lang = str(sub.get("lang") or sub.get("srclang") or "").strip()
+                        slabel = str(
+                            sub.get("label") or sub.get("name") or lang or "Subtitle"
+                        ).strip()
+                        sfmt = str(sub.get("format") or sub.get("ext") or "vtt").strip().upper()
+                        surl = str(sub.get("url") or "").strip()
+                    else:
+                        lang = str(sub)
+                        slabel = lang
+                        sfmt = "SUB"
+                        surl = ""
+                    key = (lang.lower(), surl)
+                    if key in seen_subs:
+                        continue
+                    seen_subs.add(key)
+                    display = (
+                        f"{slabel} [{sfmt}]"
+                        if lang.lower() in slabel.lower()
+                        else f"{slabel} ({lang}) [{sfmt}]"
+                    )
+                    self.sub_lang_combo.addItem(display, lang)
+            else:
+                self.sub_lang_combo.addItem("Default / English (en)", "en")
+                self.sub_lang_combo.addItem("All Available Languages", "all")
+            sub_layout.addWidget(self.sub_lang_combo, stretch=1)
+            layout.addLayout(sub_layout)
 
         # Torrent / Magnet details & selective file picker
         self.torrent_group = None
@@ -533,6 +607,15 @@ class DownloadFileInfoDialog(FramelessDialog):
                     meta = item.data(Qt.ItemDataRole.UserRole) or {}
                     selected_files.append(int(meta.get("index", i)))
 
+        embed_subs = False
+        subtitle_langs: list[str] = []
+        if self.embed_subs_cb is not None:
+            embed_subs = bool(self.embed_subs_cb.isChecked())
+        if self.sub_lang_combo is not None:
+            chosen_lang = str(self.sub_lang_combo.currentData() or "").strip()
+            if chosen_lang:
+                subtitle_langs = [chosen_lang]
+
         return {
             "filename": self.name_edit.text(),
             "save_path": self.path_display.text(),
@@ -544,6 +627,9 @@ class DownloadFileInfoDialog(FramelessDialog):
             "selected_files": selected_files,
             "torrent_info": dict(self.torrent_info),
             "size_bytes": self.size_bytes,
+            "embed_subtitles": embed_subs,
+            "subtitle_langs": subtitle_langs,
+            "subtitles": list(self.subtitles),
         }
 
     @staticmethod

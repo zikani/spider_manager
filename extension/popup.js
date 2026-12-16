@@ -164,6 +164,20 @@ function showToast(msg, isError = false) {
 }
 
 let currentTab = null;
+let currentSubtitles = [];
+let currentPageStream = null;
+
+const DEFAULT_PAGE_QUALITY_OPTIONS = [
+    { value: "best", label: "Best Available (Auto)" },
+    { value: "2160p", label: "2160p (4K)" },
+    { value: "1440p", label: "1440p (2K)" },
+    { value: "1080p", label: "1080p (Full HD)" },
+    { value: "720p", label: "720p (HD)" },
+    { value: "540p", label: "540p (qHD)" },
+    { value: "480p", label: "480p (SD)" },
+    { value: "360p", label: "360p" },
+    { value: "audio", label: "Audio Only" },
+];
 
 async function getActiveTab() {
     return new Promise(resolve => {
@@ -284,35 +298,138 @@ async function loadMedia(runScan = false) {
         },
         (resp) => {
             if (chrome.runtime.lastError) {
-                renderPageStreamBanner(null, currentTab);
+                currentSubtitles = [];
+                currentPageStream = null;
+                renderPageStreamBanner(null, currentTab, []);
                 renderMediaList([]);
+                renderSubtitlesList([]);
                 return;
             }
             const media = resp?.media || [];
             const pageStream = resp?.pageStream || null;
-            renderPageStreamBanner(pageStream, currentTab);
+            const subtitles = Array.isArray(resp?.subtitles) ? resp.subtitles : [];
+            currentPageStream = pageStream;
+            currentSubtitles = subtitles;
+            renderPageStreamBanner(pageStream, currentTab, subtitles);
             renderMediaList(media);
+            renderSubtitlesList(subtitles);
         }
     );
 }
 
-function renderPageStreamBanner(pageStream, tab) {
+function renderPageStreamBanner(pageStream, tab, subtitles = []) {
     const card = document.getElementById("page-stream-card");
     const titleEl = document.getElementById("page-stream-title");
     const badgeEl = document.getElementById("page-stream-badge");
+    const sel = document.getElementById("page-quality-select");
+    const subsRow = document.getElementById("page-include-subs-row");
+    const subsLabel = document.getElementById("page-include-subs-label");
     if (!card || !tab?.url?.startsWith("http")) {
-        card?.classList.remove("visible");
+        card?.classList?.remove?.("visible");
         return;
     }
 
     if (pageStream) {
-        titleEl.textContent = tab.title || pageStream.platform || "Streaming video";
-        badgeEl.textContent = (pageStream.platform || "STREAM").toUpperCase();
-        badgeEl.className = "stream-badge ytdlp";
+        if (titleEl) titleEl.textContent = pageStream.title || tab.title || pageStream.platform || "Streaming video";
+        if (badgeEl) {
+            badgeEl.textContent = (pageStream.platform || "STREAM").toUpperCase();
+            badgeEl.className = "stream-badge ytdlp";
+        }
+        if (sel && typeof document.createElement === "function") {
+            const probed = Array.isArray(pageStream.qualities) ? pageStream.qualities : [];
+            sel.innerHTML = "";
+            if (probed.length > 0) {
+                probed.forEach((q, idx) => {
+                    const opt = document.createElement("option");
+                    opt.value = q.resolution && q.resolution !== "Source" ? q.resolution : (q.formatId || "best");
+                    if (q.formatId && opt.dataset) opt.dataset.formatId = String(q.formatId);
+                    if (q.resolution && opt.dataset) opt.dataset.resolution = String(q.resolution);
+                    if (q.url && opt.dataset) opt.dataset.url = String(q.url);
+                    const szText = q.size ? ` · ${formatBytes(q.size)}` : "";
+                    const codecText = q.codec && q.codec !== "Unknown" ? ` · ${q.codec}` : "";
+                    opt.textContent = `${q.label || q.resolution || "Best"}${codecText}${szText}`;
+                    if (idx === 0) opt.selected = true;
+                    sel.appendChild(opt);
+                });
+            } else {
+                DEFAULT_PAGE_QUALITY_OPTIONS.forEach((item) => {
+                    const opt = document.createElement("option");
+                    opt.value = item.value;
+                    opt.textContent = item.label;
+                    sel.appendChild(opt);
+                });
+            }
+        }
+        const mergedSubsCount = (Array.isArray(pageStream.subtitles) ? pageStream.subtitles.length : 0) || (Array.isArray(subtitles) ? subtitles.length : 0);
+        if (subsRow && subsRow.style) {
+            subsRow.style.display = mergedSubsCount > 0 ? "flex" : "none";
+            if (subsLabel) {
+                subsLabel.textContent = `Include detected subtitles (${mergedSubsCount})`;
+            }
+        }
         card.classList.add("visible");
     } else {
         card.classList.remove("visible");
     }
+}
+
+function buildSubtitleFilename(sub, tab) {
+    const baseTitle = (tab?.title || "subtitles").replace(/[<>:"/\\|?*\x00-\x1f]/g, "_").trim() || "subtitles";
+    const lang = String(sub?.lang || "en").replace(/[^a-zA-Z0-9_-]/g, "");
+    const ext = String(sub?.format || sub?.ext || "vtt").toLowerCase().replace(/[^a-z0-9]/g, "") || "vtt";
+    return `${baseTitle}.${lang || "sub"}.${ext}`;
+}
+
+function renderSubtitlesList(subtitles) {
+    const sec = document.getElementById("subtitles-section");
+    const listEl = document.getElementById("subtitles-list");
+    const countEl = document.getElementById("subtitles-count");
+    if (!sec || !listEl) return;
+
+    const items = Array.isArray(subtitles) ? subtitles.filter(s => s && s.url) : [];
+    if (countEl) countEl.textContent = String(items.length);
+
+    if (items.length === 0) {
+        sec.classList?.add?.("hidden");
+        listEl.innerHTML = "";
+        return;
+    }
+
+    sec.classList?.remove?.("hidden");
+    listEl.innerHTML = "";
+
+    items.forEach((sub) => {
+        const row = document.createElement("div");
+        row.className = "subtitle-item";
+        const lang = String(sub.lang || "und").toUpperCase();
+        const label = sub.label || lang;
+        const fmt = String(sub.format || sub.ext || "vtt").toUpperCase();
+        const autoTag = sub.auto ? `<span class="subtitle-auto-tag">AUTO</span>` : "";
+
+        row.innerHTML = `
+            <div class="subtitle-meta">
+                <span class="subtitle-lang-badge">${escapeHtml(lang)}</span>
+                <span class="subtitle-label" title="${escapeHtml(sub.url)}">${escapeHtml(label)}</span>
+                <span class="subtitle-ext-badge">${escapeHtml(fmt)}</span>
+                ${autoTag}
+            </div>
+            <button type="button" class="subtitle-dl-btn" title="Download subtitle file">&#11015; ${escapeHtml(fmt)}</button>
+        `;
+        const btn = row.querySelector?.(".subtitle-dl-btn");
+        if (btn) {
+            btn.onclick = (e) => {
+                e?.stopPropagation?.();
+                downloadMedia({
+                    url: sub.url,
+                    filename: buildSubtitleFilename(sub, currentTab),
+                    streamType: "subtitle",
+                    downloadMode: "direct",
+                    contentType: fmt === "SRT" ? "application/x-subrip" : "text/vtt",
+                });
+            };
+        }
+        listEl.appendChild(row);
+    });
 }
 
 function renderMediaList(media) {
@@ -402,19 +519,26 @@ function renderMediaList(media) {
             if (mMeta.trackerCount > 0) metaParts.push(`<span class="media-size">${mMeta.trackerCount} tracker${mMeta.trackerCount > 1 ? "s" : ""}</span>`);
         }
 
+        const itemSubs = Array.isArray(item.subtitles) ? item.subtitles : [];
+        if (itemSubs.length > 0) {
+            metaParts.push(`<span class="media-size">${itemSubs.length} sub${itemSubs.length > 1 ? "s" : ""}</span>`);
+        }
+
         const qualityChipsHtml = hasMultipleQualities
             ? `<div class="quality-chips">
                 ${qualities.map((q, i) => {
                     const chipText = (q.resolution && q.resolution !== "Source" && q.resolution !== "unknown" && q.resolution !== "audio")
                         ? q.resolution
                         : (q.label || "Source");
-                    const isAudio = /audio/i.test(q.type || "") || q.resolution === "audio";
-                    const tip = q.bandwidthMbps ? `${q.label || chipText} (${q.bandwidthMbps} Mbps)` : (q.label || chipText);
+                    const isAudio = /audio/i.test(q.type || "") || q.resolution === "audio" || Boolean(q.isAudioOnly);
+                    const metaInfo = [q.codec && q.codec !== "Unknown" ? q.codec : "", q.bandwidthMbps ? `${q.bandwidthMbps} Mbps` : "", q.size ? formatBytes(q.size) : ""].filter(Boolean).join(" · ");
+                    const tip = metaInfo ? `${q.label || chipText} (${metaInfo})` : (q.label || chipText);
                     return `<button type="button"
                                 class="quality-chip${i === 0 ? " active" : ""}${isAudio ? " is-audio" : ""}"
                                 data-index="${i}"
                                 data-url="${escapeHtml(q.url || item.url)}"
                                 data-resolution="${escapeHtml(q.resolution || "")}"
+                                data-format-id="${escapeHtml(q.formatId || "")}"
                                 data-type="${escapeHtml(q.type || "")}"
                                 title="Download ${escapeHtml(tip)}">
                                 &#11015; ${escapeHtml(chipText)}
@@ -426,14 +550,17 @@ function renderMediaList(media) {
         const qualityOptionsHtml = hasMultipleQualities
             ? `<div class="quality-row">
                 <select class="quality-select">
-                    ${qualities.map((q, i) => `
+                    ${qualities.map((q, i) => {
+                        const extras = [q.codec && q.codec !== "Unknown" ? q.codec : "", q.bandwidthMbps ? `${q.bandwidthMbps} Mbps` : "", q.size ? formatBytes(q.size) : ""].filter(Boolean).join(" · ");
+                        return `
                         <option value="${escapeHtml(q.url || item.url)}"
                                 data-resolution="${escapeHtml(q.resolution || "")}"
+                                data-format-id="${escapeHtml(q.formatId || "")}"
                                 data-type="${escapeHtml(q.type || "")}"
                                 ${i === 0 ? "selected" : ""}>
-                            ${escapeHtml(q.label || q.resolution || "Source")}${q.bandwidthMbps ? ` · ${escapeHtml(q.bandwidthMbps)} Mbps` : ""}
-                        </option>
-                    `).join("")}
+                            ${escapeHtml(q.label || q.resolution || "Source")}${extras ? ` · ${escapeHtml(extras)}` : ""}
+                        </option>`;
+                    }).join("")}
                 </select>
                </div>`
             : "";
@@ -466,8 +593,10 @@ function renderMediaList(media) {
         const selectEl = div.querySelector(".quality-select");
         const chips = Array.from(div.querySelectorAll(".quality-chip"));
 
-        const triggerItemDownload = (chosenUrl, selectedQuality) => {
+        const triggerItemDownload = (chosenUrl, selectedQuality, selectedFormatId = "") => {
             const isTorrentLike = mediaClass === "magnet" || mediaClass === "torrent";
+            const includeSubs = Boolean(document.getElementById("page-include-subs")?.checked);
+            const attachedSubs = itemSubs.length ? itemSubs : currentSubtitles;
             downloadMedia({
                 url: chosenUrl || item.url,
                 manifestUrl: item.url,
@@ -477,6 +606,9 @@ function renderMediaList(media) {
                 contentType: item.contentType || "",
                 fileSize: Number(item.contentLength || item.fileSize || 0),
                 selectedQuality: selectedQuality || primaryResolution || "",
+                selectedFormatId: selectedFormatId || "",
+                subtitles: attachedSubs,
+                embedSubtitles: includeSubs && attachedSubs.length > 0,
                 magnetMeta: mediaClass === "magnet" ? (item.magnetMeta || parseMagnetUri(item.url)) : undefined,
             });
         };
@@ -491,7 +623,11 @@ function renderMediaList(media) {
                     e.stopPropagation();
                     selectEl.selectedIndex = ci;
                     chips.forEach((c, idx) => c.classList.toggle("active", idx === ci));
-                    triggerItemDownload(chip.dataset.url || item.url, chip.dataset.resolution || "");
+                    triggerItemDownload(
+                        chip.dataset.url || item.url,
+                        chip.dataset.resolution || "",
+                        chip.dataset.formatId || ""
+                    );
                 });
             });
         }
@@ -500,12 +636,14 @@ function renderMediaList(media) {
             e.stopPropagation();
             let chosenUrl = item.url;
             let selectedQuality = primaryResolution || "";
+            let selectedFormatId = "";
             if (selectEl && selectEl.selectedOptions.length > 0) {
                 const opt = selectEl.selectedOptions[0];
                 chosenUrl = opt.value || item.url;
                 selectedQuality = opt.dataset.resolution || selectedQuality;
+                selectedFormatId = opt.dataset.formatId || "";
             }
-            triggerItemDownload(chosenUrl, selectedQuality);
+            triggerItemDownload(chosenUrl, selectedQuality, selectedFormatId);
         };
 
         mediaList.appendChild(div);
@@ -515,12 +653,16 @@ function renderMediaList(media) {
 document.getElementById("download-page").addEventListener("click", async () => {
     const tab = currentTab || await getActiveTab();
     if (tab?.url) {
+        const includeSubs = Boolean(document.getElementById("page-include-subs")?.checked);
+        const subs = (currentPageStream?.subtitles?.length ? currentPageStream.subtitles : currentSubtitles) || [];
         downloadMedia({
             url: tab.url,
             pageTitle: tab.title || "",
             filename: tab.title || "video_download",
             streamType: "ytdlp",
             downloadMode: "ytdlp",
+            subtitles: subs,
+            embedSubtitles: includeSubs && subs.length > 0,
         });
     }
 });
@@ -528,7 +670,11 @@ document.getElementById("download-page").addEventListener("click", async () => {
 document.getElementById("download-page-quality")?.addEventListener("click", async () => {
     const tab = currentTab || await getActiveTab();
     const sel = document.getElementById("page-quality-select");
-    const selectedQuality = sel ? sel.value : "best";
+    const opt = sel?.selectedOptions?.[0];
+    const selectedQuality = opt?.dataset?.resolution || (sel ? sel.value : "best");
+    const selectedFormatId = opt?.dataset?.formatId || "";
+    const includeSubs = Boolean(document.getElementById("page-include-subs")?.checked);
+    const subs = (currentPageStream?.subtitles?.length ? currentPageStream.subtitles : currentSubtitles) || [];
     if (tab?.url) {
         downloadMedia({
             url: tab.url,
@@ -537,6 +683,9 @@ document.getElementById("download-page-quality")?.addEventListener("click", asyn
             streamType: "ytdlp",
             downloadMode: "ytdlp",
             selectedQuality,
+            selectedFormatId,
+            subtitles: subs,
+            embedSubtitles: includeSubs && subs.length > 0,
         });
     }
 });
@@ -658,6 +807,9 @@ function downloadMedia(opts) {
         return;
     }
     const tabUrl = currentTab?.url || "";
+    const subtitleLangs = Array.isArray(opts.subtitles)
+        ? [...new Set(opts.subtitles.map(s => String(s?.lang || "").trim()).filter(Boolean))]
+        : [];
     const payload = {
         url,
         filename: opts.filename || getDisplayTitle({ url, streamType: opts.streamType }),
@@ -670,6 +822,9 @@ function downloadMedia(opts) {
         contentType: opts.contentType || "",
         fileSize: Number(opts.fileSize || opts.contentLength || 0),
         selectedQuality: opts.selectedQuality || "",
+        ...(opts.selectedFormatId ? { selectedFormatId: opts.selectedFormatId, formatId: opts.selectedFormatId } : {}),
+        ...(Array.isArray(opts.subtitles) && opts.subtitles.length > 0 ? { subtitles: opts.subtitles } : {}),
+        ...(opts.embedSubtitles ? { embedSubtitles: true, subtitleLangs } : {}),
         tabId: currentTab?.id ?? null,
         ...(opts.magnetMeta ? { magnetMeta: opts.magnetMeta } : {}),
     };

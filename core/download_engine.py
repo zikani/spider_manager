@@ -384,6 +384,7 @@ class DownloadTask:
     clip_end: str = ""
     subtitle_langs: str = ""
     embed_subtitles: Optional[bool] = None
+    subtitles: list[dict[str, Any]] = field(default_factory=list)
     zero_merge: Optional[bool] = None
     ftp_options: dict = field(default_factory=dict)
     stop_live_requested: bool = False
@@ -817,6 +818,76 @@ def _parse_hls_master(text: str, base_url: str) -> list[dict]:
     return variants[:MAX_HLS_VARIANTS]
 
 
+def _parse_hls_subtitles(text: str, base_url: str) -> list[dict[str, Any]]:
+    """Parse `#EXT-X-MEDIA:TYPE=SUBTITLES|CLOSED-CAPTIONS` tracks from an HLS master playlist."""
+    tracks: list[dict[str, Any]] = []
+    seen_urls: set[str] = set()
+
+    if M3U8_AVAILABLE and m3u8 is not None:
+        try:
+            playlist = m3u8.loads(text, uri=base_url)
+            for media in getattr(playlist, "media", []) or []:
+                mtype = (getattr(media, "type", "") or "").upper()
+                if mtype not in ("SUBTITLES", "CLOSED-CAPTIONS"):
+                    continue
+                uri = getattr(media, "uri", None) or ""
+                if not uri:
+                    continue
+                resolved = getattr(media, "absolute_uri", None) or (
+                    uri if uri.startswith("http") else urljoin(base_url, uri)
+                )
+                if resolved in seen_urls:
+                    continue
+                seen_urls.add(resolved)
+                lang = str(getattr(media, "language", "") or "und")
+                label = str(getattr(media, "name", "") or lang)
+                fmt = "vtt" if ".vtt" in resolved.lower() else "hls"
+                tracks.append(
+                    {
+                        "lang": lang,
+                        "label": label,
+                        "url": resolved,
+                        "format": fmt,
+                        "auto": False,
+                    }
+                )
+            if tracks:
+                return tracks
+        except Exception:
+            pass
+
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line.startswith("#EXT-X-MEDIA:"):
+            continue
+        type_m = re.search(r"TYPE=([A-Z-]+)", line)
+        if not type_m or type_m.group(1) not in ("SUBTITLES", "CLOSED-CAPTIONS"):
+            continue
+        uri_m = re.search(r'URI="([^"]+)"', line)
+        if not uri_m:
+            continue
+        uri = uri_m.group(1)
+        resolved = uri if uri.startswith("http") else urljoin(base_url, uri)
+        if resolved in seen_urls:
+            continue
+        seen_urls.add(resolved)
+        lang_m = re.search(r'LANGUAGE="([^"]+)"', line)
+        name_m = re.search(r'NAME="([^"]+)"', line)
+        lang = lang_m.group(1) if lang_m else "und"
+        label = name_m.group(1) if name_m else lang
+        fmt = "vtt" if ".vtt" in resolved.lower() else "hls"
+        tracks.append(
+            {
+                "lang": lang,
+                "label": label,
+                "url": resolved,
+                "format": fmt,
+                "auto": False,
+            }
+        )
+    return tracks
+
+
 def _select_stream_variant(variants: list[dict], preferred_quality: str = "") -> dict:
     """Select the best variant matching preferred_quality (e.g. '1080p', '720p', 'worst', 'best')."""
     if not variants:
@@ -1026,19 +1097,49 @@ def _parse_dash_mpd(text: str, base_url: str) -> dict:
 
     video_reps: list[dict] = []
     audio_reps: list[dict] = []
+    subtitle_tracks: list[dict[str, Any]] = []
+    seen_sub_urls: set[str] = set()
 
-    for adapt in root.findall(".//mpd:AdaptationSet", NS):
+    adapts = root.findall(".//mpd:AdaptationSet", NS)
+    ns_map: dict[str, str] | None = NS
+    prefix = "mpd:"
+    if not adapts:
+        adapts = root.findall(".//AdaptationSet")
+        ns_map = None
+        prefix = ""
+
+    def _find(el, child_name: str):
+        return el.find(f"{prefix}{child_name}", ns_map) if ns_map else el.find(child_name)
+
+    def _findall(el, child_name: str):
+        return el.findall(f"{prefix}{child_name}", ns_map) if ns_map else el.findall(child_name)
+
+    for adapt in adapts:
         mime = adapt.get("mimeType", "")
-        is_video = "video" in mime
-        is_audio = "audio" in mime
-        if not is_video and not is_audio:
-            first = adapt.find("mpd:Representation", NS)
+        ctype = (adapt.get("contentType") or "").lower()
+        lang = adapt.get("lang") or "und"
+        is_video = "video" in mime or ctype == "video"
+        is_audio = "audio" in mime or ctype == "audio"
+        is_sub = (
+            ctype == "text"
+            or "vtt" in mime.lower()
+            or "ttml" in mime.lower()
+            or "srt" in mime.lower()
+            or mime.lower().startswith("text/")
+        )
+        if not is_video and not is_audio and not is_sub:
+            first = _find(adapt, "Representation")
             if first is not None:
                 rep_mime = first.get("mimeType", "")
                 is_video = "video" in rep_mime
                 is_audio = "audio" in rep_mime
+                is_sub = (
+                    "vtt" in rep_mime.lower()
+                    or "ttml" in rep_mime.lower()
+                    or rep_mime.lower().startswith("text/")
+                )
 
-        for rep in adapt.findall("mpd:Representation", NS):
+        for rep in _findall(adapt, "Representation"):
             rep_id = rep.get("id", "")
             bandwidth = int(rep.get("bandwidth", 0))
             codecs = rep.get("codecs", "")
@@ -1046,11 +1147,32 @@ def _parse_dash_mpd(text: str, base_url: str) -> dict:
             height = int(rep.get("height", 0))
             rep_mime = rep.get("mimeType", mime)
 
-            base_el = rep.find("mpd:BaseURL", NS) or adapt.find("mpd:BaseURL", NS)
+            base_el = _find(rep, "BaseURL")
+            if base_el is None:
+                base_el = _find(adapt, "BaseURL")
             seg_url = base_url
             if base_el is not None and base_el.text:
                 raw = base_el.text.strip()
                 seg_url = raw if raw.startswith("http") else urljoin(base_url, raw)
+
+            if is_sub or "vtt" in rep_mime.lower() or "ttml" in rep_mime.lower():
+                if base_el is not None and seg_url not in seen_sub_urls:
+                    seen_sub_urls.add(seg_url)
+                    fmt = (
+                        "ttml"
+                        if "ttml" in rep_mime.lower()
+                        else ("srt" if "srt" in rep_mime.lower() else "vtt")
+                    )
+                    subtitle_tracks.append(
+                        {
+                            "lang": lang,
+                            "label": rep_id or lang,
+                            "url": seg_url,
+                            "format": fmt,
+                            "auto": False,
+                        }
+                    )
+                continue
 
             entry = {
                 "id": rep_id,
@@ -1070,7 +1192,7 @@ def _parse_dash_mpd(text: str, base_url: str) -> dict:
     video_reps.sort(key=lambda r: r["bandwidth"], reverse=True)
     audio_reps.sort(key=lambda r: r["bandwidth"], reverse=True)
 
-    return {"video": video_reps, "audio": audio_reps}
+    return {"video": video_reps, "audio": audio_reps, "subtitles": subtitle_tracks}
 
 
 async def _fetch_aes_key(
@@ -1582,6 +1704,23 @@ class DownloadEngine:
                     expected_filename=str(parsed_meta.get("filename") or ""),
                 )
                 if html_err is not None:
+                    if WREQ_AVAILABLE:
+                        try:
+                            from plugins.wreq_client import is_antibot_response
+
+                            is_ab, _ = is_antibot_response(
+                                resp_status, resp_hdrs, probe_bytes or b""
+                            )
+                            if is_ab:
+                                return await wreq_probe(
+                                    url,
+                                    headers=headers,
+                                    proxy=proxy,
+                                    initial_url=anchor_url,
+                                    cookie_records=cookie_records,
+                                )
+                        except Exception:
+                            pass
                     raise html_err
 
                 if (
@@ -3230,6 +3369,7 @@ class DownloadEngine:
 
             media_url = manifest
             audio_url = ""
+            hls_subtitles: list[dict[str, Any]] = []
             for _ in range(2):
                 is_master = "#EXT-X-STREAM-INF" in manifest_text
                 if not is_master and M3U8_AVAILABLE and m3u8 is not None:
@@ -3241,6 +3381,8 @@ class DownloadEngine:
                         pass
                 if not is_master:
                     break
+                if not hls_subtitles:
+                    hls_subtitles = _parse_hls_subtitles(manifest_text, media_url)
                 variants = _parse_hls_master(manifest_text, media_url)
                 if not variants:
                     raise RuntimeError("HLS master playlist has no variants")
@@ -3503,6 +3645,10 @@ class DownloadEngine:
                 task.total_size = max(task.total_size, os.path.getsize(out_path))
                 task.downloaded = task.total_size
 
+            await self._download_sidecar_subtitles(
+                session, task, hls_subtitles, proxy=proxy, initial_url=manifest
+            )
+
             task.state = DownloadState.COMPLETED
             task.completed_at = time.time()
             log.info("[HLS] Complete: %s  (%d segments)", task.filename, len(task.stream_segments))
@@ -3754,6 +3900,14 @@ class DownloadEngine:
             if os.path.exists(out_path):
                 task.total_size = max(task.total_size, os.path.getsize(out_path))
                 task.downloaded = task.total_size
+
+            await self._download_sidecar_subtitles(
+                session,
+                task,
+                parsed.get("subtitles") or [],
+                proxy=proxy,
+                initial_url=manifest,
+            )
 
             task.state = DownloadState.COMPLETED
             task.completed_at = time.time()
@@ -4036,16 +4190,21 @@ class DownloadEngine:
                 cmd += ["--force-keyframes-at-cuts"]
 
         # Subtitle download & embedding support
+        raw_sub_langs = task.subtitle_langs
+        if isinstance(raw_sub_langs, list):
+            sub_langs_str = ",".join(str(x).strip() for x in raw_sub_langs if str(x).strip())
+        else:
+            sub_langs_str = str(raw_sub_langs or "").strip()
         want_subs = bool(
             (
                 task.embed_subtitles
                 if task.embed_subtitles is not None
                 else app_settings.get_embed_subtitles()
             )
-            or (task.subtitle_langs or "").strip()
+            or sub_langs_str
         )
         if want_subs:
-            sub_langs = (task.subtitle_langs or "").strip() or "en.*,en"
+            sub_langs = sub_langs_str or "en.*,en"
             cmd += ["--write-subs", "--write-auto-subs", "--sub-langs", sub_langs]
             if has_ffmpeg:
                 cmd += ["--embed-subs"]
@@ -4455,6 +4614,15 @@ class DownloadEngine:
                 task.total_size = max(task.total_size, actual)
                 task.downloaded = actual
 
+            if getattr(task, "subtitles", None):
+                try:
+                    sess = await self._get_session()
+                    await self._download_sidecar_subtitles(
+                        sess, task, task.subtitles, proxy=current_proxy(), initial_url=source_page
+                    )
+                except Exception as sub_exc:
+                    log.debug("[split-av] Sidecar subtitle download skipped: %s", sub_exc)
+
             task.speed = 0.0
             task.eta = 0
             task.state = DownloadState.COMPLETED
@@ -4533,6 +4701,9 @@ class DownloadEngine:
                         "403",
                         "forbidden",
                         "cloudflare",
+                        "captcha",
+                        "challenge",
+                        "access denied",
                         "429",
                     )
                 )
@@ -4549,6 +4720,27 @@ class DownloadEngine:
                                 f"youtube:player_client={client_spec}",
                                 "--impersonate",
                                 "chrome",
+                            ],
+                        )
+                        if rc == 0:
+                            break
+                    if rc == 0:
+                        break
+                if rc != 0 and is_antibot and WREQ_AVAILABLE:
+                    for imp_prof in ("firefox", "safari", "edge"):
+                        log.info(
+                            "[yt-dlp] Retrying with anti-bot impersonate=%s for %s",
+                            imp_prof,
+                            redact_url(target_url),
+                        )
+                        rc, final_filepath, err_text = await self._exec_ytdlp_url(
+                            target_url,
+                            task,
+                            extra_args=[
+                                "--extractor-args",
+                                "generic:impersonate",
+                                "--impersonate",
+                                imp_prof,
                             ],
                         )
                         if rc == 0:
@@ -4601,6 +4793,18 @@ class DownloadEngine:
                         task.downloaded = actual_size
                 elif task.total_size > 0:
                     task.downloaded = task.total_size
+                if getattr(task, "subtitles", None):
+                    try:
+                        sess = await self._get_session()
+                        await self._download_sidecar_subtitles(
+                            sess,
+                            task,
+                            task.subtitles,
+                            proxy=current_proxy(),
+                            initial_url=primary_url,
+                        )
+                    except Exception as sub_exc:
+                        log.debug("[yt-dlp] Sidecar subtitle download skipped: %s", sub_exc)
                 task.speed = 0.0
                 task.eta = 0
                 task.state = DownloadState.COMPLETED
@@ -5054,6 +5258,128 @@ class DownloadEngine:
                     raise
                 await asyncio.sleep(RETRY_DELAY * (2**attempt))
         return ""
+
+    async def _download_sidecar_subtitles(
+        self,
+        session: aiohttp.ClientSession,
+        task: DownloadTask,
+        discovered_subtitles: list[dict[str, Any]] | None = None,
+        *,
+        proxy: str | None = None,
+        initial_url: str = "",
+    ) -> list[str]:
+        """Download matching sidecar subtitle files (.vtt/.srt/.ass/.ttml) alongside video output."""
+        from config import settings as app_settings
+
+        raw_langs = task.subtitle_langs
+        if isinstance(raw_langs, list):
+            wanted_langs = [str(x).strip().lower() for x in raw_langs if str(x).strip()]
+        else:
+            wanted_langs = [
+                part.strip().lower() for part in str(raw_langs or "").split(",") if part.strip()
+            ]
+
+        want_subs = bool(
+            (
+                task.embed_subtitles
+                if task.embed_subtitles is not None
+                else app_settings.get_embed_subtitles()
+            )
+            or wanted_langs
+        )
+        if not want_subs:
+            return []
+
+        merged: list[dict[str, Any]] = []
+        seen_urls: set[str] = set()
+        for src in list(getattr(task, "subtitles", None) or []) + list(discovered_subtitles or []):
+            if not isinstance(src, dict):
+                continue
+            s_url = str(src.get("url") or "").strip()
+            if (
+                not s_url
+                or not s_url.lower().startswith(("http://", "https://"))
+                or s_url in seen_urls
+            ):
+                continue
+            seen_urls.add(s_url)
+            merged.append(src)
+
+        if not merged:
+            return []
+
+        if wanted_langs and "all" not in wanted_langs:
+            filtered = [
+                s
+                for s in merged
+                if any(
+                    str(s.get("lang") or "").lower() == wl
+                    or str(s.get("lang") or "").lower().startswith(wl + "-")
+                    for wl in wanted_langs
+                )
+            ]
+            if filtered:
+                merged = filtered
+
+        saved_paths: list[str] = []
+        stem = Path(task.filename).stem if task.filename else "video"
+        anchor = initial_url or task.stream_manifest_url or task.url
+        used_langs: dict[str, int] = {}
+
+        for track in merged[:5]:
+            sub_url = str(track["url"])
+            lang = sanitize_filename(str(track.get("lang") or "sub")) or "sub"
+            idx_num = used_langs.get(lang, 0)
+            used_langs[lang] = idx_num + 1
+            lang_suffix = lang if idx_num == 0 else f"{lang}_{idx_num}"
+
+            fmt = str(track.get("format") or track.get("ext") or "").lower().strip(".")
+            if fmt in ("hls", "") or ".m3u8" in sub_url.lower():
+                fmt = "vtt"
+
+            try:
+                content = await self._fetch_text(
+                    session,
+                    sub_url,
+                    task.headers,
+                    proxy,
+                    initial_url=anchor,
+                    cookie_records=task.cookie_records,
+                )
+                if not content:
+                    continue
+                if "#EXTM3U" in content and ".vtt" in content.lower():
+                    vtt_parts: list[str] = []
+                    for line in content.splitlines():
+                        line_s = line.strip()
+                        if not line_s or line_s.startswith("#"):
+                            continue
+                        seg_u = line_s if line_s.startswith("http") else urljoin(sub_url, line_s)
+                        try:
+                            seg_txt = await self._fetch_text(
+                                session,
+                                seg_u,
+                                task.headers,
+                                proxy,
+                                initial_url=anchor,
+                                cookie_records=task.cookie_records,
+                            )
+                            if seg_txt:
+                                vtt_parts.append(seg_txt)
+                        except Exception:
+                            continue
+                    if vtt_parts:
+                        content = "\n\n".join(vtt_parts)
+
+                out_sub = os.path.join(task.save_path, f"{stem}.{lang_suffix}.{fmt}")
+                async with aiofiles.open(out_sub, "w", encoding="utf-8") as fh:
+                    await fh.write(content)
+                saved_paths.append(out_sub)
+                log.info("[Subtitles] Saved sidecar subtitle: %s", os.path.basename(out_sub))
+            except Exception as sub_err:
+                log.debug("[Subtitles] Failed fetching %s: %s", redact_url(sub_url), sub_err)
+
+        return saved_paths
 
     @staticmethod
     async def _bounded_gather(coros, concurrency: int = 4):

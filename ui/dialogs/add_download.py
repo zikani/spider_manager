@@ -131,6 +131,10 @@ class AddDownloadDialog(FramelessDialog):
         self.embed_subs_check = QCheckBox("Download & embed subtitles")
         self.embed_subs_check.setChecked(app_settings.get_embed_subtitles())
         vopts_row.addWidget(self.embed_subs_check)
+        self.sub_lang_combo = QComboBox()
+        self.sub_lang_combo.setMaximumWidth(155)
+        self._populate_subtitles([])
+        vopts_row.addWidget(self.sub_lang_combo)
         vopts_row.addStretch()
         self.video_opts_widget.setVisible(False)
         layout.addWidget(self.video_opts_widget)
@@ -235,11 +239,41 @@ class AddDownloadDialog(FramelessDialog):
             self.quality_combo.addItem(q_label, {"quality": q_val, "format_id": ""})
         seen_fids: set[str] = set()
         for fmt in (formats or [])[:25]:
-            fid = str(getattr(fmt, "format_id", "") or "")
+            if isinstance(fmt, dict):
+                fid = str(fmt.get("format_id") or fmt.get("formatId") or "")
+                label = str(fmt.get("label") or fmt.get("resolution") or fid)
+            else:
+                fid = str(getattr(fmt, "format_id", "") or "")
+                label = str(fmt)
             if not fid or fid in seen_fids:
                 continue
             seen_fids.add(fid)
-            self.quality_combo.addItem(f"Format: {fmt}", {"quality": "", "format_id": fid})
+            self.quality_combo.addItem(f"Format: {label}", {"quality": "", "format_id": fid})
+
+    def _populate_subtitles(self, subtitles=None):
+        self.sub_lang_combo.clear()
+        self.sub_lang_combo.addItem("Subtitles: Default", "")
+        self.sub_lang_combo.addItem("All Available", "all")
+        seen: set[str] = set()
+        if isinstance(subtitles, dict):
+            for lang in sorted(subtitles.keys()):
+                key = str(lang).strip()
+                if not key or key in seen:
+                    continue
+                seen.add(key)
+                self.sub_lang_combo.addItem(f"Lang: {key}", key)
+        elif isinstance(subtitles, list):
+            for sub in subtitles[:30]:
+                if isinstance(sub, dict):
+                    lang = str(sub.get("lang") or "").strip()
+                    label = str(sub.get("label") or lang).strip()
+                else:
+                    lang = str(sub).strip()
+                    label = lang
+                if not lang or lang in seen:
+                    continue
+                seen.add(lang)
+                self.sub_lang_combo.addItem(f"{label} ({lang})" if label != lang else lang, lang)
 
     def _on_url_changed(self, text: str):
         self._probed_result = None
@@ -491,6 +525,7 @@ class AddDownloadDialog(FramelessDialog):
                 self.playlist_items_list.setVisible(False)
 
             self._populate_default_qualities(result.all_formats)
+            self._populate_subtitles(getattr(result, "subtitles", None))
             kind = (result.stream_type or ("YouTube" if is_yt else "Video")).upper()
             parts = [f"Detected {kind} stream"]
             if result.title:
@@ -501,6 +536,8 @@ class AddDownloadDialog(FramelessDialog):
                 parts.append(f"{hrs}:{mins:02d}:{secs:02d}" if hrs else f"{mins}:{secs:02d}")
             if result.all_formats:
                 parts.append(f"{len(result.all_formats)} format(s)")
+            if getattr(result, "subtitles", None):
+                parts.append(f"{len(result.subtitles)} subtitle(s)")
             if getattr(result, "is_playlist", False) and getattr(result, "playlist_items", None):
                 parts.append(f"{len(result.playlist_items)} playlist item(s)")
             self.stream_status_label.setStyleSheet("color: #3fb950; font-size: 11px;")
@@ -643,6 +680,7 @@ class AddDownloadDialog(FramelessDialog):
                 clip_s = self.clip_start_edit.text().strip()
                 clip_e = self.clip_end_edit.text().strip()
                 want_subs = self.embed_subs_check.isChecked()
+                chosen_sub_lang = str(self.sub_lang_combo.currentData() or "").strip()
                 for entry_res in selected_items:
                     item_url = getattr(entry_res, "source_url", "") or getattr(entry_res, "url", "")
                     if not item_url:
@@ -664,6 +702,8 @@ class AddDownloadDialog(FramelessDialog):
                     task.clip_start = clip_s
                     task.clip_end = clip_e
                     task.embed_subtitles = want_subs
+                    if chosen_sub_lang:
+                        task.subtitle_langs = chosen_sub_lang
                     task.source_url = item_url
                     task.progress_callback = lambda t: self._bridge.task_progress.emit(t.id)
                     task.state_callback = lambda _t: (
@@ -774,6 +814,9 @@ class AddDownloadDialog(FramelessDialog):
             task.clip_start = self.clip_start_edit.text().strip()
             task.clip_end = self.clip_end_edit.text().strip()
             task.embed_subtitles = self.embed_subs_check.isChecked()
+            chosen_sub_lang = str(self.sub_lang_combo.currentData() or "").strip()
+            if chosen_sub_lang:
+                task.subtitle_langs = chosen_sub_lang
             task.source_url = url
             if result is not None:
                 task.stream_manifest_url = result.stream_manifest_url or ""
@@ -781,6 +824,15 @@ class AddDownloadDialog(FramelessDialog):
                 task.stream_duration_sec = float(result.duration_sec or 0.0)
                 task.is_live = bool(result.is_live)
                 task.source_user_agent = result.source_user_agent or ""
+                raw_subs = getattr(result, "subtitles", None)
+                if isinstance(raw_subs, dict):
+                    task.subtitles = [
+                        {"lang": str(k), "url": str(v), "label": str(k)}
+                        for k, v in raw_subs.items()
+                        if v
+                    ]
+                elif isinstance(raw_subs, list):
+                    task.subtitles = list(raw_subs)
                 # Only reuse pre-extracted direct CDN URLs directly if user kept default selection
                 if (
                     not result.is_live

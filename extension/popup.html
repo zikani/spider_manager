@@ -294,6 +294,98 @@
       font-weight: 700;
     }
 
+    .include-subs-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-top: 7px;
+      font-size: 11px;
+      color: #c9d1d9;
+      cursor: pointer;
+    }
+
+    .subtitles-section.hidden {
+      display: none;
+    }
+
+    .subtitles-list {
+      max-height: 150px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .subtitle-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 8px;
+      background: #161b22;
+      border: 1px solid #30363d;
+      border-radius: 6px;
+      font-size: 11px;
+    }
+
+    .subtitle-item:hover {
+      border-color: #388bfd;
+      background: #21262d;
+    }
+
+    .subtitle-meta {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      flex: 1;
+    }
+
+    .subtitle-lang-badge {
+      background: #1f6feb;
+      color: #ffffff;
+      padding: 1px 6px;
+      border-radius: 4px;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+
+    .subtitle-label {
+      color: #e6edf3;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .subtitle-ext-badge {
+      background: #30363d;
+      color: #c9d1d9;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 9px;
+      text-transform: uppercase;
+      flex-shrink: 0;
+    }
+
+    .subtitle-auto-tag {
+      background: #3b2d0b;
+      color: #fde68a;
+      border: 1px solid #78350f;
+      padding: 1px 5px;
+      border-radius: 4px;
+      font-size: 9px;
+      flex-shrink: 0;
+    }
+
+    .subtitle-dl-btn {
+      flex: 0 0 auto;
+      padding: 4px 8px;
+      font-size: 10px;
+      border-radius: 5px;
+    }
+
     .media-item {
       display: flex;
       flex-direction: column;
@@ -592,6 +684,10 @@
         </select>
         <button id="download-page-quality" style="flex: 0 0 auto; padding: 6px 10px; font-size: 11px;">Download</button>
       </div>
+      <label id="page-include-subs-row" class="include-subs-row" style="display: none;">
+        <input type="checkbox" id="page-include-subs" checked />
+        <span id="page-include-subs-label">Include detected subtitles</span>
+      </label>
     </div>
   </div>
 
@@ -609,6 +705,14 @@
         <div>Scanning page for files, videos &amp; magnets...</div>
       </div>
     </div>
+  </div>
+
+  <div id="subtitles-section" class="section subtitles-section hidden">
+    <div class="section-header">
+      <h2>Detected Subtitles</h2>
+      <span class="section-count" id="subtitles-count">0</span>
+    </div>
+    <div id="subtitles-list" class="subtitles-list"></div>
   </div>
 
   <details class="intercept-settings-box">

@@ -46,7 +46,31 @@ except ImportError:
     WREQ_AVAILABLE = False
 
 
+try:
+    from curl_cffi import requests as curl_requests  # type: ignore[import-untyped]
+
+    CURL_CFFI_AVAILABLE = True
+except ImportError:
+    curl_requests = None  # type: ignore[assignment]
+    CURL_CFFI_AVAILABLE = False
+
+
 PERMANENT_STATUS_CODES: frozenset[int] = frozenset({400, 401, 403, 404, 405, 410, 451})
+ANTIBOT_STATUS_CODES: frozenset[int] = frozenset({403, 429, 503})
+ANTIBOT_PROFILE_LADDER: tuple[str, ...] = ("firefox", "chrome", "safari", "edge")
+_CHALLENGE_BODY_MARKERS: tuple[bytes, ...] = (
+    b"cf-browser-verification",
+    b"cf_chl_opt",
+    b"just a moment...",
+    b"checking your browser",
+    b"attention required! | cloudflare",
+    b"datadome",
+    b"px-captcha",
+    b"perimeterx",
+    b"g-recaptcha",
+    b"hcaptcha",
+    b"challenges.cloudflare.com/turnstile",
+)
 FALLBACK_FAMILY = "firefox"
 
 _FAMILY_BY_PREFIX = {
@@ -465,6 +489,11 @@ def _decode_header_items(header_map) -> list[tuple[str, str]]:
 def _has_cf_mitigated(header_map) -> bool:
     if header_map is None:
         return False
+    if isinstance(header_map, Mapping):
+        for k, v in header_map.items():
+            if str(k).lower() == "cf-mitigated" and v:
+                return True
+        return False
     try:
         if hasattr(header_map, "contains_key") and header_map.contains_key("cf-mitigated"):
             return True
@@ -476,9 +505,130 @@ def _has_cf_mitigated(header_map) -> bool:
     return False
 
 
+def is_antibot_response(
+    status: int, headers: Any = None, body_preview: bytes | str = b""
+) -> tuple[bool, bool]:
+    """Detect HTTP anti-bot challenges (Cloudflare, DataDome, PerimeterX, 403/429/503)."""
+    cf = _has_cf_mitigated(headers)
+    if cf or int(status or 0) in ANTIBOT_STATUS_CODES:
+        return True, cf
+    if body_preview:
+        raw = (
+            body_preview.encode("utf-8", errors="ignore")
+            if isinstance(body_preview, str)
+            else bytes(body_preview)
+        )[:16384].lower()
+        if any(marker in raw for marker in _CHALLENGE_BODY_MARKERS):
+            return True, (b"cloudflare" in raw or b"cf_chl" in raw or cf)
+    return False, False
+
+
 def _is_permanent_response(status: int, headers) -> tuple[bool, bool]:
     cf = _has_cf_mitigated(headers)
     return (status in PERMANENT_STATUS_CODES or cf), cf
+
+
+def _should_escalate_antibot(opts: Mapping[str, Any], explicit_client_profile: str | None) -> bool:
+    if opts.get("preset") is not None:
+        return False
+    raw_prof = (
+        explicit_client_profile
+        if explicit_client_profile is not None
+        else str(opts.get("profile") or "auto")
+    )
+    return raw_prof.strip().lower() in ("", "auto")
+
+
+def _escalation_profiles(initial_profile: str = "") -> list[str]:
+    low = (initial_profile or "").strip().lower()
+    return [fam for fam in ANTIBOT_PROFILE_LADDER if fam != low]
+
+
+def _options_for_profile(
+    profile_family: str,
+    url: str,
+    base_headers: Mapping[str, str] | None,
+    base_opts: Mapping[str, Any],
+) -> dict[str, Any]:
+    emul = to_emulation(profile_family, "")
+    cleaned = prepare_request_headers(
+        base_headers,
+        emulation=emul,
+        source_user_agent="",
+        preset_user_agent="",
+        keep_caller_ua=False,
+    )
+    return {
+        "profile": profile_family,
+        "emulation": emul,
+        "verify_ssl": base_opts["verify_ssl"],
+        "use_system_dns": base_opts["use_system_dns"],
+        "preset": None,
+        "headers": cleaned,
+    }
+
+
+async def _curl_cffi_send_with_safe_redirects(
+    method: str,
+    url: str,
+    base_headers: Mapping[str, str],
+    *,
+    impersonate: str = "chrome124",
+    proxy: str | None = None,
+    verify_ssl: bool = True,
+    timeout: float = 20.0,
+    initial_url: str = "",
+    cookie_records: Sequence[Mapping[str, Any]] | None = None,
+    allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
+    max_redirects: int = 10,
+):
+    if not CURL_CFFI_AVAILABLE:
+        raise RuntimeError("curl_cffi is not available")
+    from utils.security import build_origin_headers, resolve_redirect_url
+
+    current_url = url
+    origin_anchor = initial_url or url
+    current_method = method.upper()
+    async with curl_requests.AsyncSession(
+        impersonate=impersonate,
+        verify=bool(verify_ssl),
+        timeout=float(timeout),
+        proxies={"http": proxy, "https": proxy} if proxy else None,
+    ) as session:
+        for _ in range(max_redirects + 1):
+            scoped = build_origin_headers(
+                base_headers,
+                current_url,
+                initial_url=origin_anchor,
+                cookie_records=cookie_records,
+                allowed_auth_origins=allowed_auth_origins,
+            )
+            resp = await session.request(
+                current_method,
+                current_url,
+                headers=scoped,
+                allow_redirects=False,
+            )
+            status = int(resp.status_code)
+            if status in (301, 302, 303, 307, 308):
+                loc = str(
+                    resp.headers.get("location") or resp.headers.get("Location") or ""
+                ).strip()
+                if not loc:
+                    raise RuntimeError(
+                        f"HTTP {status} redirect missing Location from {current_url}"
+                    )
+                next_url = resolve_redirect_url(current_url, loc)
+                if not next_url or not next_url.lower().startswith(("http://", "https://")):
+                    raise RuntimeError(f"Unsupported redirect target from {current_url}")
+                if status == 303 and current_method != "HEAD":
+                    current_method = "GET"
+                elif status in (301, 302) and current_method not in ("GET", "HEAD"):
+                    current_method = "GET"
+                current_url = next_url
+                continue
+            return status, dict(resp.headers), bytes(resp.content or b""), current_url
+    raise RuntimeError(f"Exceeded maximum redirects ({max_redirects}) for {url}")
 
 
 def _no_redirect_policy():
@@ -640,28 +790,16 @@ def build_blocking_client(
     return wreq_blocking.Client(**cfg)
 
 
-async def wreq_fetch_bytes(
+async def _wreq_fetch_bytes_once(
     url: str,
-    headers: Mapping[str, str] | None = None,
+    opts: Mapping[str, Any],
+    *,
     proxy: str | None = None,
     timeout: float = 30.0,
-    user_agent: str = "",
-    client_profile: str | None = None,
-    verify_ssl: bool | None = None,
-    use_system_dns: bool | None = None,
     initial_url: str = "",
     cookie_records: Sequence[Mapping[str, Any]] | None = None,
     allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
-) -> bytes:
-    """Fetch raw bytes from URL using `wreq` browser emulation and safe cross-origin redirects."""
-    opts = resolve_client_options(
-        url=url,
-        headers=headers,
-        client_profile=client_profile,
-        source_user_agent=user_agent,
-        verify_ssl=verify_ssl,
-        use_system_dns=use_system_dns,
-    )
+) -> tuple[int, dict[str, str], bytes, str, bool]:
     client = build_async_client(
         proxy=proxy,
         timeout=timeout,
@@ -682,21 +820,113 @@ async def wreq_fetch_bytes(
         )
         try:
             status = resp.status.as_int()
-            perm, cf = _is_permanent_response(status, resp.headers)
-            if perm:
-                raise WreqPermanentError(
-                    f"HTTP {status} from {final_url}" + (" (Cloudflare challenge)" if cf else ""),
-                    status=status,
-                    cf_mitigated=cf,
-                )
-            if status >= 400:
-                raise RuntimeError(f"HTTP {status} from {final_url}")
-            raw = await resp.bytes()
-            return bytes(raw)
+            hdr_dict = {k: v for k, v in _decode_header_items(resp.headers)}
+            cf = _has_cf_mitigated(resp.headers)
+            raw = b""
+            if status < 400 or status in ANTIBOT_STATUS_CODES or cf:
+                try:
+                    raw = bytes(await resp.bytes())
+                except Exception:
+                    raw = b""
+            return status, hdr_dict, raw, final_url, cf
         finally:
             resp.close()
     finally:
         client.close()
+
+
+async def wreq_fetch_bytes(
+    url: str,
+    headers: Mapping[str, str] | None = None,
+    proxy: str | None = None,
+    timeout: float = 30.0,
+    user_agent: str = "",
+    client_profile: str | None = None,
+    verify_ssl: bool | None = None,
+    use_system_dns: bool | None = None,
+    initial_url: str = "",
+    cookie_records: Sequence[Mapping[str, Any]] | None = None,
+    allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
+) -> bytes:
+    """Fetch raw bytes from URL using `wreq` browser emulation and adaptive anti-bot escalation."""
+    opts = resolve_client_options(
+        url=url,
+        headers=headers,
+        client_profile=client_profile,
+        source_user_agent=user_agent,
+        verify_ssl=verify_ssl,
+        use_system_dns=use_system_dns,
+    )
+    status, hdr_dict, raw, final_url, cf = await _wreq_fetch_bytes_once(
+        url,
+        opts,
+        proxy=proxy,
+        timeout=timeout,
+        initial_url=initial_url,
+        cookie_records=cookie_records,
+        allowed_auth_origins=allowed_auth_origins,
+    )
+    is_ab, ab_cf = is_antibot_response(status, hdr_dict, raw)
+    cf = cf or ab_cf
+
+    if (not is_ab) and status < 400:
+        return raw
+
+    if not is_ab and status in PERMANENT_STATUS_CODES:
+        raise WreqPermanentError(f"HTTP {status} from {final_url}", status=status, cf_mitigated=cf)
+
+    if is_ab and _should_escalate_antibot(opts, client_profile):
+        for alt_prof in _escalation_profiles(str(opts.get("profile") or "")):
+            try:
+                alt_opts = _options_for_profile(alt_prof, url, headers, opts)
+                s2, h2, r2, u2, cf2 = await _wreq_fetch_bytes_once(
+                    url,
+                    alt_opts,
+                    proxy=proxy,
+                    timeout=timeout,
+                    initial_url=initial_url,
+                    cookie_records=cookie_records,
+                    allowed_auth_origins=allowed_auth_origins,
+                )
+                ab2, ab_cf2 = is_antibot_response(s2, h2, r2)
+                if not ab2 and s2 < 400:
+                    return r2
+                status, final_url, cf = s2, u2, (cf or cf2 or ab_cf2)
+            except Exception:
+                continue
+
+        if CURL_CFFI_AVAILABLE:
+            for c_target in ("chrome124", "safari17_0", "firefox133"):
+                try:
+                    clean_hdrs = prepare_request_headers(
+                        headers, emulation=True, keep_caller_ua=False
+                    )
+                    s3, h3, r3, u3 = await _curl_cffi_send_with_safe_redirects(
+                        "GET",
+                        url,
+                        clean_hdrs,
+                        impersonate=c_target,
+                        proxy=proxy,
+                        verify_ssl=opts["verify_ssl"],
+                        timeout=timeout,
+                        initial_url=initial_url,
+                        cookie_records=cookie_records,
+                        allowed_auth_origins=allowed_auth_origins,
+                    )
+                    ab3, ab_cf3 = is_antibot_response(s3, h3, r3)
+                    if not ab3 and s3 < 400:
+                        return r3
+                    status, final_url, cf = s3, u3, (cf or ab_cf3)
+                except Exception:
+                    continue
+
+    if status in PERMANENT_STATUS_CODES or cf or is_ab:
+        raise WreqPermanentError(
+            f"HTTP {status} from {final_url}" + (" (Cloudflare challenge)" if cf else ""),
+            status=status,
+            cf_mitigated=cf,
+        )
+    raise RuntimeError(f"HTTP {status} from {final_url}")
 
 
 async def wreq_fetch_text(
@@ -729,36 +959,18 @@ async def wreq_fetch_text(
     return data.decode("utf-8", errors="replace")
 
 
-async def wreq_stream_download(
+async def _wreq_stream_once(
     url: str,
     on_chunk: Callable[[bytes], Awaitable[None]],
+    opts: Mapping[str, Any],
     *,
-    headers: Mapping[str, str] | None = None,
     proxy: str | None = None,
     timeout: float = 30.0,
-    source_user_agent: str = "",
-    client_profile: str | None = None,
-    verify_ssl: bool | None = None,
-    use_system_dns: bool | None = None,
     should_stop: Callable[[], bool] | None = None,
     initial_url: str = "",
     cookie_records: Sequence[Mapping[str, Any]] | None = None,
     allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
-) -> tuple[int, dict[str, str]]:
-    """
-    Stream response body chunks via `wreq` async client, skipping HTTP/2 HeaderMap trailers,
-    enforcing origin-isolated redirects, and raising `WreqPermanentError` on permanent rejection.
-
-    Returns (status_code, decoded_response_headers_dict).
-    """
-    opts = resolve_client_options(
-        url=url,
-        headers=headers,
-        client_profile=client_profile,
-        source_user_agent=source_user_agent,
-        verify_ssl=verify_ssl,
-        use_system_dns=use_system_dns,
-    )
+) -> tuple[int, dict[str, str], bool, str]:
     client = build_async_client(
         proxy=proxy,
         timeout=timeout,
@@ -779,21 +991,18 @@ async def wreq_stream_download(
         )
         try:
             status = resp.status.as_int()
+            hdr_dict = {k: v for k, v in _decode_header_items(resp.headers)}
+            cf = _has_cf_mitigated(resp.headers)
             if status == 416:
-                hdr_dict = {k: v for k, v in _decode_header_items(resp.headers)}
-                return status, hdr_dict
+                return status, hdr_dict, False, final_url
 
-            perm, cf = _is_permanent_response(status, resp.headers)
-            if perm:
-                raise WreqPermanentError(
-                    f"HTTP {status} downloading {final_url}" + (" (cf-mitigated)" if cf else ""),
-                    status=status,
-                    cf_mitigated=cf,
-                )
+            perm, perm_cf = _is_permanent_response(status, resp.headers)
+            cf = cf or perm_cf
+            if perm or status in ANTIBOT_STATUS_CODES:
+                return status, hdr_dict, cf, final_url
             if status >= 400:
                 raise RuntimeError(f"HTTP {status} downloading {final_url}")
 
-            hdr_dict = {k: v for k, v in _decode_header_items(resp.headers)}
             async for chunk in resp.stream():
                 if should_stop and should_stop():
                     break
@@ -802,11 +1011,109 @@ async def wreq_stream_download(
                 data = bytes(chunk)
                 if data:
                     await on_chunk(data)
-            return status, hdr_dict
+            return status, hdr_dict, False, final_url
         finally:
             resp.close()
     finally:
         client.close()
+
+
+async def wreq_stream_download(
+    url: str,
+    on_chunk: Callable[[bytes], Awaitable[None]],
+    *,
+    headers: Mapping[str, str] | None = None,
+    proxy: str | None = None,
+    timeout: float = 30.0,
+    source_user_agent: str = "",
+    client_profile: str | None = None,
+    verify_ssl: bool | None = None,
+    use_system_dns: bool | None = None,
+    should_stop: Callable[[], bool] | None = None,
+    initial_url: str = "",
+    cookie_records: Sequence[Mapping[str, Any]] | None = None,
+    allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
+) -> tuple[int, dict[str, str]]:
+    """
+    Stream response body chunks via `wreq` async client with adaptive anti-bot escalation,
+    HTTP/2 trailer filtering, and origin-isolated redirects.
+    """
+    opts = resolve_client_options(
+        url=url,
+        headers=headers,
+        client_profile=client_profile,
+        source_user_agent=source_user_agent,
+        verify_ssl=verify_ssl,
+        use_system_dns=use_system_dns,
+    )
+    status, hdr_dict, cf, final_url = await _wreq_stream_once(
+        url,
+        on_chunk,
+        opts,
+        proxy=proxy,
+        timeout=timeout,
+        should_stop=should_stop,
+        initial_url=initial_url,
+        cookie_records=cookie_records,
+        allowed_auth_origins=allowed_auth_origins,
+    )
+    if status == 416 or (status < 400 and not cf):
+        return status, hdr_dict
+
+    is_ab = status in ANTIBOT_STATUS_CODES or cf
+    if is_ab and _should_escalate_antibot(opts, client_profile):
+        for alt_prof in _escalation_profiles(str(opts.get("profile") or "")):
+            try:
+                alt_opts = _options_for_profile(alt_prof, url, headers, opts)
+                s2, h2, cf2, u2 = await _wreq_stream_once(
+                    url,
+                    on_chunk,
+                    alt_opts,
+                    proxy=proxy,
+                    timeout=timeout,
+                    should_stop=should_stop,
+                    initial_url=initial_url,
+                    cookie_records=cookie_records,
+                    allowed_auth_origins=allowed_auth_origins,
+                )
+                if s2 == 416 or (s2 < 400 and not cf2):
+                    return s2, h2
+                status, hdr_dict, cf, final_url = s2, h2, (cf or cf2), u2
+            except Exception:
+                continue
+
+        if CURL_CFFI_AVAILABLE:
+            for c_target in ("chrome124", "safari17_0", "firefox133"):
+                try:
+                    clean_hdrs = prepare_request_headers(
+                        headers, emulation=True, keep_caller_ua=False
+                    )
+                    s3, h3, body3, u3 = await _curl_cffi_send_with_safe_redirects(
+                        "GET",
+                        url,
+                        clean_hdrs,
+                        impersonate=c_target,
+                        proxy=proxy,
+                        verify_ssl=opts["verify_ssl"],
+                        timeout=timeout,
+                        initial_url=initial_url,
+                        cookie_records=cookie_records,
+                        allowed_auth_origins=allowed_auth_origins,
+                    )
+                    ab3, ab_cf3 = is_antibot_response(s3, h3, body3)
+                    if s3 == 416 or (s3 < 400 and not ab3):
+                        if body3:
+                            await on_chunk(body3)
+                        return s3, h3
+                    status, hdr_dict, cf, final_url = s3, h3, (cf or ab_cf3), u3
+                except Exception:
+                    continue
+
+    raise WreqPermanentError(
+        f"HTTP {status} downloading {final_url}" + (" (cf-mitigated)" if cf else ""),
+        status=status,
+        cf_mitigated=cf,
+    )
 
 
 def _filename_from_probe_headers(final_url: str, hdr_dict: dict[str, str]) -> str:
@@ -864,31 +1171,16 @@ def _parse_wreq_probe(resp, final_url: str) -> dict:
     }
 
 
-async def wreq_probe(
+async def _wreq_probe_once(
     url: str,
-    headers: Mapping[str, str] | None = None,
+    opts: Mapping[str, Any],
+    *,
     proxy: str | None = None,
     timeout: float = 20.0,
-    source_user_agent: str = "",
-    client_profile: str | None = None,
-    verify_ssl: bool | None = None,
-    use_system_dns: bool | None = None,
     initial_url: str = "",
     cookie_records: Sequence[Mapping[str, Any]] | None = None,
     allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
 ) -> dict:
-    """
-    Probe URL metadata using Ghost-Downloader-3's Range bytes=1-1 -> bytes=0-0 strategy
-    (with HEAD fallback and origin-isolated redirect handling).
-    """
-    opts = resolve_client_options(
-        url=url,
-        headers=headers,
-        client_profile=client_profile,
-        source_user_agent=source_user_agent,
-        verify_ssl=verify_ssl,
-        use_system_dns=use_system_dns,
-    )
     client = build_async_client(
         proxy=proxy,
         timeout=timeout,
@@ -1035,6 +1327,113 @@ async def wreq_probe(
             resp2.close()
     finally:
         client.close()
+
+
+async def wreq_probe(
+    url: str,
+    headers: Mapping[str, str] | None = None,
+    proxy: str | None = None,
+    timeout: float = 20.0,
+    source_user_agent: str = "",
+    client_profile: str | None = None,
+    verify_ssl: bool | None = None,
+    use_system_dns: bool | None = None,
+    initial_url: str = "",
+    cookie_records: Sequence[Mapping[str, Any]] | None = None,
+    allowed_auth_origins: Iterable[tuple[str, str, int]] | None = None,
+) -> dict:
+    """
+    Probe URL metadata using Range bytes=1-1 -> bytes=0-0 -> HEAD strategy
+    with adaptive anti-bot impersonation escalation and curl_cffi fallback.
+    """
+    opts = resolve_client_options(
+        url=url,
+        headers=headers,
+        client_profile=client_profile,
+        source_user_agent=source_user_agent,
+        verify_ssl=verify_ssl,
+        use_system_dns=use_system_dns,
+    )
+    try:
+        return await _wreq_probe_once(
+            url,
+            opts,
+            proxy=proxy,
+            timeout=timeout,
+            initial_url=initial_url,
+            cookie_records=cookie_records,
+            allowed_auth_origins=allowed_auth_origins,
+        )
+    except WreqPermanentError as first_err:
+        is_ab = first_err.status in ANTIBOT_STATUS_CODES or first_err.cf_mitigated
+        if not (is_ab and _should_escalate_antibot(opts, client_profile)):
+            raise
+
+        last_err: WreqPermanentError = first_err
+        for alt_prof in _escalation_profiles(str(opts.get("profile") or "")):
+            try:
+                alt_opts = _options_for_profile(alt_prof, url, headers, opts)
+                return await _wreq_probe_once(
+                    url,
+                    alt_opts,
+                    proxy=proxy,
+                    timeout=timeout,
+                    initial_url=initial_url,
+                    cookie_records=cookie_records,
+                    allowed_auth_origins=allowed_auth_origins,
+                )
+            except WreqPermanentError as alt_err:
+                last_err = WreqPermanentError(
+                    str(alt_err),
+                    status=alt_err.status,
+                    cf_mitigated=bool(last_err.cf_mitigated or alt_err.cf_mitigated),
+                )
+            except Exception:
+                continue
+
+        if CURL_CFFI_AVAILABLE:
+            for c_target in ("chrome124", "safari17_0", "firefox133"):
+                try:
+                    clean_hdrs = prepare_request_headers(
+                        headers, emulation=True, keep_caller_ua=False
+                    )
+                    probe_hdrs = {**clean_hdrs, "Range": "bytes=0-0", "Accept-Encoding": "identity"}
+                    s3, h3, _b3, u3 = await _curl_cffi_send_with_safe_redirects(
+                        "GET",
+                        url,
+                        probe_hdrs,
+                        impersonate=c_target,
+                        proxy=proxy,
+                        verify_ssl=opts["verify_ssl"],
+                        timeout=timeout,
+                        initial_url=initial_url,
+                        cookie_records=cookie_records,
+                        allowed_auth_origins=allowed_auth_origins,
+                    )
+                    lower_hdrs = {k.lower(): v for k, v in h3.items()}
+                    if s3 < 400 and not is_antibot_response(s3, h3, _b3)[0]:
+                        filename = sanitize_filename(_filename_from_probe_headers(u3, h3))
+                        cr = lower_hdrs.get("content-range", "")
+                        crm = re.search(r"/(\d+)$", cr)
+                        size = (
+                            int(crm.group(1))
+                            if crm
+                            else int(lower_hdrs.get("content-length", "0") or 0)
+                        )
+                        ar = lower_hdrs.get("accept-ranges", "")
+                        resumable = s3 == 206 or "bytes" in ar.lower()
+                        return {
+                            "size": size,
+                            "filename": filename,
+                            "resumable": resumable,
+                            "content_type": lower_hdrs.get("content-type", ""),
+                            "url": u3,
+                            "accepts_ranges": s3 in (200, 206) and resumable,
+                        }
+                except Exception:
+                    continue
+
+        raise last_err
 
 
 def wreq_fetch_text_sync(
@@ -1465,6 +1864,30 @@ def _build_ytdlp_wreq_handler_class():
             response = WreqResponseAdapter(wreq_response)
             if target is not None:
                 response.extensions["impersonate"] = target
+
+            if (
+                response.status in ANTIBOT_STATUS_CODES or _has_cf_mitigated(wreq_response.headers)
+            ) and target is None:
+                for alt_prof in ("chrome", "firefox", "safari"):
+                    alt_emul = to_emulation(alt_prof, "")
+                    if alt_emul is None:
+                        continue
+                    try:
+                        alt_headers = prepare_request_headers(
+                            headers, emulation=alt_emul, keep_caller_ua=False
+                        )
+                        alt_kwargs = dict(req_kwargs)
+                        alt_kwargs["headers"] = _header_map_from_dict(alt_headers)
+                        alt_kwargs["emulation"] = alt_emul
+                        alt_wreq = client.request(method_enum, request.url, **alt_kwargs)
+                        alt_resp = WreqResponseAdapter(alt_wreq)
+                        if 200 <= alt_resp.status < 300:
+                            response.close()
+                            response = alt_resp
+                            break
+                        alt_resp.close()
+                    except Exception:
+                        continue
 
             if cookiejar is not None:
                 try:

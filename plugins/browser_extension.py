@@ -556,7 +556,7 @@ class ExtensionIPCHandler:
             )
 
             if msg_type == "GET_QUALITIES":
-                response = await self._handle_get_qualities(message.get("url"))
+                response = await self._handle_get_qualities(message)
                 await self._send_response(writer, response)
                 return
 
@@ -955,6 +955,50 @@ class ExtensionIPCHandler:
                 except (TypeError, ValueError):
                     total_size = 0
 
+                raw_subtitles = message.get("subtitles")
+                normalized_subtitles: list[dict[str, Any]] = []
+                if isinstance(raw_subtitles, list):
+                    for s in raw_subtitles:
+                        if isinstance(s, dict) and s.get("url"):
+                            s_url = str(s["url"]).strip()
+                            if s_url.lower().startswith(("http://", "https://")):
+                                normalized_subtitles.append(
+                                    {
+                                        "lang": str(s.get("lang") or "und"),
+                                        "label": str(
+                                            s.get("label") or s.get("lang") or "Subtitles"
+                                        ),
+                                        "url": s_url,
+                                        "format": str(
+                                            s.get("format") or s.get("ext") or "vtt"
+                                        ).lower(),
+                                        "auto": bool(s.get("auto", False)),
+                                    }
+                                )
+                cached_stream_entry = self.detected_streams.get(manifest_url or url)
+                if isinstance(cached_stream_entry, dict):
+                    c_info = cached_stream_entry.get("info")
+                    if isinstance(c_info, dict) and isinstance(c_info.get("subtitles"), list):
+                        existing_sub_urls = {sub["url"] for sub in normalized_subtitles}
+                        for cs in c_info["subtitles"]:
+                            if (
+                                isinstance(cs, dict)
+                                and cs.get("url")
+                                and cs["url"] not in existing_sub_urls
+                            ):
+                                normalized_subtitles.append(cs)
+                                existing_sub_urls.add(cs["url"])
+
+                raw_sub_langs = message.get("subtitleLangs") or message.get("subtitle_langs")
+                subtitle_langs = (
+                    [str(x).strip() for x in raw_sub_langs if str(x).strip()]
+                    if isinstance(raw_sub_langs, list)
+                    else []
+                )
+                embed_subtitles = bool(
+                    message.get("embedSubtitles", message.get("embed_subtitles", False))
+                )
+
                 download_info = {
                     "url": url,
                     "filename": filename,
@@ -977,13 +1021,19 @@ class ExtensionIPCHandler:
                     "content_type": content_type,
                     "priority": priority,
                     "use_ytdlp": use_ytdlp,
-                    "selected_quality": message.get("selectedQuality") or "",
+                    "selected_quality": message.get("selectedQuality")
+                    or message.get("selected_quality")
+                    or "",
                     "selected_format_id": message.get("selectedFormatId")
                     or message.get("formatId")
+                    or message.get("selected_format_id")
                     or "",
                     "stream_manifest_url": manifest_url,
                     "page_title": message.get("pageTitle") or "",
                     "magnet_meta": magnet_meta,
+                    "subtitles": normalized_subtitles,
+                    "subtitle_langs": subtitle_langs,
+                    "embed_subtitles": embed_subtitles,
                 }
 
                 if hls_info:
@@ -1035,6 +1085,11 @@ class ExtensionIPCHandler:
                         )
                         task.source_user_agent = source_user_agent
                         task.cookie_records = structured_cookies
+                        task.selected_format_id = download_info["selected_format_id"]
+                        task.embed_subtitles = embed_subtitles
+                        task.subtitle_langs = subtitle_langs
+                        if hasattr(task, "subtitles"):
+                            task.subtitles = normalized_subtitles
                         await self.queue_manager.add(task)
                         log.info(
                             f"Download added from browser (no dialog): {redact_url(url)} -> {filename} (priority: {priority})"
@@ -1081,10 +1136,83 @@ class ExtensionIPCHandler:
         except Exception as e:
             log.error(f"Error sending response to extension: {e}")
 
-    async def _handle_get_qualities(self, url: str) -> dict:
-        """Return available stream qualities for a URL."""
+    @staticmethod
+    def _build_probe_headers(
+        url: str, message: dict | None = None
+    ) -> tuple[dict[str, str], str, str]:
+        """Build origin-scoped request headers + cookie string + UA for extension probing."""
+        if not isinstance(message, dict) or not url:
+            return {}, "", ""
+        headers: dict[str, str] = {}
+        referrer = str(message.get("referrer") or message.get("pageUrl") or "")
+        if referrer:
+            headers["Referer"] = referrer
+        raw_cookies = message.get("cookies")
+        structured = (
+            [dict(c) for c in raw_cookies if isinstance(c, dict) and c.get("name")]
+            if isinstance(raw_cookies, list)
+            else []
+        )
+        cookie_string = ""
+        if structured and url.lower().startswith(("http://", "https://")):
+            scoped = select_cookies_for_url(structured, url)
+            cookie_string = format_cookie_header(scoped, url)
+        elif message.get("cookieString"):
+            cookie_string = str(message.get("cookieString") or "")
+        if cookie_string:
+            headers["Cookie"] = cookie_string
+        req_headers = sanitize_outbound_headers(message.get("requestHeaders", {}))
+        for k, v in req_headers.items():
+            kl = k.lower()
+            if kl == "cookie" and cookie_string:
+                continue
+            if kl not in {hk.lower() for hk in headers}:
+                headers[k] = v
+        ua = str(
+            headers.get("User-Agent") or headers.get("user-agent") or message.get("userAgent") or ""
+        )
+        return headers, cookie_string, ua
+
+    async def _fetch_text_for_probe(
+        self, url: str, headers: dict[str, str] | None = None, user_agent: str = ""
+    ) -> str:
+        """Fetch manifest/text preferring wreq impersonation with aiohttp fallback."""
+        try:
+            from plugins.wreq_client import WREQ_AVAILABLE, wreq_fetch_text
+
+            if WREQ_AVAILABLE:
+                return await wreq_fetch_text(
+                    url,
+                    headers=headers or None,
+                    timeout=5.0,
+                    user_agent=user_agent,
+                )
+        except Exception as exc:
+            log.debug(f"wreq manifest probe fallback for {redact_url(url)}: {exc}")
+        try:
+            import aiohttp
+
+            timeout = aiohttp.ClientTimeout(total=5)
+            async with aiohttp.ClientSession(timeout=timeout) as session:
+                async with session.get(url, headers=headers or None) as resp:
+                    if resp.status != 200:
+                        return ""
+                    return await resp.text()
+        except Exception as exc:
+            log.debug(f"aiohttp manifest probe failed for {redact_url(url)}: {exc}")
+            return ""
+
+    async def _handle_get_qualities(self, url_or_msg: Any) -> dict:
+        """Return available stream qualities and subtitle tracks for a URL or IPC message."""
+        msg = url_or_msg if isinstance(url_or_msg, dict) else {}
+        url = str(
+            msg.get("url") or (url_or_msg if isinstance(url_or_msg, str) else "") or ""
+        ).strip()
+        page_url = str(msg.get("pageUrl") or "").strip()
+        if not url and page_url:
+            url = page_url
         if not url:
-            return {"qualities": []}
+            return {"qualities": [], "subtitles": []}
 
         cached = self.detected_streams.get(url)
         if isinstance(cached, dict) and not cached.get("info") and cached.get("manifest_url"):
@@ -1093,6 +1221,7 @@ class ExtensionIPCHandler:
         if isinstance(cached, dict):
             info = cached.get("info") or {}
             stream_type = cached.get("type")
+            cached_subs = info.get("subtitles", []) if isinstance(info, dict) else []
 
             if stream_type == "hls" and isinstance(info, dict) and info.get("variants"):
                 qualities = []
@@ -1110,7 +1239,7 @@ class ExtensionIPCHandler:
                             "totalDuration": v.get("totalDuration"),
                         }
                     )
-                return {"qualities": qualities, "url": url}
+                return {"qualities": qualities, "subtitles": cached_subs, "url": url}
 
             elif stream_type == "dash" and isinstance(info, dict) and info.get("variants"):
                 qualities = []
@@ -1127,7 +1256,7 @@ class ExtensionIPCHandler:
                             "lang": v.get("lang", ""),
                         }
                     )
-                return {"qualities": qualities, "url": url}
+                return {"qualities": qualities, "subtitles": cached_subs, "url": url}
 
             elif stream_type == "adaptive" and isinstance(info, dict) and info.get("qualities"):
                 qualities = []
@@ -1137,22 +1266,94 @@ class ExtensionIPCHandler:
                             "url": url,
                             "resolution": q.get("resolution"),
                             "label": q.get("label"),
+                            "formatId": q.get("formatId") or q.get("itag") or "",
                             "itag": q.get("itag"),
-                            "fps": "N/A",
-                            "codec": "H.264+AAC",
-                            "type": "YouTube",
+                            "fps": q.get("fps", "N/A"),
+                            "codec": q.get("codec", "H.264+AAC"),
+                            "size": q.get("size", 0),
+                            "type": q.get("type", "Stream"),
                         }
                     )
-                return {"qualities": qualities, "url": url}
+                return {
+                    "qualities": qualities,
+                    "subtitles": cached_subs,
+                    "url": url,
+                    "title": info.get("title", ""),
+                }
 
-        if ".m3u8" in url.lower() and url.lower().startswith(("http://", "https://")):
-            probed = await self._probe_hls_qualities(url)
-            if probed:
+        probe_headers, cookie_str, src_ua = self._build_probe_headers(url, msg)
+        url_lower = url.lower()
+
+        if ".m3u8" in url_lower and url_lower.startswith(("http://", "https://")):
+            probed, subs = await self._probe_hls_details(
+                url, headers=probe_headers, user_agent=src_ua
+            )
+            if probed or subs:
                 self.detected_streams[url] = {
                     "type": "hls",
-                    "info": {"url": url, "type": "master", "variants": probed},
+                    "info": {"url": url, "type": "master", "variants": probed, "subtitles": subs},
                 }
-                return {"qualities": probed, "url": url}
+                return {"qualities": probed, "subtitles": subs, "url": url}
+
+        if ".mpd" in url_lower and url_lower.startswith(("http://", "https://")):
+            probed_dash, dash_subs = await self._probe_dash_details(
+                url, headers=probe_headers, user_agent=src_ua
+            )
+            if probed_dash or dash_subs:
+                self.detected_streams[url] = {
+                    "type": "dash",
+                    "info": {
+                        "url": url,
+                        "type": "dash",
+                        "variants": probed_dash,
+                        "subtitles": dash_subs,
+                    },
+                }
+                return {"qualities": probed_dash, "subtitles": dash_subs, "url": url}
+
+        # Live yt-dlp / multi-format probe for streaming pages or non-binary HTTP URLs
+        binary_exts = (
+            ".zip",
+            ".tar",
+            ".gz",
+            ".bz2",
+            ".xz",
+            ".7z",
+            ".rar",
+            ".iso",
+            ".exe",
+            ".msi",
+            ".dmg",
+            ".apk",
+            ".pdf",
+            ".bin",
+            ".torrent",
+        )
+        path_lower = url_lower.split("?", 1)[0]
+        if url_lower.startswith(("http://", "https://")) and not path_lower.endswith(binary_exts):
+            ytdlp_probe = await self._probe_ytdlp_qualities(
+                url,
+                headers=probe_headers,
+                cookie_string=cookie_str,
+                user_agent=src_ua,
+                referrer=str(msg.get("referrer") or page_url or ""),
+            )
+            if ytdlp_probe and (ytdlp_probe["qualities"] or ytdlp_probe["subtitles"]):
+                self.detected_streams[url] = {
+                    "type": "adaptive",
+                    "info": {
+                        "url": url,
+                        "title": ytdlp_probe["title"],
+                        "qualities": ytdlp_probe["qualities"],
+                        "subtitles": ytdlp_probe["subtitles"],
+                    },
+                }
+                return {
+                    "qualities": ytdlp_probe["qualities"],
+                    "subtitles": ytdlp_probe["subtitles"],
+                    "title": ytdlp_probe["title"],
+                    "url": url,
+                }
 
         return {
             "qualities": [
@@ -1163,65 +1364,264 @@ class ExtensionIPCHandler:
                     "type": "Direct Download",
                 }
             ],
+            "subtitles": [],
             "url": url,
         }
 
-    async def _probe_hls_qualities(self, url: str) -> list:
-        """Fetch and parse an HLS playlist on demand using m3u8."""
+    async def _probe_ytdlp_qualities(
+        self,
+        url: str,
+        *,
+        headers: dict[str, str] | None = None,
+        cookie_string: str = "",
+        user_agent: str = "",
+        referrer: str = "",
+    ) -> dict[str, Any] | None:
+        """Probe full formats & subtitle tracks via YtDlpPlugin under a bounded timeout."""
         try:
-            import re
-            import aiohttp
-            import m3u8
+            from plugins.yt_dlp_plugin import YtDlpPlugin
 
-            timeout = aiohttp.ClientTimeout(total=5)
-            async with aiohttp.ClientSession(timeout=timeout) as session:
-                async with session.get(url) as resp:
-                    if resp.status != 200:
-                        return []
-                    text = await resp.text()
-            playlist = m3u8.loads(text, uri=url)
-            if not playlist.is_variant or not playlist.playlists:
-                return []
-
-            qualities = []
-            for pl in playlist.playlists:
-                si = pl.stream_info
-                res = ""
-                if si and si.resolution:
-                    w, h = si.resolution
-                    val = w if h > w else h
-                    res = f"{val}p"
-                if not res:
-                    m = re.search(
-                        r"(?:^|[\/_\-=.?])(4320|2160|1440|1080|720|540|480|360|240|144)p?(?:[\/_\-=.?&#]|$)",
-                        pl.uri or "",
-                        re.IGNORECASE,
+            plugin = YtDlpPlugin()
+            if not plugin.can_handle(url):
+                return None
+            ctx = PluginContext.from_settings()
+            ctx.source_user_agent = user_agent or ctx.source_user_agent
+            if cookie_string:
+                ctx.user_cookie = cookie_string
+            ctx.extra = {
+                **(ctx.extra or {}),
+                "headers": dict(headers or {}),
+                "referrer": referrer,
+            }
+            probed = await asyncio.wait_for(plugin.probe_media_info(url, ctx), timeout=5.5)
+            qualities: list[dict[str, Any]] = []
+            for fmt in probed.get("formats") or []:
+                res = (
+                    f"{fmt.height}p" if fmt.height else ("audio" if fmt.is_audio_only else "Source")
+                )
+                codec_parts = [p for p in (fmt.vcodec, fmt.acodec) if p and p != "none"]
+                codec_str = "+".join(codec_parts) if codec_parts else "Unknown"
+                ftype = (
+                    "HLS"
+                    if fmt.is_hls
+                    else (
+                        "DASH"
+                        if fmt.is_dash
+                        else ("Audio" if fmt.is_audio_only else fmt.ext.upper())
                     )
-                    if m:
-                        res = f"{m.group(1)}p"
-                bw = int(si.bandwidth or 0) if si else 0
-                bw_mbps = f"{bw / 1_000_000:.2f}" if bw else None
-                fps = str(round(si.frame_rate)) if si and si.frame_rate else "N/A"
+                )
                 qualities.append(
                     {
-                        "url": pl.absolute_uri or pl.uri,
-                        "manifestUrl": url,
-                        "resolution": res or "Source",
-                        "bandwidthMbps": bw_mbps,
-                        "label": res or (f"{bw_mbps} Mbps" if bw_mbps else "Source"),
-                        "codec": (si.codecs if si and si.codecs else "Unknown"),
-                        "fps": fps,
-                        "type": "HLS",
+                        "url": url,
+                        "manifestUrl": fmt.manifest_url or url,
+                        "formatId": fmt.format_id,
+                        "resolution": res,
+                        "label": fmt.label,
+                        "codec": codec_str,
+                        "fps": str(round(fmt.fps)) if fmt.fps else "N/A",
+                        "size": int(fmt.filesize or 0),
+                        "bandwidthMbps": (
+                            f"{fmt.bandwidth_bps / 1_000_000:.2f}" if fmt.bandwidth_bps else None
+                        ),
+                        "type": ftype,
+                        "ext": fmt.ext,
+                        "isAudioOnly": bool(fmt.is_audio_only),
+                        "isVideoOnly": bool(fmt.is_video_only),
                     }
                 )
+            return {
+                "title": probed.get("title") or "",
+                "qualities": qualities,
+                "subtitles": probed.get("subtitles") or [],
+            }
+        except Exception as exc:
+            log.debug(f"On-demand yt-dlp quality probe failed for {redact_url(url)}: {exc}")
+            return None
+
+    async def _probe_hls_details(
+        self, url: str, *, headers: dict[str, str] | None = None, user_agent: str = ""
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Fetch and parse an HLS master playlist for video variants + subtitle tracks."""
+        try:
+            import re
+            from urllib.parse import urljoin
+            import m3u8
+
+            text = await self._fetch_text_for_probe(url, headers=headers, user_agent=user_agent)
+            if not text:
+                return [], []
+            playlist = m3u8.loads(text, uri=url)
+
+            subtitles: list[dict[str, Any]] = []
+            seen_subs: set[str] = set()
+            for media in getattr(playlist, "media", []) or []:
+                mtype = str(getattr(media, "type", "") or "").upper()
+                if mtype not in ("SUBTITLES", "CLOSED-CAPTIONS"):
+                    continue
+                sub_uri = str(getattr(media, "uri", "") or "").strip()
+                if not sub_uri:
+                    continue
+                abs_sub = sub_uri if sub_uri.startswith("http") else urljoin(url, sub_uri)
+                if abs_sub in seen_subs:
+                    continue
+                seen_subs.add(abs_sub)
+                lang = str(getattr(media, "language", "") or "und")
+                label = str(getattr(media, "name", "") or lang)
+                subtitles.append(
+                    {
+                        "lang": lang,
+                        "label": label,
+                        "url": abs_sub,
+                        "format": "vtt" if ".vtt" in abs_sub.lower() else "hls",
+                        "auto": False,
+                    }
+                )
+
+            qualities: list[dict[str, Any]] = []
+            if playlist.is_variant and playlist.playlists:
+                for pl in playlist.playlists:
+                    si = pl.stream_info
+                    res = ""
+                    if si and si.resolution:
+                        w, h = si.resolution
+                        val = w if h > w else h
+                        res = f"{val}p"
+                    if not res:
+                        m = re.search(
+                            r"(?:^|[\/_\-=.?])(4320|2160|1440|1080|720|540|480|360|240|144)p?(?:[\/_\-=.?&#]|$)",
+                            pl.uri or "",
+                            re.IGNORECASE,
+                        )
+                        if m:
+                            res = f"{m.group(1)}p"
+                    bw = int(si.bandwidth or 0) if si else 0
+                    bw_mbps = f"{bw / 1_000_000:.2f}" if bw else None
+                    fps = str(round(si.frame_rate)) if si and si.frame_rate else "N/A"
+                    qualities.append(
+                        {
+                            "url": pl.absolute_uri or urljoin(url, pl.uri or ""),
+                            "manifestUrl": url,
+                            "resolution": res or "Source",
+                            "bandwidthMbps": bw_mbps,
+                            "label": res or (f"{bw_mbps} Mbps" if bw_mbps else "Source"),
+                            "codec": (si.codecs if si and si.codecs else "Unknown"),
+                            "fps": fps,
+                            "type": "HLS",
+                        }
+                    )
+                qualities.sort(
+                    key=lambda q: int(str(q.get("resolution", "0")).rstrip("p") or 0),
+                    reverse=True,
+                )
+            return qualities, subtitles
+        except Exception as e:
+            log.debug(f"On-demand HLS quality probe failed for {redact_url(url)}: {e}")
+            return [], []
+
+    async def _probe_hls_qualities(self, url: str) -> list:
+        """Backward-compatible wrapper returning HLS variants list."""
+        qualities, _subs = await self._probe_hls_details(url)
+        return qualities
+
+    async def _probe_dash_details(
+        self, url: str, *, headers: dict[str, str] | None = None, user_agent: str = ""
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        """Fetch and parse a DASH MPD manifest for video/audio variants + subtitle tracks."""
+        try:
+            import xml.etree.ElementTree as ET
+            from urllib.parse import urljoin
+
+            text = await self._fetch_text_for_probe(url, headers=headers, user_agent=user_agent)
+            if not text:
+                return [], []
+            root = ET.fromstring(text)
+            qualities: list[dict[str, Any]] = []
+            subtitles: list[dict[str, Any]] = []
+            seen_subs: set[str] = set()
+
+            for elem in root.iter():
+                if not elem.tag.endswith("AdaptationSet"):
+                    continue
+                mime = (elem.get("mimeType") or "").lower()
+                ctype = (elem.get("contentType") or "").lower()
+                lang = elem.get("lang") or "und"
+                is_sub = (
+                    ctype == "text"
+                    or "vtt" in mime
+                    or "ttml" in mime
+                    or "srt" in mime
+                    or mime.startswith("text/")
+                )
+                for rep in elem:
+                    if not rep.tag.endswith("Representation"):
+                        continue
+                    rep_mime = (rep.get("mimeType") or mime).lower()
+                    bw = int(rep.get("bandwidth") or 0)
+                    bw_mbps = f"{bw / 1_000_000:.2f}" if bw else None
+                    base_url_el = next(
+                        (c for c in rep if c.tag.endswith("BaseURL") and c.text), None
+                    )
+                    rep_url = (
+                        urljoin(url, (base_url_el.text or "").strip())
+                        if base_url_el is not None
+                        else url
+                    )
+
+                    if is_sub or "vtt" in rep_mime or "ttml" in rep_mime:
+                        if rep_url not in seen_subs and base_url_el is not None:
+                            seen_subs.add(rep_url)
+                            fmt = (
+                                "ttml"
+                                if "ttml" in rep_mime
+                                else ("srt" if "srt" in rep_mime else "vtt")
+                            )
+                            subtitles.append(
+                                {
+                                    "lang": lang,
+                                    "label": rep.get("id") or lang,
+                                    "url": rep_url,
+                                    "format": fmt,
+                                    "auto": False,
+                                }
+                            )
+                        continue
+
+                    w = int(rep.get("width") or 0)
+                    h = int(rep.get("height") or 0)
+                    is_audio = ctype == "audio" or "audio" in rep_mime
+                    res = f"{h}p" if h else ("audio" if is_audio else "Source")
+                    label = (
+                        res
+                        if h
+                        else (
+                            f"Audio ({lang})"
+                            if is_audio
+                            else (f"{bw_mbps} Mbps" if bw_mbps else "DASH")
+                        )
+                    )
+                    qualities.append(
+                        {
+                            "url": url,
+                            "manifestUrl": url,
+                            "formatId": rep.get("id") or "",
+                            "resolution": res,
+                            "bandwidthMbps": bw_mbps,
+                            "label": label,
+                            "codec": rep.get("codecs") or "Unknown",
+                            "fps": rep.get("frameRate") or "N/A",
+                            "type": "DASH Audio" if is_audio else "DASH",
+                            "isAudioOnly": is_audio,
+                            "lang": lang,
+                        }
+                    )
             qualities.sort(
                 key=lambda q: int(str(q.get("resolution", "0")).rstrip("p") or 0),
                 reverse=True,
             )
-            return qualities
+            return qualities, subtitles
         except Exception as e:
-            log.debug(f"On-demand HLS quality probe failed for {url}: {e}")
-            return []
+            log.debug(f"On-demand DASH quality probe failed for {redact_url(url)}: {e}")
+            return [], []
 
     def _handle_get_queue_status(self) -> dict:
         """Return current queue and history status."""

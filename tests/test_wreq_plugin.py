@@ -612,3 +612,183 @@ async def test_run_ytdlp_split_reextracts_expired_and_merges(local_server, tmp_p
     assert out.exists()
     assert out.read_bytes() == b"track-video-payload+track-audio-payload"
     await engine.close()
+
+
+@pytest.mark.asyncio
+async def test_wreq_antibot_adaptive_impersonation_escalation():
+    """Verify wreq_fetch_text escalates TLS/UA profile on 403/429 challenge and succeeds on fallback profile."""
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+
+    seen_uas: list[str] = []
+
+    class ChallengeHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            return
+
+        def do_GET(self):
+            ua = self.headers.get("User-Agent", "")
+            seen_uas.append(ua)
+            if "Chrome/" not in ua:
+                self.send_response(403)
+                self.send_header("cf-mitigated", "challenge")
+                self.end_headers()
+                self.wfile.write(b"cf-blocked")
+                return
+            body = b"bypassed-ok"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    srv = HTTPServer(("127.0.0.1", 0), ChallengeHandler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        host, port = srv.server_address
+        txt = await wreq_fetch_text(f"http://{host}:{port}/protected")
+        assert txt == "bypassed-ok"
+        assert len(seen_uas) >= 2
+        assert any("Chrome/" in ua for ua in seen_uas)
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+@pytest.mark.asyncio
+async def test_download_engine_subtitles_parsing_and_generic_impersonate_retry(tmp_path: Path):
+    """Verify HLS/DASH subtitle extraction and generic non-YouTube impersonate retry ladder."""
+    from core.download_engine import _parse_dash_mpd, _parse_hls_master, _parse_hls_subtitles
+
+    engine = DownloadEngine(segments=1)
+
+    hls_master = "\n".join(
+        [
+            "#EXTM3U",
+            '#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID="subs",NAME="English",LANGUAGE="en",DEFAULT=YES,URI="subs/en.m3u8"',
+            '#EXT-X-MEDIA:TYPE=CLOSED-CAPTIONS,GROUP-ID="cc",NAME="Spanish",LANGUAGE="es",URI="subs/es.vtt"',
+            "#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720",
+            "720p/index.m3u8",
+        ]
+    )
+    variants = _parse_hls_master(hls_master, "https://cdn.example.com/hls/master.m3u8")
+    subs = _parse_hls_subtitles(hls_master, "https://cdn.example.com/hls/master.m3u8")
+    assert len(variants) == 1
+    assert len(subs) == 2
+    assert subs[0]["lang"] == "en"
+    assert subs[1]["url"] == "https://cdn.example.com/hls/subs/es.vtt"
+
+    dash_mpd = """<?xml version="1.0"?>
+<MPD>
+  <Period>
+    <AdaptationSet mimeType="video/mp4">
+      <Representation id="1080" width="1920" height="1080" bandwidth="4000000">
+        <BaseURL>video_1080.mp4</BaseURL>
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet contentType="text" lang="ja" mimeType="text/vtt">
+      <Representation id="sub_ja">
+        <BaseURL>subs/ja.vtt</BaseURL>
+      </Representation>
+    </AdaptationSet>
+  </Period>
+</MPD>"""
+    dash_parsed = _parse_dash_mpd(dash_mpd, "https://cdn.example.com/dash/manifest.mpd")
+    assert len(dash_parsed["video"]) == 1
+    assert len(dash_parsed["subtitles"]) == 1
+    assert dash_parsed["subtitles"][0]["lang"] == "ja"
+    assert dash_parsed["subtitles"][0]["url"] == "https://cdn.example.com/dash/subs/ja.vtt"
+
+    task = DownloadTask(
+        id="generic_impersonate_1",
+        url="https://video.example.org/watch/123",
+        filename="clip.mp4",
+        save_path=str(tmp_path),
+    )
+    out_file = tmp_path / "clip.mp4"
+    out_file.write_bytes(b"videobytes")
+
+    calls: list[list[str] | None] = []
+
+    async def fake_exec(target_url, t, extra_args=None):
+        calls.append(extra_args)
+        if len(calls) == 1:
+            return 1, "", "ERROR: HTTP Error 403: Forbidden (Cloudflare)"
+        return 0, str(out_file), ""
+
+    with patch.object(engine, "_exec_ytdlp_url", side_effect=fake_exec):
+        await engine._run_ytdlp(task)
+
+    assert len(calls) == 2
+    assert calls[0] is None
+    assert calls[1] is not None
+    assert "--impersonate" in calls[1]
+    assert "firefox" in calls[1]
+    assert task.downloaded == 10
+    await engine.close()
+
+
+@pytest.mark.asyncio
+async def test_ytdlp_plugin_probe_media_info_extracts_formats_and_subtitles():
+    plugin = YtDlpPlugin()
+    plugin.clear_cache()
+    ctx = PluginContext()
+
+    class FakeYDL:
+        def __init__(self, opts):
+            self.opts = opts
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def extract_info(self, url, download=False):
+            return {
+                "title": "Sample Multi-Format Video",
+                "duration": 125,
+                "is_live": False,
+                "formats": [
+                    {
+                        "format_id": "v1080",
+                        "height": 1080,
+                        "width": 1920,
+                        "ext": "mp4",
+                        "vcodec": "avc1",
+                        "acodec": "none",
+                        "fps": 60,
+                        "filesize": 1024 * 1024,
+                    },
+                    {
+                        "format_id": "v720",
+                        "height": 720,
+                        "width": 1280,
+                        "ext": "mp4",
+                        "vcodec": "avc1",
+                        "acodec": "mp4a",
+                        "fps": 30,
+                    },
+                ],
+                "subtitles": {
+                    "en": [{"url": "https://cdn.example/en.vtt", "ext": "vtt", "name": "English"}],
+                },
+                "automatic_captions": {
+                    "fr": [
+                        {
+                            "url": "https://cdn.example/fr.srv3",
+                            "ext": "srv3",
+                            "name": "French (auto)",
+                        }
+                    ],
+                },
+            }
+
+    with patch("yt_dlp.YoutubeDL", FakeYDL):
+        info = await plugin.probe_media_info("https://video.example.org/watch/999", ctx)
+
+    assert info["title"] == "Sample Multi-Format Video"
+    assert info["duration"] == 125.0
+    assert len(info["formats"]) == 2
+    assert {s["lang"] for s in info["subtitles"]} == {"en", "fr"}
+    plugin.clear_cache()
