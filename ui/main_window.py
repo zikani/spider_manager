@@ -133,6 +133,7 @@ class SpiderMainWindow(QMainWindow):
     def apply_saved_preferences(self) -> None:
         self._apply_theme()
         self._sync_clipboard_monitor()
+        self._update_window_button_tooltips()
         if callable(self.rpc_sync_callback):
             try:
                 self.rpc_sync_callback()
@@ -244,9 +245,9 @@ class SpiderMainWindow(QMainWindow):
             }
         """)
         self.close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.close_btn.setToolTip("Close")
         self.close_btn.mousePressEvent = self.close_window
         controls_layout.addWidget(self.close_btn)
+        self._update_window_button_tooltips()
 
         title_bar_layout.addLayout(controls_layout)
 
@@ -299,6 +300,8 @@ class SpiderMainWindow(QMainWindow):
 
     def _apply_theme(self):
         apply_theme_to_window(self)
+        if hasattr(self, "download_table"):
+            self.download_table.apply_theme()
         if hasattr(self, "category_panel"):
             self.category_panel.apply_theme()
         if hasattr(self, "speed_graph"):
@@ -352,7 +355,7 @@ class SpiderMainWindow(QMainWindow):
 
         act_quit = QAction(icons.get_icon(Icons.STOP), "Quit", self)
         act_quit.setShortcut("Ctrl+Q")
-        act_quit.triggered.connect(self.close)
+        act_quit.triggered.connect(self._force_quit_from_tray)
         file_menu.addAction(act_quit)
 
         edit_menu = self._menu_bar.addMenu("Edit")
@@ -2377,20 +2380,36 @@ class SpiderMainWindow(QMainWindow):
             self._drag_pos = event.globalPosition().toPoint()
             event.accept()
 
+    def _update_window_button_tooltips(self) -> None:
+        if hasattr(self, "minimize_btn"):
+            self.minimize_btn.setToolTip(
+                "Minimize to Tray" if app_settings.get_minimize_to_tray() else "Minimize"
+            )
+        if hasattr(self, "close_btn"):
+            self.close_btn.setToolTip(
+                "Close to Tray" if app_settings.get_close_to_tray() else "Close"
+            )
+
+    def _ensure_tray_visible(self) -> bool:
+        tray_mgr = getattr(self, "tray_manager", None)
+        tray_icon = getattr(tray_mgr, "tray_icon", None)
+        if tray_icon is None:
+            return False
+        try:
+            if not tray_icon.isVisible():
+                tray_icon.show()
+            return True
+        except Exception:
+            return False
+
     def closeEvent(self, event):
-        from PyQt6.QtWidgets import QApplication, QSystemTrayIcon
+        from PyQt6.QtWidgets import QApplication
 
         active_downloads = len(self._queue._active)
-        tray_available = False
-        try:
-            tray_available = (
-                QSystemTrayIcon.isSystemTrayAvailable() and self.tray_manager.tray_icon.isVisible()
-            )
-        except Exception:
-            tray_available = False
+        tray_ready = self._ensure_tray_visible()
 
         if not self._force_quit and (
-            active_downloads > 0 or (app_settings.get_close_to_tray() and tray_available)
+            active_downloads > 0 or (app_settings.get_close_to_tray() and tray_ready)
         ):
             self.hide()
             event.ignore()
@@ -2403,20 +2422,28 @@ class SpiderMainWindow(QMainWindow):
             app.quit()
 
     def minimize_window(self, event):
-        from PyQt6.QtWidgets import QSystemTrayIcon
-
-        try:
-            tray_available = (
-                QSystemTrayIcon.isSystemTrayAvailable() and self.tray_manager.tray_icon.isVisible()
-            )
-        except Exception:
-            tray_available = False
-        if app_settings.get_minimize_to_tray() and tray_available:
+        if (
+            event is not None
+            and hasattr(event, "button")
+            and event.button() != Qt.MouseButton.LeftButton
+        ):
+            return
+        if event is not None and hasattr(event, "accept"):
+            event.accept()
+        if app_settings.get_minimize_to_tray() and self._ensure_tray_visible():
             self.hide()
         else:
             self.showMinimized()
 
     def toggle_maximize(self, event):
+        if (
+            event is not None
+            and hasattr(event, "button")
+            and event.button() != Qt.MouseButton.LeftButton
+        ):
+            return
+        if event is not None and hasattr(event, "accept"):
+            event.accept()
         if self.isMaximized():
             self.showNormal()
         else:
@@ -2424,23 +2451,26 @@ class SpiderMainWindow(QMainWindow):
         self._update_window_state()
 
     def close_window(self, event):
+        if (
+            event is not None
+            and hasattr(event, "button")
+            and event.button() != Qt.MouseButton.LeftButton
+        ):
+            return
+        if event is not None and hasattr(event, "accept"):
+            event.accept()
         self.close()
 
     def changeEvent(self, event):
         """Handle window state changes."""
         if event.type() == QEvent.Type.WindowStateChange:
             self._update_window_state()
-            if self.isMinimized() and app_settings.get_minimize_to_tray():
-                from PyQt6.QtWidgets import QSystemTrayIcon
-
-                try:
-                    if (
-                        QSystemTrayIcon.isSystemTrayAvailable()
-                        and self.tray_manager.tray_icon.isVisible()
-                    ):
-                        QTimer.singleShot(0, self.hide)
-                except Exception:
-                    pass
+            if (
+                self.isMinimized()
+                and app_settings.get_minimize_to_tray()
+                and self._ensure_tray_visible()
+            ):
+                QTimer.singleShot(0, self.hide)
         super().changeEvent(event)
 
     def show_about(self):

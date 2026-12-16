@@ -154,18 +154,38 @@ def test_sync_startup_registration_wrapper(tmp_path, monkeypatch):
 
 
 def test_main_window_tray_minimize_and_close_behavior(qt_app, isolated_qsettings, monkeypatch):
+    from PyQt6.QtCore import Qt
+    from PyQt6.QtTest import QTest
+
     engine = DownloadEngine(segments=1)
     queue = QueueManager(engine, scheduler_allows_dispatch=lambda: False)
     bridge = DownloadBridge(queue)
     win = SpiderMainWindow(engine=engine, queue=queue, bridge=bridge)
 
-    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: True))
+    # Even when OS reports isSystemTrayAvailable() == False (e.g. Openbox/Xvfb/Wayland),
+    # close_btn and minimize_btn should still hide to tray when enabled.
+    monkeypatch.setattr(QSystemTrayIcon, "isSystemTrayAvailable", staticmethod(lambda: False))
     monkeypatch.setattr(win.tray_manager.tray_icon, "isVisible", lambda: True)
 
     app_settings.set_close_to_tray(True)
     app_settings.set_minimize_to_tray(True)
+    win.apply_saved_preferences()
+
+    assert win.close_btn.toolTip() == "Close to Tray"
+    assert win.minimize_btn.toolTip() == "Minimize to Tray"
 
     win.show()
+    qt_app.processEvents()
+    assert win.isVisible() is True
+
+    # Clicking main window close_btn closes to tray without quitting
+    QTest.mouseClick(win.close_btn, Qt.MouseButton.LeftButton)
+    qt_app.processEvents()
+    assert win.isVisible() is False
+    assert win._force_quit is False
+
+    # Restore brings window back
+    win._restore_from_tray()
     assert win.isVisible() is True
 
     # Start minimized hides window into tray cleanly
@@ -189,9 +209,21 @@ def test_main_window_tray_minimize_and_close_behavior(qt_app, isolated_qsettings
     qt_app.processEvents()
     assert win.isVisible() is False
 
-    # Force quit exits even when close_to_tray=True
+    # close_to_tray=False accepts closeEvent when idle
     win._restore_from_tray()
-    win._force_quit_from_tray()
+    app_settings.set_close_to_tray(False)
+    win.apply_saved_preferences()
+    assert win.close_btn.toolTip() == "Close"
+    close_evt_exit = QCloseEvent()
+    win.closeEvent(close_evt_exit)
+    assert close_evt_exit.isAccepted() is True
+
+    # File -> Quit forces quit even when close_to_tray=True
+    app_settings.set_close_to_tray(True)
+    win._force_quit = False
+    quit_actions = [a for a in win._menu_bar.actions()[0].menu().actions() if a.text() == "Quit"]
+    assert len(quit_actions) == 1
+    quit_actions[0].trigger()
     assert win._force_quit is True
 
 

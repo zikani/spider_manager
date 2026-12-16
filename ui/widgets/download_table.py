@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import humanize
 from PyQt6.QtCore import Qt, QAbstractTableModel, QModelIndex, pyqtSlot
-from PyQt6.QtGui import QColor, QAction
+from PyQt6.QtGui import QColor, QAction, QPalette
 from PyQt6.QtWidgets import QTableView, QHeaderView, QMenu
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
@@ -15,6 +15,7 @@ from config.constants import DownloadState
 from core.download_engine import DownloadTask
 from core.queue_manager import QueueManager
 from ui.download_bridge import DownloadBridge
+from ui.themes.theme_manager import is_dark_theme
 
 from .progress_delegate import ProgressDelegate
 
@@ -35,12 +36,12 @@ STATE_COLORS = {
     "ca": "#8b949e",
 }
 STATE_BG_COLORS = {
-    "dl": "rgba(88,166,255,0.15)",
-    "ok": "rgba(63,185,80,0.15)",
-    "ps": "rgba(210,153,34,0.15)",
-    "er": "rgba(247,129,102,0.15)",
-    "q": "rgba(139,148,158,0.15)",
-    "ca": "rgba(139,148,158,0.15)",
+    "dl": (88, 166, 255, 38),
+    "ok": (63, 185, 80, 38),
+    "ps": (210, 153, 34, 38),
+    "er": (247, 129, 102, 38),
+    "q": (139, 148, 158, 28),
+    "ca": (139, 148, 158, 28),
 }
 CAT_COLORS = {
     "Video": "#58a6ff",
@@ -53,14 +54,14 @@ CAT_COLORS = {
     "Other": "#8b949e",
 }
 CAT_BG_COLORS = {
-    "Video": "rgba(88,166,255,0.12)",
-    "Audio": "rgba(63,185,80,0.12)",
-    "Document": "rgba(210,153,34,0.12)",
-    "Image": "rgba(163,113,247,0.12)",
-    "Archive": "rgba(247,129,102,0.12)",
-    "Program": "rgba(139,148,158,0.12)",
-    "Torrents": "rgba(163,113,247,0.12)",
-    "Other": "rgba(139,148,158,0.12)",
+    "Video": (88, 166, 255, 30),
+    "Audio": (63, 185, 80, 30),
+    "Document": (210, 153, 34, 30),
+    "Image": (163, 113, 247, 30),
+    "Archive": (247, 129, 102, 30),
+    "Program": (139, 148, 158, 30),
+    "Torrents": (163, 113, 247, 30),
+    "Other": (139, 148, 158, 30),
 }
 
 
@@ -283,9 +284,11 @@ class DownloadModel(QAbstractTableModel):
                 return QColor(CAT_COLORS.get(task.category, "#8b949e"))
         if role == Qt.ItemDataRole.BackgroundRole:
             if col == 0:
-                return QColor(STATE_BG_COLORS.get(st, "transparent"))
+                rgba = STATE_BG_COLORS.get(st)
+                return QColor(*rgba) if rgba else None
             if col == 7:
-                return QColor(CAT_BG_COLORS.get(task.category, "transparent"))
+                rgba = CAT_BG_COLORS.get(task.category)
+                return QColor(*rgba) if rgba else None
         if role == Qt.ItemDataRole.TextAlignmentRole:
             return Qt.AlignmentFlag.AlignCenter
         return None
@@ -428,6 +431,39 @@ class DownloadTable(QTableView):
 
         self._folder_opening = False
         self._file_opening = False
+        self.apply_theme()
+
+    def apply_theme(self) -> None:
+        dark = is_dark_theme()
+        pal = self.palette()
+        if dark:
+            base = QColor("#0d1117")
+            alt = QColor("#12171f")
+            text = QColor("#e6edf3")
+            hi = QColor(31, 111, 235, 72)
+            hi_text = QColor("#ffffff")
+        else:
+            base = QColor("#ffffff")
+            alt = QColor("#f8fafc")
+            text = QColor("#1f2328")
+            hi = QColor(9, 105, 218, 36)
+            hi_text = QColor("#0550ae")
+        for grp in (
+            QPalette.ColorGroup.Active,
+            QPalette.ColorGroup.Inactive,
+            QPalette.ColorGroup.Disabled,
+        ):
+            pal.setColor(grp, QPalette.ColorRole.Base, base)
+            pal.setColor(grp, QPalette.ColorRole.AlternateBase, alt)
+            pal.setColor(grp, QPalette.ColorRole.Text, text)
+            pal.setColor(grp, QPalette.ColorRole.WindowText, text)
+            pal.setColor(grp, QPalette.ColorRole.Highlight, hi)
+            pal.setColor(grp, QPalette.ColorRole.HighlightedText, hi_text)
+        self.setPalette(pal)
+        vp = self.viewport()
+        if vp is not None:
+            vp.setPalette(pal)
+            vp.update()
 
     def set_parent_window(self, parent_window):
         """Set the parent window reference for dialog creation."""

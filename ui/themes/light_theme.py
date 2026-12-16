@@ -323,13 +323,34 @@ QToolButton#primaryButton:hover { background-color: #0550ae; }
 /* ── Table ────────────────────────────────────────────── */
 QTableView {
     background-color: #ffffff;
+    alternate-background-color: #f8fafc;
+    color: #1f2328;
     gridline-color: rgba(208, 215, 222, 0.7);
-    selection-background-color: rgba(9, 105, 218, 0.1);
-    selection-color: #1f2328;
+    selection-background-color: rgba(9, 105, 218, 0.14);
+    selection-color: #0550ae;
     border: none;
     outline: none;
 }
-QTableView::item { padding: 9px 12px; border-bottom: 1px solid rgba(208, 215, 222, 0.45); }
+QTableView::item {
+    padding: 9px 12px;
+    border-bottom: 1px solid rgba(208, 215, 222, 0.45);
+}
+QTableView::item:hover {
+    background-color: #f3f4f6;
+}
+QTableView::item:selected {
+    background-color: rgba(9, 105, 218, 0.14);
+    color: #0550ae;
+}
+QTableView::item:selected:!active {
+    background-color: rgba(9, 105, 218, 0.10);
+    color: #1f2328;
+}
+QTableCornerButton::section {
+    background-color: #f6f8fa;
+    border: none;
+    border-bottom: 1px solid #d0d7de;
+}
 QHeaderView::section {
     background-color: #f6f8fa;
     color: #59636e;

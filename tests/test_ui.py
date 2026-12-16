@@ -333,3 +333,81 @@ class TestClipboardMonitor:
         QApplication.clipboard().setText("http://example.com/file.zip")
         monitor._flush_check()
         assert monitor._last_emit == "http://example.com/file.zip"
+
+
+class TestDownloadTableThemeSelection:
+    """Verify DownloadTable selection and alternating row colors in dark/light themes."""
+
+    def test_dark_and_light_table_selection_styling(self, qt_app, monkeypatch, tmp_path):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtGui import QColor, QPalette
+        from config import settings as app_settings
+        from core.download_engine import DownloadEngine, DownloadTask
+        from core.queue_manager import QueueManager
+        from ui.download_bridge import DownloadBridge
+        from ui.main_window import SpiderMainWindow
+        from ui.themes.dark_theme import DARK_QSS
+        from ui.themes.light_theme import LIGHT_QSS
+
+        assert "QTableView::item:selected" in DARK_QSS
+        assert "alternate-background-color: #12171f" in DARK_QSS
+        assert "QTableView::item:selected" in LIGHT_QSS
+        assert "alternate-background-color: #f8fafc" in LIGHT_QSS
+
+        monkeypatch.setattr(app_settings, "get_ui_theme", lambda: "dark")
+        engine = DownloadEngine(segments=1)
+        queue = QueueManager(engine, scheduler_allows_dispatch=lambda: False)
+        t1 = DownloadTask(
+            id="t1",
+            url="https://example.com/a.zip",
+            filename="a.zip",
+            save_path=str(tmp_path),
+            total_size=1024,
+            category="Archive",
+        )
+        t2 = DownloadTask(
+            id="t2",
+            url="https://example.com/b.mp4",
+            filename="b.mp4",
+            save_path=str(tmp_path),
+            total_size=2048,
+            category="Video",
+        )
+        queue._queue = [t1, t2]
+        queue._invalidate_cache()
+        bridge = DownloadBridge(queue)
+
+        win = SpiderMainWindow(engine=engine, queue=queue, bridge=bridge)
+        tbl = win.download_table
+
+        bg0 = tbl.download_model.data(tbl.model().index(0, 0), Qt.ItemDataRole.BackgroundRole)
+        bg7 = tbl.download_model.data(tbl.model().index(0, 7), Qt.ItemDataRole.BackgroundRole)
+        assert isinstance(bg0, QColor) and bg0.isValid()
+        assert isinstance(bg7, QColor) and bg7.isValid()
+
+        pal = tbl.palette()
+        assert pal.color(QPalette.ColorRole.Base).name() == "#0d1117"
+        assert pal.color(QPalette.ColorRole.AlternateBase).name() == "#12171f"
+        assert pal.color(QPalette.ColorRole.HighlightedText).name() == "#ffffff"
+
+        win.show()
+        tbl.selectRow(0)
+        qt_app.processEvents()
+        img = tbl.viewport().grab().toImage()
+        r0_c1 = tbl.visualRect(tbl.model().index(0, 1))
+        r0_c3 = tbl.visualRect(tbl.model().index(0, 3))
+        r1_c1 = tbl.visualRect(tbl.model().index(1, 1))
+        sel_bg = img.pixelColor(r0_c1.left() + 4, r0_c1.top() + 4)
+        prog_sel_bg = img.pixelColor(r0_c3.left() + 1, r0_c3.top() + 2)
+        alt_bg = img.pixelColor(r1_c1.left() + 4, r1_c1.top() + 4)
+
+        assert sel_bg.red() < 60 and sel_bg.blue() > sel_bg.red()
+        assert prog_sel_bg == sel_bg
+        assert alt_bg.name() == "#12171f"
+
+        monkeypatch.setattr(app_settings, "get_ui_theme", lambda: "light")
+        win._apply_theme()
+        pal_light = tbl.palette()
+        assert pal_light.color(QPalette.ColorRole.Base).name() == "#ffffff"
+        assert pal_light.color(QPalette.ColorRole.AlternateBase).name() == "#f8fafc"
+        win.close()

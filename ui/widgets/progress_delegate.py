@@ -6,7 +6,7 @@ from PyQt6.QtCore import Qt, QRect, QPointF
 from PyQt6.QtGui import QPainter, QColor, QLinearGradient, QBrush
 from utils.icon_manager import icons
 from resources.icons.icons import Icons
-from PyQt6.QtWidgets import QStyledItemDelegate
+from PyQt6.QtWidgets import QApplication, QStyle, QStyleOptionViewItem, QStyledItemDelegate
 from ui.themes.theme_manager import is_dark_theme
 
 STATE_SVG = {
@@ -22,6 +22,14 @@ STATE_SVG = {
 class ProgressDelegate(QStyledItemDelegate):
     def paint(self, painter, option, index):
         dark = is_dark_theme()
+        opt = QStyleOptionViewItem(option)
+        self.initStyleOption(opt, index)
+        opt.text = ""
+        widget = opt.widget
+        style = widget.style() if widget is not None else QApplication.style()
+        if style is not None:
+            style.drawPrimitive(QStyle.PrimitiveElement.PE_PanelItemViewItem, opt, painter, widget)
+
         painter.save()
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         progress = index.data(Qt.ItemDataRole.UserRole)
