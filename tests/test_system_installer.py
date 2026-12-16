@@ -182,6 +182,8 @@ def test_deploy_nuitka_and_inno_setup_spec(tmp_path, monkeypatch):
     assert "--low-memory" in win_cmd
     assert "--jobs=2" in win_cmd
     assert "--include-package=m3u8" in win_cmd
+    assert "--include-package=curl_cffi" in win_cmd
+    assert "--include-package-data=curl_cffi" in win_cmd
     assert "--include-package=certifi" not in win_cmd
     assert "--include-package-data=certifi" in win_cmd
     assert "--plugin-enable=pyqt6" in win_cmd
@@ -189,6 +191,13 @@ def test_deploy_nuitka_and_inno_setup_spec(tmp_path, monkeypatch):
     assert "--windows-file-version=1.2.3.0" in win_cmd
     assert "--windows-product-version=1.2.3.0" in win_cmd
     assert any(arg.startswith("--windows-icon-from-ico=") for arg in win_cmd)
+
+    # Missing optional package must be skipped instead of passing bogus --include-package
+    monkeypatch.setattr(deploy_mod, "INCLUDE_PACKAGES", ["m3u8", "nonexistent_optional_pkg"])
+    trimmed_cmd = build_nuitka_command(target_platform="linux", onefile=False)
+    assert "--include-package=m3u8" in trimmed_cmd
+    assert "--include-package=nonexistent_optional_pkg" not in trimmed_cmd
+    monkeypatch.undo()
 
     # Portable ZIP packs files under SpiderManager/ rather than raw main.dist/
     fake_dist = tmp_path / "main.dist"

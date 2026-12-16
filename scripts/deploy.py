@@ -41,13 +41,20 @@ INCLUDE_PACKAGES = [
     "yt_dlp",
     "m3u8",
     "wreq",
+    "curl_cffi",
     "aiohttp",
     "aiofiles",
     "aiosqlite",
     "aioftp",
+    "httpx",
+    "requests",
     "qasync",
     "mutagen",
     "cryptography",
+    "PIL",
+    "psutil",
+    "humanize",
+    "pyperclip",
     "libtorrent",
 ]
 
@@ -204,10 +211,15 @@ def build_nuitka_command(
 
     for pkg in INCLUDE_PACKAGES:
         spec = importlib.util.find_spec(pkg)
-        if spec is not None and spec.submodule_search_locations is None:
+        if spec is None:
+            continue
+        if spec.submodule_search_locations is None:
             cmd.append(f"--include-module={pkg}")
         else:
             cmd.append(f"--include-package={pkg}")
+
+    if importlib.util.find_spec("curl_cffi") is not None:
+        cmd.append("--include-package-data=curl_cffi")
 
     # Exclude dev/test/packaging toolkits to avoid anti-bloat overhead and linker bloat
     for mod in NOFOLLOW_MODULES:

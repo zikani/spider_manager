@@ -8,6 +8,10 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from config.constants import DownloadState
+from core.download_engine import DownloadEngine, DownloadTask
+from core.queue_manager import QueueManager
+
 try:
     from PyQt6.QtCore import Qt
     from PyQt6.QtWidgets import QApplication, QMainWindow, QTableView
@@ -15,10 +19,6 @@ try:
     PYQT6_AVAILABLE = True
 except ImportError:
     PYQT6_AVAILABLE = False
-
-from config.constants import DownloadState
-from core.download_engine import DownloadEngine, DownloadTask
-from core.queue_manager import QueueManager
 
 if PYQT6_AVAILABLE:
     from ui.download_bridge import DownloadBridge

@@ -557,7 +557,7 @@ async def _ffmpeg_run(args: list[str], description: str = "ffmpeg") -> None:
         )
 
     try:
-        stdout, stderr = await asyncio.wait_for(proc.communicate(), FFMPEG_TIMEOUT)
+        _stdout, stderr = await asyncio.wait_for(proc.communicate(), FFMPEG_TIMEOUT)
     except asyncio.TimeoutError:
         proc.kill()
         raise RuntimeError(f"ffmpeg timed out after {FFMPEG_TIMEOUT}s for {description}")
@@ -2024,7 +2024,7 @@ class DownloadEngine:
 
     async def close(self):
         """Cancel all active downloads and close the HTTP session."""
-        for task_id, (t, task) in list(self._active.items()):
+        for _task_id, (t, task) in list(self._active.items()):
             task.state = DownloadState.CANCELLED
             t.cancel()
             try:

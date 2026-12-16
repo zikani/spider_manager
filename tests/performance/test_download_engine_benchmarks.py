@@ -321,7 +321,7 @@ class TestUIUpdatePerformance:
         graph = SpeedGraph()
 
         def update_operation():
-            for i in range(60):
+            for _i in range(60):
                 graph.add_speed_point(1024 * 1024)
 
         result = benchmark(update_operation)

@@ -16,15 +16,6 @@ import hashlib
 import tempfile
 import uuid
 
-try:
-    import win32pipe
-    import win32file
-    import pywintypes
-except ImportError:
-    win32pipe = None
-    win32file = None
-    pywintypes = None
-
 from plugins.plugin_base import (
     SpiderPlugin,
     PluginResult,
@@ -41,6 +32,15 @@ from utils.security import (
     sanitize_outbound_headers,
     select_cookies_for_url,
 )
+
+try:
+    import win32pipe
+    import win32file
+    import pywintypes
+except ImportError:
+    win32pipe = None
+    win32file = None
+    pywintypes = None
 
 log = get_logger(__name__)
 
@@ -1586,7 +1586,6 @@ class ExtensionIPCHandler:
                             )
                         continue
 
-                    w = int(rep.get("width") or 0)
                     h = int(rep.get("height") or 0)
                     is_audio = ctype == "audio" or "audio" in rep_mime
                     res = f"{h}p" if h else ("audio" if is_audio else "Source")

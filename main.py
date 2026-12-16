@@ -36,21 +36,21 @@ if __name__ == "__main__" and "--native-host" not in sys.argv[1:]:
     except Exception:
         pass
 
-from PyQt6.QtWidgets import QApplication
-from qasync import QEventLoop
-from utils.icon_manager import icons
-from utils.logger import setup_logging
-from utils.sound_manager import get_sound_manager
-from resources.icons.icons import Icons
+from PyQt6.QtWidgets import QApplication  # noqa: E402
+from qasync import QEventLoop  # noqa: E402
+from utils.icon_manager import icons  # noqa: E402
+from utils.logger import setup_logging  # noqa: E402
+from utils.sound_manager import get_sound_manager  # noqa: E402
+from resources.icons.icons import Icons  # noqa: E402
 
-from config import settings as app_settings
-from core.download_engine import DownloadEngine
-from core.queue_manager import QueueManager
-from core.scheduler import downloads_allowed_now
-from core.speed_limiter import SpeedLimiter
-from ui.download_bridge import DownloadBridge
-from ui.main_window import SpiderMainWindow
-from plugins.browser_extension import ExtensionIPCHandler
+from config import settings as app_settings  # noqa: E402
+from core.download_engine import DownloadEngine  # noqa: E402
+from core.queue_manager import QueueManager  # noqa: E402
+from core.scheduler import downloads_allowed_now  # noqa: E402
+from core.speed_limiter import SpeedLimiter  # noqa: E402
+from ui.download_bridge import DownloadBridge  # noqa: E402
+from ui.main_window import SpiderMainWindow  # noqa: E402
+from plugins.browser_extension import ExtensionIPCHandler  # noqa: E402
 
 
 def _scheduler_allows_dispatch() -> bool:
