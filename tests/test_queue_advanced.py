@@ -474,8 +474,9 @@ class TestTaskStateTransitions:
         await engine.close()
 
     @pytest.mark.asyncio
-    async def test_downloading_to_error(self, tmp_path):
+    async def test_downloading_to_error(self, tmp_path, monkeypatch):
         """Test transition from downloading to error."""
+        monkeypatch.setattr(QueueManager, "_auto_retry_eligible", staticmethod(lambda task: False))
         engine = DownloadEngine(segments=1)
 
         async def fake_start(task):
@@ -537,6 +538,95 @@ class TestTaskStateTransitions:
         await engine.close()
 
 
+class TestAutoRetry:
+    """Test automatic retry of failed downloads."""
+
+    @pytest.mark.asyncio
+    async def test_error_task_auto_retries_then_completes(self, tmp_path, monkeypatch):
+        """A failed task is requeued and completes on the next attempt."""
+        monkeypatch.setattr("config.settings.get_max_task_retries", lambda: 3)
+        monkeypatch.setattr(QueueManager, "_auto_retry_delay", staticmethod(lambda task: 0.01))
+        engine = DownloadEngine(segments=1)
+        calls = {"n": 0}
+
+        async def fake_start(task):
+            calls["n"] += 1
+            task.state = DownloadState.DOWNLOADING
+            await asyncio.sleep(0.01)
+            if calls["n"] == 1:
+                task.state = DownloadState.ERROR
+                task.error = "transient failure"
+            else:
+                task.state = DownloadState.COMPLETED
+
+        engine.start = fake_start
+        q = QueueManager(engine, max_concurrent=1)
+
+        task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
+        await q.add(task)
+        await asyncio.sleep(0.3)
+
+        assert task.state == DownloadState.COMPLETED
+        assert task.retry_count == 1
+        assert calls["n"] == 2
+        await q.shutdown()
+        await engine.close()
+
+    @pytest.mark.asyncio
+    async def test_error_task_gives_up_after_max_retries(self, tmp_path, monkeypatch):
+        """A persistently failing task ends in ERROR after max retries."""
+        monkeypatch.setattr("config.settings.get_max_task_retries", lambda: 2)
+        monkeypatch.setattr(QueueManager, "_auto_retry_delay", staticmethod(lambda task: 0.01))
+        engine = DownloadEngine(segments=1)
+
+        async def fake_start(task):
+            task.state = DownloadState.DOWNLOADING
+            await asyncio.sleep(0.01)
+            task.state = DownloadState.ERROR
+            task.error = "always fails"
+
+        engine.start = fake_start
+        q = QueueManager(engine, max_concurrent=1)
+
+        failed_ids = []
+        q.download_failed.connect(lambda tid: failed_ids.append(tid))
+
+        task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
+        await q.add(task)
+        await asyncio.sleep(0.4)
+
+        assert task.state == DownloadState.ERROR
+        assert task.retry_count == 2
+        assert task.id in failed_ids
+        await q.shutdown()
+        await engine.close()
+
+    @pytest.mark.asyncio
+    async def test_non_retryable_category_not_retried(self, tmp_path, monkeypatch):
+        """Failures classified as non-retryable go straight to ERROR."""
+        monkeypatch.setattr("config.settings.get_max_task_retries", lambda: 5)
+        engine = DownloadEngine(segments=1)
+
+        async def fake_start(task):
+            task.state = DownloadState.DOWNLOADING
+            await asyncio.sleep(0.01)
+            task.state = DownloadState.ERROR
+            task.error = "sign in required"
+            task.failure_category = "sign_in_required"
+
+        engine.start = fake_start
+        q = QueueManager(engine, max_concurrent=1)
+
+        task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
+        await q.add(task)
+        await asyncio.sleep(0.1)
+
+        assert task.state == DownloadState.ERROR
+        assert task.retry_count == 0
+        await q.shutdown()
+        await engine.close()
+
+
 class TestSignalEmission:
     """Test signal emission for events."""
 
@@ -565,8 +655,9 @@ class TestSignalEmission:
         await engine.close()
 
     @pytest.mark.asyncio
-    async def test_download_failed_signal(self, tmp_path):
+    async def test_download_failed_signal(self, tmp_path, monkeypatch):
         """Test download_failed signal emission."""
+        monkeypatch.setattr(QueueManager, "_auto_retry_eligible", staticmethod(lambda task: False))
         engine = DownloadEngine(segments=1)
 
         async def fake_start(task):
@@ -680,4 +771,58 @@ class TestTaskManagement:
         not_found = q._find("non-existent")
         assert not_found is None
         await q.shutdown()
+        await engine.close()
+
+
+class TestCloudStorageRouting:
+    """Cloud-storage URLs on 'direct' tasks are routed to the yt-dlp pipeline."""
+
+    @pytest.mark.asyncio
+    async def test_cloud_url_routes_to_ytdlp(self, tmp_path):
+        from core.download_engine import DownloadTask
+
+        engine = DownloadEngine(segments=1)
+        ran = {}
+
+        async def fake_ytdlp(task):
+            ran["mode"] = task.download_mode
+            task.state = DownloadState.COMPLETED
+
+        engine._run_ytdlp = fake_ytdlp
+        task = DownloadTask(
+            id="cloud-1",
+            url="https://drive.usercontent.google.com/download?id=abc123&export=download",
+            filename="file.bin",
+            save_path=str(tmp_path),
+            download_mode="direct",
+        )
+        await engine.start(task)
+
+        assert ran["mode"] == "ytdlp"
+        assert task.download_mode == "ytdlp"
+        await engine.close()
+
+    @pytest.mark.asyncio
+    async def test_direct_cdn_url_stays_direct(self, tmp_path):
+        from core.download_engine import DownloadTask
+
+        engine = DownloadEngine(segments=1)
+        ran = {}
+
+        async def fake_direct(task):
+            ran["mode"] = task.download_mode
+            task.state = DownloadState.COMPLETED
+
+        engine._run_direct = fake_direct
+        task = DownloadTask(
+            id="cdn-1",
+            url="https://dl.dropboxusercontent.com/s/abc/file.zip",
+            filename="file.zip",
+            save_path=str(tmp_path),
+            download_mode="direct",
+        )
+        await engine.start(task)
+
+        assert ran["mode"] == "direct"
+        assert task.download_mode == "direct"
         await engine.close()

@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 from email.message import Message
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence, cast
 
 import certifi
 
@@ -590,7 +590,7 @@ async def _curl_cffi_send_with_safe_redirects(
     origin_anchor = initial_url or url
     current_method = method.upper()
     async with curl_requests.AsyncSession(
-        impersonate=impersonate,
+        impersonate=cast(Any, impersonate),
         verify=bool(verify_ssl),
         timeout=float(timeout),
         proxies={"http": proxy, "https": proxy} if proxy else None,

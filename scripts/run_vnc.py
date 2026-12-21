@@ -103,7 +103,7 @@ def _terminate_stale_processes() -> None:
         for pid in killed_pids:
             try:
                 os.kill(pid, 0)
-                os.kill(pid, signal.SIGKILL)
+                os.kill(pid, getattr(signal, "SIGKILL", signal.SIGTERM))
             except OSError:
                 pass
         time.sleep(0.1)

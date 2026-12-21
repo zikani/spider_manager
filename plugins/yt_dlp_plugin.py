@@ -542,6 +542,20 @@ def build_format_pair(
     return None
 
 
+# Cloud-storage / file-hosting services with dedicated yt-dlp extractors.
+# Page links AND intercepted download/CDN URLs are routed through yt-dlp so
+# confirm-token pages, virus-scan interstitials and filename resolution work.
+_CLOUD_STORAGE_DOMAINS: frozenset[str] = frozenset(
+    {
+        "drive.google.com",
+        "docs.google.com",
+        "drive.usercontent.google.com",
+        "dropbox.com",
+        "box.com",
+        "sharepoint.com",
+    }
+)
+
 _YT_DLP_DOMAINS: frozenset[str] = frozenset(
     {
         "youtube.com",
@@ -609,6 +623,7 @@ _YT_DLP_DOMAINS: frozenset[str] = frozenset(
         "xvideos.com",
         "xhamster.com",
     }
+    | _CLOUD_STORAGE_DOMAINS
 )
 
 
@@ -837,6 +852,21 @@ class YtDlpPlugin(SpiderPlugin):
             "videoplayback",
         )
         return any(indicator in url_lower for indicator in streaming_indicators)
+
+    @staticmethod
+    def is_cloud_storage_url(url: str) -> bool:
+        """Detect cloud-storage / file-hosting URLs that yt-dlp can resolve."""
+        if not url:
+            return False
+        try:
+            host = urlparse(url).hostname or ""
+        except Exception:
+            return False
+        host_stripped = host.lower().removeprefix("www.").removeprefix("m.")
+        for domain in _CLOUD_STORAGE_DOMAINS:
+            if host_stripped == domain or host_stripped.endswith("." + domain):
+                return True
+        return False
 
     def can_handle(self, url: str) -> bool:
         """

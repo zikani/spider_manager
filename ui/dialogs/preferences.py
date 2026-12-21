@@ -319,7 +319,7 @@ class PreferencesDialog(FramelessDialog):
 
         self.retry_count = QSpinBox()
         self.retry_count.setRange(0, 99)
-        self.retry_count.setValue(5)
+        self.retry_count.setValue(app_settings.get_max_task_retries())
         form.addRow("Max retries on error:", self.retry_count)
 
         self.timeout_spin = QSpinBox()
@@ -629,6 +629,7 @@ class PreferencesDialog(FramelessDialog):
 
         app_settings.set_segment_count(self.segments_spin.value())
         app_settings.set_max_concurrent(self.concurrent_spin.value())
+        app_settings.set_max_task_retries(self.retry_count.value())
         prof_data = self.client_profile_combo.currentData()
         app_settings.set_client_profile(prof_data if isinstance(prof_data, str) else "auto")
         app_settings.set_verify_ssl(self.verify_ssl_check.isChecked())

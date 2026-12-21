@@ -263,7 +263,10 @@ class ExtensionIPCHandler:
             self.running = True
             log.info(f"Extension IPC Server started on port {BrowserExtensionPlugin.IPC_PORT}")
         except OSError as e:
-            if getattr(e, "errno", None) in (98, 10048) or "address already in use" in str(e).lower():
+            if (
+                getattr(e, "errno", None) in (98, 10048)
+                or "address already in use" in str(e).lower()
+            ):
                 if await self._probe_existing_server():
                     log.warning(
                         f"Port {BrowserExtensionPlugin.IPC_PORT} is already served by another "

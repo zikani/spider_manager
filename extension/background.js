@@ -34,7 +34,7 @@ const INTERCEPT_DEDUPE_TTL_MS   = 5_000;
 
 const INTERCEPT_POLICY_KEY      = "spider_intercept_policy_v1";
 const DEFAULT_INTERCEPT_POLICY  = {
-    interceptGenericDownloads: false,
+    interceptGenericDownloads: true,
     allowedExtensions: [
         "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
         "zip", "rar", "7z", "tar", "gz", "bz2", "xz", "iso",
@@ -2560,30 +2560,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 
 // ─── Toolbar click ────────────────────────────────────────────────────────────
 
-chrome.action.onClicked.addListener(tab => {
-    if (tab.url) {
-        const payload = {
-            url:      tab.url,
-            filename: sanitizeFilenameBasic(tab.title || "download"),
-        };
-        
-        // Detect platform streaming URLs and mark them for yt-dlp
-        const platformInfo = detectPlatformStream(tab.url);
-        if (platformInfo) {
-            payload.streamType = platformInfo.platform;
-            payload.downloadMode = "ytdlp";
-            payload.videoInfo = platformInfo;
-        }
-        
-        // Detect FTP, magnet, and torrent URLs
-        const streamType = detectStreamType(tab.url);
-        if (streamType) {
-            payload.streamType = streamType;
-            payload.downloadMode = streamTypeToDownloadMode(streamType);
-        }
-        
-        addToQueue(payload, "high");
-    }
+chrome.action.onClicked.addListener(() => {
+    // Open the Spider Manager panel as a real window (no dropdown popup).
+    chrome.windows
+        .create({
+            url: chrome.runtime.getURL("popup.html"),
+            type: "popup",
+            width: 600,
+            height: 840,
+        })
+        .catch(err => console.warn("[Spider] Failed to open panel window:", err));
 });
 
 // ─── Context menu setup ───────────────────────────────────────────────────────

@@ -262,6 +262,40 @@ class TestYtDlpPlugin:
             url = f"https://{domain}/video"
             assert plugin.can_handle(url) == expected, f"Failed for {domain}"
 
+    def test_can_handle_cloud_storage_urls(self):
+        """Cloud-storage links (yt-dlp extractor backed) are claimed by the plugin."""
+        plugin = YtDlpPlugin()
+        cloud_urls = [
+            "https://drive.google.com/file/d/1aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789/view",
+            "https://drive.usercontent.google.com/download?id=1aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789&export=download",
+            "https://docs.google.com/uc?id=1aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789&export=download",
+            "https://www.dropbox.com/scl/fi/abc123/file.zip?rlkey=xyz&dl=0",
+            "https://www.dropbox.com/s/nelirfsxnmcfbfh/file.zip?dl=1",
+            "https://app.box.com/s/abc123def456ghi789",
+            "https://tenant-my.sharepoint.com/:v:/s/site/abc/stream.aspx?id=xyz",
+        ]
+        for url in cloud_urls:
+            assert plugin.can_handle(url) is True, f"Failed for {url}"
+
+    def test_is_cloud_storage_url(self):
+        """is_cloud_storage_url matches only extractor-backed cloud hosts."""
+        assert YtDlpPlugin.is_cloud_storage_url("https://drive.google.com/file/d/abc/view")
+        assert YtDlpPlugin.is_cloud_storage_url(
+            "https://drive.usercontent.google.com/download?id=abc&export=download"
+        )
+        assert YtDlpPlugin.is_cloud_storage_url("https://www.dropbox.com/s/abc/f.zip")
+        assert YtDlpPlugin.is_cloud_storage_url("https://app.box.com/s/abc")
+        assert YtDlpPlugin.is_cloud_storage_url("https://t.sharepoint.com/:v:/s/x/abc")
+        # Direct CDN endpoints stay on the direct-download path
+        assert not YtDlpPlugin.is_cloud_storage_url(
+            "https://dl.dropboxusercontent.com/s/abc/file.zip"
+        )
+        # Hosts without yt-dlp extractors are not claimed
+        assert not YtDlpPlugin.is_cloud_storage_url("https://mega.nz/file/abc")
+        assert not YtDlpPlugin.is_cloud_storage_url("https://onedrive.live.com/?id=abc")
+        assert not YtDlpPlugin.is_cloud_storage_url("https://example.com/file.zip")
+        assert not YtDlpPlugin.is_cloud_storage_url("")
+
 
 class TestBrowserExtensionPluginAdvanced:
     """Advanced tests for browser extension plugin."""

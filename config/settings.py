@@ -8,7 +8,11 @@ from pathlib import Path
 
 from PyQt6.QtCore import QSettings
 
-from config.constants import DEFAULT_CONCURRENT, DEFAULT_SEGMENTS
+from config.constants import (
+    DEFAULT_CONCURRENT,
+    DEFAULT_SEGMENTS,
+    DEFAULT_TASK_MAX_RETRIES,
+)
 
 _ORG = "SpiderManager"
 _APP = "Spider"
@@ -51,6 +55,16 @@ def get_max_concurrent() -> int:
 
 def set_max_concurrent(n: int) -> None:
     _settings().setValue("max_concurrent", max(1, min(10, n)))
+
+
+def get_max_task_retries() -> int:
+    s = _settings()
+    n = int(s.value("max_task_retries", DEFAULT_TASK_MAX_RETRIES))
+    return max(0, min(20, n))
+
+
+def set_max_task_retries(n: int) -> None:
+    _settings().setValue("max_task_retries", max(0, min(20, n)))
 
 
 def get_speed_limit_kb() -> int:

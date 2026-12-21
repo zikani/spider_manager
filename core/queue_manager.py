@@ -14,7 +14,7 @@ from typing import Optional
 
 from PyQt6.QtCore import QObject, pyqtSignal
 
-from config.constants import DEFAULT_CONCURRENT, DownloadState
+from config.constants import DEFAULT_CONCURRENT, RETRY_DELAY, TASK_RETRY_MAX_DELAY, DownloadState
 from core.download_engine import DownloadEngine, DownloadTask
 from utils.logger import get_logger
 from utils.persistence import (
@@ -69,6 +69,7 @@ class QueueManager(QObject):
         # Debouncing for queue persistence
         self._save_pending: bool = False
         self._save_task: Optional[asyncio.Task] = None
+        self._retry_wake_handle: Optional[asyncio.TimerHandle] = None
         self._last_save_time: float = time.time()
         self._save_debounce_delay: float = 5.0  # seconds
         self._max_save_interval: float = 30.0  # seconds
@@ -282,6 +283,7 @@ class QueueManager(QObject):
             task.downloaded = 0
             task.speed = 0
             task.retry_count = getattr(task, "retry_count", 0) + 1
+            task.retry_not_before = 0.0
 
             for segment in task.segments:
                 segment.downloaded = 0
@@ -370,6 +372,8 @@ class QueueManager(QObject):
                 return
             scanned = 0
             initial_len = len(self._queue)
+            deferred: list[DownloadTask] = []
+            earliest_retry = 0.0
             while (
                 scanned < initial_len
                 and self._queue
@@ -378,6 +382,12 @@ class QueueManager(QObject):
             ):
                 scanned += 1
                 task = self._queue.popleft()
+                not_before = float(getattr(task, "retry_not_before", 0.0) or 0.0)
+                if not_before > time.time():
+                    deferred.append(task)
+                    if not earliest_retry or not_before < earliest_retry:
+                        earliest_retry = not_before
+                    continue
                 if task.state != DownloadState.PAUSED:
                     self._active[task.id] = task
                     clear_epoch = self._clear_generation
@@ -385,8 +395,48 @@ class QueueManager(QObject):
                     self._runner_tasks[task.id] = runner
                 else:
                     self._queue.append(task)
-            if scanned > 0:
+            for deferred_task in reversed(deferred):
+                self._queue.appendleft(deferred_task)
+            if scanned > 0 or deferred:
                 self._invalidate_cache()
+            self._schedule_retry_wake(earliest_retry)
+
+    def _schedule_retry_wake(self, earliest_retry: float) -> None:
+        """Schedule a dispatch pass for the earliest deferred auto-retry."""
+        if earliest_retry <= 0 or self._shutting_down or self._clearing:
+            return
+        if self._retry_wake_handle is not None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        delay = max(0.1, earliest_retry - time.time())
+        self._retry_wake_handle = loop.call_later(delay, self._on_retry_wake)
+
+    def _on_retry_wake(self):
+        self._retry_wake_handle = None
+        if self._shutting_down or self._clearing:
+            return
+        asyncio.create_task(self._try_dispatch())
+
+    @staticmethod
+    def _auto_retry_eligible(task: DownloadTask) -> bool:
+        """True when a failed task may be automatically retried."""
+        from config.settings import get_max_task_retries
+        from core.acquisition import RETRYABLE_FAILURE_CATEGORIES
+
+        if task.retry_count >= get_max_task_retries():
+            return False
+        category = (task.failure_category or "").strip()
+        if not category:
+            return True
+        return category in {c.value for c in RETRYABLE_FAILURE_CATEGORIES}
+
+    @staticmethod
+    def _auto_retry_delay(task: DownloadTask) -> float:
+        exponent = min(max(task.retry_count - 1, 0), 4)
+        return min(float(RETRY_DELAY) * (2**exponent), float(TASK_RETRY_MAX_DELAY))
 
     async def _run_task(self, task: DownloadTask, clear_epoch: int | None = None):
         should_dispatch = False
@@ -427,6 +477,27 @@ class QueueManager(QObject):
                             DownloadState.ERROR,
                             DownloadState.CANCELLED,
                         )
+                        if (
+                            terminal
+                            and task.state == DownloadState.ERROR
+                            and self._auto_retry_eligible(task)
+                        ):
+                            task.retry_count += 1
+                            delay = self._auto_retry_delay(task)
+                            task.retry_not_before = time.time() + delay
+                            task.state = DownloadState.QUEUED
+                            last_error = task.error
+                            task.error = ""
+                            if not any(t.id == task.id for t in self._queue):
+                                self._queue.appendleft(task)
+                            terminal = False
+                            log.info(
+                                "Auto-retry %d scheduled for %s in %.0fs (last error: %s)",
+                                task.retry_count,
+                                task.filename,
+                                delay,
+                                last_error,
+                            )
                         if terminal and not any(t.id == task.id for t in self._completed):
                             self._completed.append(task)
                             if task.state == DownloadState.COMPLETED:
@@ -660,6 +731,7 @@ class QueueManager(QObject):
                     task.state = DownloadState.QUEUED
                     task.error = ""
                     task.retry_count = 0
+                    task.retry_not_before = 0.0
                     self._queue.append(task)
                     restarted_ids.add(task.id)
             self._completed = [t for t in self._completed if t.id not in restarted_ids]
@@ -709,6 +781,10 @@ class QueueManager(QObject):
             self._active.clear()
             self._runner_tasks.clear()
             self._invalidate_cache()
+
+        if self._retry_wake_handle is not None:
+            self._retry_wake_handle.cancel()
+            self._retry_wake_handle = None
 
         # Cancel pending debounced save task
         if self._save_task and not self._save_task.done():

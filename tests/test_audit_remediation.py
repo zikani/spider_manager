@@ -123,7 +123,11 @@ class TestSM02CompletionDrivenDispatch:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("terminal_state", [DownloadState.COMPLETED, DownloadState.ERROR])
-    async def test_terminal_completion_triggers_next_queued_task(self, tmp_path, terminal_state):
+    async def test_terminal_completion_triggers_next_queued_task(
+        self, tmp_path, terminal_state, monkeypatch
+    ):
+        # Auto-retry would requeue ERROR tasks; this test only covers dispatch chaining.
+        monkeypatch.setattr(QueueManager, "_auto_retry_eligible", staticmethod(lambda task: False))
         engine = DownloadEngine(segments=1)
         started: list[str] = []
 

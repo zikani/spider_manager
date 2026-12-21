@@ -407,6 +407,7 @@ class DownloadTask:
     error: str = ""
     failure_category: str = ""
     retry_count: int = 0
+    retry_not_before: float = field(default=0.0, repr=False)
 
     expected_checksum: str = ""
     accepts_ranges: bool = True
@@ -1871,6 +1872,65 @@ class DownloadEngine:
             task.download_mode = "stream_hls"
             if not task.stream_manifest_url:
                 task.stream_manifest_url = task.url
+        elif mode == "direct":
+            cloud_routed = False
+            try:
+                from plugins.yt_dlp_plugin import YtDlpPlugin
+
+                if YtDlpPlugin.is_cloud_storage_url(task.url):
+                    mode = "ytdlp"
+                    task.download_mode = "ytdlp"
+                    cloud_routed = True
+            except Exception:
+                pass
+            if not cloud_routed and mode == "direct":
+                # File-host page URLs (MediaFire, GoFile, Pixeldrain, ...) are
+                # resolved to their real direct-download URL up front.
+                try:
+                    from core.file_hosts import (
+                        FileHostError,
+                        resolve_file_host_link,
+                    )
+
+                    fh_session = await self._get_session()
+                    fh = await resolve_file_host_link(task.url, fh_session, headers=task.headers)
+                    if fh is not None and fh.url and fh.url != task.url:
+                        if not task.original_url:
+                            task.original_url = task.url
+                        task.url = fh.url
+                        merged_headers = dict(task.headers or {})
+                        if fh.referer and not any(k.lower() == "referer" for k in merged_headers):
+                            merged_headers["Referer"] = fh.referer
+                        if fh.extra_headers:
+                            merged_headers.update(fh.extra_headers)
+                        task.headers = merged_headers
+                        if fh.filename and (
+                            not task.filename
+                            or task.filename.lower()
+                            in ("download", "download.bin", "video_download", "file")
+                        ):
+                            task.filename = fh.filename
+                        if fh.size:
+                            task.total_size = fh.size
+                except FileHostError as fh_err:
+                    task.state = DownloadState.ERROR
+                    task.failure_category = FailureCategory.UNSUPPORTED_LINK.value
+                    task.error = str(fh_err)
+                    task._fire_state()
+                    return
+                except Exception as fh_exc:
+                    # Known file-host that failed to resolve: erroring is
+                    # better than silently saving the HTML page as "the file".
+                    log.warning(
+                        "[file-hosts] resolution crashed for %s: %s",
+                        redact_url(task.url),
+                        fh_exc,
+                    )
+                    task.state = DownloadState.ERROR
+                    task.failure_category = FailureCategory.PROVIDER_UNAVAILABLE.value
+                    task.error = f"File host link resolution failed: {fh_exc}"
+                    task._fire_state()
+                    return
 
         if (
             mode == "direct"

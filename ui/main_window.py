@@ -868,7 +868,24 @@ class SpiderMainWindow(QMainWindow):
     def _open_add_download(self, initial_url: str | bool = "", detached: bool = False):
         if isinstance(initial_url, bool):
             initial_url = ""
-        asyncio.create_task(self._handle_new_download(initial_url, detached=detached))
+
+        def _launch() -> None:
+            try:
+                asyncio.get_running_loop().create_task(
+                    self._handle_new_download(initial_url, detached=detached)
+                )
+            except RuntimeError:
+                pass
+
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            try:
+                asyncio.get_event_loop_policy().get_event_loop().call_soon(_launch)
+            except RuntimeError:
+                pass
+            return
+        _launch()
 
     def _open_torrent_file(self):
         from config.settings import get_download_directory

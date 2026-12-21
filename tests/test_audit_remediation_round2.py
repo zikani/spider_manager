@@ -1050,17 +1050,17 @@ function makeExtensionHarness(initialPolicy = null, initialCookies = {}) {
 }
 
 (async () => {
-    // 1. Default policy: opt-in required (generic PDF goes to browser suggest(), media intercepts & cancels after accept)
+    // 1. Default policy: auto-intercept enabled (generic PDF and media both intercepted & cancelled after accept)
     const h1 = makeExtensionHarness(null);
     const pdfRes = await h1.runDetermine({ id: 101, url: "https://files.example.com/a.pdf", filename: "a.pdf", mime: "application/pdf" });
-    assert.strictEqual(pdfRes.action, "suggest", "Generic PDF must NOT be intercepted when opt-in is false");
-    assert.strictEqual(h1.cancelledIds.length, 0);
-    assert.strictEqual(h1.nativeSent.length, 0);
+    assert.strictEqual(pdfRes.action, "resolved_no_suggest", "Generic PDF must be intercepted by default (auto-intercept)");
+    assert.deepStrictEqual(h1.cancelledIds, [101]);
+    assert.strictEqual(h1.nativeSent.length, 1);
 
     const mp4Res = await h1.runDetermine({ id: 102, url: "https://media.example.com/clip.mp4", filename: "clip.mp4", mime: "video/mp4" });
     assert.strictEqual(mp4Res.action, "resolved_no_suggest");
-    assert.deepStrictEqual(h1.cancelledIds, [102]);
-    assert.strictEqual(h1.nativeSent.length, 1);
+    assert.deepStrictEqual(h1.cancelledIds, [101, 102]);
+    assert.strictEqual(h1.nativeSent.length, 2);
 
     // 2. Opt-in enabled: handles PDF, DOCX, XLSX, ZIP, JSON, TXT, Content-Disposition unknown MIME, media MIME, extensionless, redirects
     const h2 = makeExtensionHarness({
