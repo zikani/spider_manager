@@ -24,6 +24,15 @@ def isolated_home(tmp_path, monkeypatch):
     return fake_home
 
 
+async def _wait_until(predicate, timeout: float = 3.0, interval: float = 0.01) -> None:
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not predicate():
+        if loop.time() >= deadline:
+            break
+        await asyncio.sleep(interval)
+
+
 class TestQueueOrdering:
     """Test queue ordering operations (move_to_top, move_up, move_down, move_to_bottom)."""
 
@@ -51,9 +60,10 @@ class TestQueueOrdering:
 
         allowed["val"] = True
         await q.wake_dispatch()
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: len(started_ids) >= 1)
 
         assert started_ids[0] == t2.id
+        await q.shutdown()
         await engine.close()
 
     @pytest.mark.asyncio
@@ -77,9 +87,10 @@ class TestQueueOrdering:
 
         allowed["val"] = True
         await q.wake_dispatch()
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: len(started_ids) >= 2)
 
         assert started_ids == [t1.id, t2.id]
+        await q.shutdown()
         await engine.close()
 
     @pytest.mark.asyncio
@@ -311,7 +322,7 @@ class TestSchedulerIntegration:
 
         task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
         await q.add(task)
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: engine.start.await_count >= 1)
 
         engine.start.assert_awaited()
         await q.shutdown()
@@ -337,7 +348,7 @@ class TestSchedulerIntegration:
 
         scheduler_state["allowed"] = True
         await q.wake_dispatch()
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: engine.start.await_count >= 1)
 
         engine.start.assert_awaited()
         await q.shutdown()
@@ -365,11 +376,11 @@ class TestConcurrentLimit:
             task = q.create_task(f"http://example.com/{i}.bin", f"{i}.bin", str(tmp_path))
             await q.add(task)
 
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: len(q._active) == 2)
         assert len(q._active) == 2
 
         release.set()
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: len(q._active) == 0)
         await q.shutdown()
         await engine.close()
 
@@ -406,16 +417,16 @@ class TestConcurrentLimit:
             task = q.create_task(f"http://example.com/{i}.bin", f"{i}.bin", str(tmp_path))
             await q.add(task)
 
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: len(q._active) == 1)
         assert len(q._active) == 1
 
         q.set_max_concurrent(3)
         await q.wake_dispatch()
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: len(q._active) == 3)
         assert len(q._active) == 3
 
         release.set()
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: len(q._active) == 0)
         await q.shutdown()
         await engine.close()
 
@@ -441,11 +452,11 @@ class TestTaskStateTransitions:
         assert task.state == DownloadState.QUEUED
 
         await q.add(task)
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: task.state == DownloadState.DOWNLOADING)
         assert task.state == DownloadState.DOWNLOADING
 
         release.set()
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: task.state == DownloadState.COMPLETED)
         await q.shutdown()
         await engine.close()
 
@@ -466,7 +477,7 @@ class TestTaskStateTransitions:
         task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
         task.total_size = 1000
         await q.add(task)
-        await asyncio.sleep(0.1)
+        await _wait_until(lambda: task.state == DownloadState.COMPLETED and task in q._completed)
 
         assert task.state == DownloadState.COMPLETED
         assert task in q._completed
@@ -490,7 +501,7 @@ class TestTaskStateTransitions:
 
         task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
         await q.add(task)
-        await asyncio.sleep(0.1)
+        await _wait_until(lambda: task.state == DownloadState.ERROR)
 
         assert task.state == DownloadState.ERROR
         assert task.error == "Connection failed"
@@ -522,18 +533,18 @@ class TestTaskStateTransitions:
 
         task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
         await q.add(task)
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: task.state == DownloadState.DOWNLOADING)
 
         await q.pause(task.id)
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: task.state == DownloadState.PAUSED)
         assert task.state == DownloadState.PAUSED
 
         await q.resume(task.id)
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: task.state == DownloadState.DOWNLOADING)
         assert task.state == DownloadState.DOWNLOADING
 
         finish_ev.set()
-        await asyncio.sleep(0.05)
+        await _wait_until(lambda: task.state == DownloadState.COMPLETED)
         await q.shutdown()
         await engine.close()
 
@@ -564,7 +575,7 @@ class TestAutoRetry:
 
         task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
         await q.add(task)
-        await asyncio.sleep(0.3)
+        await _wait_until(lambda: task.state == DownloadState.COMPLETED and calls["n"] >= 2)
 
         assert task.state == DownloadState.COMPLETED
         assert task.retry_count == 1
@@ -593,7 +604,7 @@ class TestAutoRetry:
 
         task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
         await q.add(task)
-        await asyncio.sleep(0.4)
+        await _wait_until(lambda: task.state == DownloadState.ERROR and task.id in failed_ids)
 
         assert task.state == DownloadState.ERROR
         assert task.retry_count == 2
@@ -619,7 +630,7 @@ class TestAutoRetry:
 
         task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
         await q.add(task)
-        await asyncio.sleep(0.1)
+        await _wait_until(lambda: task.state == DownloadState.ERROR)
 
         assert task.state == DownloadState.ERROR
         assert task.retry_count == 0
@@ -648,7 +659,7 @@ class TestSignalEmission:
 
         task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
         await q.add(task)
-        await asyncio.sleep(0.1)
+        await _wait_until(lambda: task.id in completed_ids)
 
         assert task.id in completed_ids
         await q.shutdown()
@@ -673,7 +684,7 @@ class TestSignalEmission:
 
         task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
         await q.add(task)
-        await asyncio.sleep(0.1)
+        await _wait_until(lambda: task.id in failed_ids)
 
         assert task.id in failed_ids
         await q.shutdown()
@@ -697,7 +708,7 @@ class TestSignalEmission:
 
         task = q.create_task("http://example.com/file.bin", "file.bin", str(tmp_path))
         await q.add(task)
-        await asyncio.sleep(0.1)
+        await _wait_until(lambda: len(finished_called) > 0)
 
         assert len(finished_called) > 0
         await q.shutdown()

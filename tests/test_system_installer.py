@@ -168,7 +168,8 @@ def test_deploy_nuitka_and_inno_setup_spec(tmp_path, monkeypatch):
 
     ensure_icons(ROOT_DIR)
     ico_path = ROOT_DIR / "resources" / "icons" / "brand" / "spider_logo.ico"
-    assert (256, 256) in Image.open(ico_path).info.get("sizes", set())
+    with Image.open(ico_path) as ico_img:
+        assert (256, 256) in ico_img.info.get("sizes", set())
 
     win_cmd = build_nuitka_command(target_platform="windows", onefile=False, version="1.2.3-beta.1")
     assert "nuitka" in win_cmd

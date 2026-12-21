@@ -325,10 +325,10 @@ class AddDownloadDialog(FramelessDialog):
             self.torrent_options_btn.setVisible(False)
             self.torrent_files_list.setVisible(False)
 
-    def _on_detect_clicked(self):
-        self._do_detect()
-
     @asyncSlot()
+    async def _on_detect_clicked(self):
+        await self._do_detect()
+
     async def _do_detect(self):
         raw = self.url_edit.text().strip()
         if not raw:
@@ -561,10 +561,10 @@ class AddDownloadDialog(FramelessDialog):
         if d:
             self.path_edit.setText(d)
 
-    def _on_add_clicked(self):
-        self._do_add()
-
     @asyncSlot()
+    async def _on_add_clicked(self):
+        await self._do_add()
+
     async def _do_add(self):
         raw = self.url_edit.text().strip()
         try:

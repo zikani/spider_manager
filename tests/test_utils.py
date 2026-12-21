@@ -48,14 +48,14 @@ class TestUniquePath:
         assert file_utils.unique_path(tmp_path, "x.txt") == str(tmp_path / "x.txt")
 
     def test_appends_counter_on_collision(self, tmp_path: Path):
-        (tmp_path / "x.txt").write_text("a")
+        (tmp_path / "x.txt").write_text("a", encoding="utf-8")
         result = file_utils.unique_path(tmp_path, "x.txt")
         assert result == str(tmp_path / "x (1).txt")
 
     def test_increments_until_free(self, tmp_path: Path):
-        (tmp_path / "x.txt").write_text("a")
-        (tmp_path / "x (1).txt").write_text("a")
-        (tmp_path / "x (2).txt").write_text("a")
+        (tmp_path / "x.txt").write_text("a", encoding="utf-8")
+        (tmp_path / "x (1).txt").write_text("a", encoding="utf-8")
+        (tmp_path / "x (2).txt").write_text("a", encoding="utf-8")
         result = file_utils.unique_path(tmp_path, "x.txt")
         assert result == str(tmp_path / "x (3).txt")
 

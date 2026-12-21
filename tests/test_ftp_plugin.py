@@ -257,7 +257,7 @@ class TestFTPPlugin:
 
             assert result == local_path
             assert local_path.exists()
-            assert local_path.read_text() == "Hello, World!"
+            assert local_path.read_text(encoding="utf-8") == "Hello, World!"
 
     @pytest.mark.asyncio
     async def test_download_file_resume(self, plugin, context, tmp_path):
@@ -280,7 +280,7 @@ class TestFTPPlugin:
             result = await plugin.download_file(url, local_path, context, resume=True)
 
             assert result == local_path
-            assert local_path.read_text() == "Hello, World!"
+            assert local_path.read_text(encoding="utf-8") == "Hello, World!"
 
     @pytest.mark.asyncio
     async def test_download_file_with_progress_callback(self, plugin, context, tmp_path):

@@ -188,7 +188,7 @@ class FramelessMessageBox(FramelessDialog):
         self.setWindowTitle(title)
         self.setMinimumWidth(360)
         self.setMaximumWidth(520)
-        self._clicked_button = (
+        self._clicked_button: QMessageBox.StandardButton = (
             default_button
             if default_button != QMessageBox.StandardButton.NoButton
             else QMessageBox.StandardButton.Cancel

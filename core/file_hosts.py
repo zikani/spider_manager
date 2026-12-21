@@ -23,6 +23,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable
 from urllib.parse import urljoin, urlparse
+from weakref import WeakKeyDictionary
 
 log = logging.getLogger(__name__)
 
@@ -259,14 +260,25 @@ async def _resolve_pixeldrain(url, session, page_url, fetch):
 
 
 _GOFILE_TOKEN = ""
-_GOFILE_TOKEN_LOCK = asyncio.Lock()
+_GOFILE_TOKEN_LOCKS: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Lock] = (
+    WeakKeyDictionary()
+)
+
+
+def _get_gofile_token_lock() -> asyncio.Lock:
+    loop = asyncio.get_running_loop()
+    lock = _GOFILE_TOKEN_LOCKS.get(loop)
+    if lock is None:
+        lock = asyncio.Lock()
+        _GOFILE_TOKEN_LOCKS[loop] = lock
+    return lock
 
 
 async def _gofile_token(session) -> str:
     global _GOFILE_TOKEN
     if _GOFILE_TOKEN:
         return _GOFILE_TOKEN
-    async with _GOFILE_TOKEN_LOCK:
+    async with _get_gofile_token_lock():
         if _GOFILE_TOKEN:
             return _GOFILE_TOKEN
         data = await fetch_json(

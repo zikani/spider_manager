@@ -22,6 +22,7 @@ from PyQt6.QtWidgets import (
     QFileDialog,
     QMessageBox,
     QMenu,
+    QWidget,
 )
 
 from utils.logger import get_logger
@@ -404,7 +405,7 @@ class HistoryDialog(FramelessDialog):
 
         # Get button position
         sender = self.sender()
-        if not sender:
+        if not isinstance(sender, QWidget):
             return
 
         menu = QMenu(self)

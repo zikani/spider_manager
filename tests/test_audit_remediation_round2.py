@@ -300,7 +300,10 @@ def test_secret_redaction_across_logs_persistence_history_and_ipc(tmp_path):
             json_path = tmp_path / "hist.json"
             hm.export_to_csv(str(csv_path))
             hm.export_to_json(str(json_path))
-            for exported in (csv_path.read_text(), json_path.read_text()):
+            for exported in (
+                csv_path.read_text(encoding="utf-8"),
+                json_path.read_text(encoding="utf-8"),
+            ):
                 for secret in (
                     "hunter2",
                     "sig123456",

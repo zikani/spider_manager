@@ -1890,10 +1890,15 @@ class DownloadEngine:
                     from core.file_hosts import (
                         FileHostError,
                         resolve_file_host_link,
+                        supported_file_host,
                     )
 
-                    fh_session = await self._get_session()
-                    fh = await resolve_file_host_link(task.url, fh_session, headers=task.headers)
+                    fh = None
+                    if supported_file_host(task.url):
+                        fh_session = await self._get_session()
+                        fh = await resolve_file_host_link(
+                            task.url, fh_session, headers=task.headers
+                        )
                     if fh is not None and fh.url and fh.url != task.url:
                         if not task.original_url:
                             task.original_url = task.url
