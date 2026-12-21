@@ -234,6 +234,27 @@ class ExtensionIPCHandler:
         ]
         return any(indicator in url_lower for indicator in streaming_indicators)
 
+    @staticmethod
+    def _probe_existing_server_sync() -> bool:
+        """Check whether the IPC port is already served by another Spider Manager instance."""
+        try:
+            with socket.create_connection(
+                ("127.0.0.1", BrowserExtensionPlugin.IPC_PORT), timeout=3.0
+            ) as s:
+                s.settimeout(3.0)
+                s.sendall(json.dumps({"type": "GET_QUEUE_STATUS"}).encode("utf-8"))
+                s.shutdown(socket.SHUT_WR)
+                data = s.recv(65536)
+            if not data:
+                return False
+            payload = json.loads(data.decode("utf-8", errors="replace"))
+            return isinstance(payload, dict) and ("queue" in payload or "running" in payload)
+        except Exception:
+            return False
+
+    async def _probe_existing_server(self) -> bool:
+        return await asyncio.to_thread(self._probe_existing_server_sync)
+
     async def start(self):
         try:
             self.server = await asyncio.start_server(
@@ -242,6 +263,15 @@ class ExtensionIPCHandler:
             self.running = True
             log.info(f"Extension IPC Server started on port {BrowserExtensionPlugin.IPC_PORT}")
         except OSError as e:
+            if getattr(e, "errno", None) in (98, 10048) or "address already in use" in str(e).lower():
+                if await self._probe_existing_server():
+                    log.warning(
+                        f"Port {BrowserExtensionPlugin.IPC_PORT} is already served by another "
+                        "Spider Manager instance; browser extension traffic will go to that "
+                        "instance. Close the other instance to use this one."
+                    )
+                    self.running = False
+                    return
             self.running = False
             log.error(f"Failed to start IPC server on port {BrowserExtensionPlugin.IPC_PORT}: {e}")
             log.error("Browser extension download interception will not work.")

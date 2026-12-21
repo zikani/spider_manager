@@ -3,6 +3,7 @@
   "name": "Spider Manager Bridge",
   "version": "1.0.0",
   "description": "Spider Manager — intercepts browser downloads and streaming media (HLS, DASH, direct files) and routes them to Spider Manager for accelerated download.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAvHncBwYsw+GmzzYTQgb5pLVBTDQyhgSF/hDRBCQCY7oX27U97UN5oshH6/hGyT6DfvR7NTChFs9uK5itOGxRB+mx/PNIkTrhGVT/B5bVlWFcqmSQ6Hk6XgFw670VHvIaH14ZPj3PjHCHt2C8KtMr9IeFPjwNS2w+MvJh0pRHcqvnIIJ6ERu6fDzlWySsZTMnkzbZSUNFDnKIdX7AviZFkitexJuQCZverdB6RXQTDn5vtivx4HnVn7xQgbqBtYEqg5SnPAROl+QY4B4UuOodyEQw2tJpa5AdhC7Z1ny8lX/qIKZDQi3m5kgjzoRT9ffd1egBQjBKatXVRyqKR7vBdQIDAQAB",
 
   "permissions": [
     "nativeMessaging",

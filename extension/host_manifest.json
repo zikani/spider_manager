@@ -4,6 +4,8 @@
   "path": "c:\\Users\\goon\\Documents\\New folder (49)\\spider_manager\\extension\\host.bat",
   "type": "stdio",
   "allowed_origins": [
+    "chrome-extension://lbampahbmaohjdjblbligfadnlcnpamk/",
+    "chrome-extension://hbplanmncgfdccnogmhkckfoffnjfjje/",
     "chrome-extension://cmcnkkdahkeilbaacamplefpmmfekddh/",
     "chrome-extension://eikhgepojebokcbcjgdecjgagekgjage/",
     "chrome-extension://hlodigcdclpkhahckihhggoogofljjif/",
