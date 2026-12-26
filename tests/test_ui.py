@@ -334,6 +334,63 @@ class TestClipboardMonitor:
         monitor._flush_check()
         assert monitor._last_emit == "http://example.com/file.zip"
 
+    @pytest.mark.parametrize(
+        "noise",
+        [
+            "",
+            "   ",
+            "hello",
+            "hello world",
+            "12345",
+            "3.14159",
+            "1,234.56",
+            "v1.2.3",
+            "self.close",
+            "notes.txt",
+            "user@example.com",
+            "0123456789abcdef0123456789abcdef01234567",
+            "sandbox:/mnt/data/secret.pdf",
+            "http://12345",
+            "https://notadomain/file.zip",
+            "magnet: invalid",
+            "https://example.com/a.zip\nsecond line",
+            "copied sentence with https://example.com/a.zip",
+        ],
+    )
+    def test_clipboard_monitor_ignores_random_text_and_numbers(self, qt_app, noise):
+        from utils.clipboard_monitor import ClipboardMonitor, extract_clipboard_url
+
+        assert extract_clipboard_url(noise) is None
+        window = QMainWindow()
+        monitor = ClipboardMonitor(window)
+        emitted: list[str] = []
+        monitor.url_detected.connect(emitted.append)
+        monitor.set_enabled(True)
+        QApplication.clipboard().setText(noise)
+        monitor._flush_check()
+        assert emitted == []
+
+    @pytest.mark.parametrize(
+        ("raw", "expected"),
+        [
+            ("https://example.com/archive.zip", "https://example.com/archive.zip"),
+            ('"https://example.com/archive.zip"', "https://example.com/archive.zip"),
+            ("https://example.com/archive.zip\n", "https://example.com/archive.zip"),
+            ("www.example.com/file.bin", "https://www.example.com/file.bin"),
+            ("http://127.0.0.1:8080/test.bin", "http://127.0.0.1:8080/test.bin"),
+            ("http://localhost:3000/test.bin", "http://localhost:3000/test.bin"),
+            (
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+                "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567",
+            ),
+            ("file:///tmp/ubuntu.torrent", "file:///tmp/ubuntu.torrent"),
+        ],
+    )
+    def test_clipboard_monitor_accepts_valid_links(self, raw, expected):
+        from utils.clipboard_monitor import extract_clipboard_url
+
+        assert extract_clipboard_url(raw) == expected
+
 
 class TestDownloadTableThemeSelection:
     """Verify DownloadTable selection and alternating row colors in dark/light themes."""

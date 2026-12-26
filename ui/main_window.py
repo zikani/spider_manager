@@ -1245,6 +1245,8 @@ class SpiderMainWindow(QMainWindow):
             )
 
     def _on_clipboard_url(self, url: str):
+        if self._is_site_ignored(url):
+            return
         self._open_add_download(initial_url=url, detached=True)
 
     def _on_intercepted_download(self, download_info: dict):
