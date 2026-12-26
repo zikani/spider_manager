@@ -675,22 +675,43 @@ function addOverlayButtonStyles() {
         }
         .spider-sub-header {
             display: flex; align-items: center; justify-content: space-between;
-            margin-bottom: 6px; font-size: 10px; font-weight: 700;
+            gap: 8px; margin-bottom: 6px; font-size: 10px; font-weight: 700;
             color: #94a3b8; text-transform: uppercase; letter-spacing: .05em;
         }
         .spider-sub-toggle {
-            display: inline-flex; align-items: center; gap: 4px;
+            display: inline-flex; align-items: center; gap: 5px;
             color: #cbd5e1; font-size: 11px; font-weight: 500;
             text-transform: none; cursor: pointer;
         }
-        .spider-sub-list { display: flex; flex-wrap: wrap; gap: 5px; }
+        .spider-sub-toggle input {
+            margin: 0; vertical-align: middle; flex-shrink: 0;
+        }
+        .spider-sub-list {
+            display: flex; flex-direction: column; gap: 4px;
+            max-height: 160px; overflow-y: auto;
+        }
+        .spider-sub-list::-webkit-scrollbar { width: 4px; }
+        .spider-sub-list::-webkit-scrollbar-thumb { background: #3b82f6; border-radius: 4px; }
         .spider-sub-chip {
-            padding: 3px 7px; border-radius: 4px;
+            display: flex; align-items: center; justify-content: space-between; gap: 8px;
+            width: 100%; box-sizing: border-box;
+            padding: 6px 8px; border-radius: 4px;
             border: 1px solid #334155; background: #1e293b;
-            color: #e2e8f0; font-size: 11px; cursor: pointer;
+            color: #e2e8f0; font-size: 11px; line-height: 1.2;
+            text-align: left; cursor: pointer;
             transition: background .12s, border-color .12s;
         }
+        .spider-sub-chip-label {
+            flex: 1; min-width: 0;
+            overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+        }
+        .spider-sub-chip-fmt {
+            flex-shrink: 0; padding: 1px 5px; border-radius: 3px;
+            background: #0f172a; color: #94a3b8;
+            font-size: 9px; font-weight: 700; text-transform: uppercase;
+        }
         .spider-sub-chip:hover { background: #1d4ed8; border-color: #3b82f6; color: #fff; }
+        .spider-sub-chip:hover .spider-sub-chip-fmt { background: #1e40af; color: #dbeafe; }
     `;
     document.head.appendChild(style);
 }
@@ -1161,11 +1182,16 @@ async function showQualityDropdown(video, buttonEl, streamType, onClose) {
                         </label>
                     </div>
                     <div class="spider-sub-list">
-                        ${mergedSubs.slice(0, 12).map((sub, idx) => `
+                        ${mergedSubs.slice(0, 12).map((sub, idx) => {
+                            const subLabel = String(sub.label || sub.lang || "SUB");
+                            const subFmt = String(sub.format || "vtt").toUpperCase();
+                            return `
                             <button type="button" class="spider-sub-chip" data-sub-idx="${idx}"
-                                title="Download ${escapeAttr(sub.label || sub.lang || "subtitle")}.${escapeAttr(sub.format || "vtt")}">
-                                ⬇ ${escapeHTML((sub.label || sub.lang || "SUB").slice(0, 18))} (${escapeHTML((sub.format || "vtt").toUpperCase())})
-                            </button>`).join("")}
+                                title="Download ${escapeAttr(subLabel)}.${escapeAttr(sub.format || "vtt")}">
+                                <span class="spider-sub-chip-label">⬇ ${escapeHTML(subLabel)}</span>
+                                <span class="spider-sub-chip-fmt">${escapeHTML(subFmt)}</span>
+                            </button>`;
+                        }).join("")}
                     </div>
                    </div>`
                 : "";
