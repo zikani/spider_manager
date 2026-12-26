@@ -61,7 +61,7 @@ Name: "startmenuicon"; Description: "Create Start Menu shortcuts (including Unin
 Name: "associateprotocols"; Description: "Register magnet: URI and .torrent / .spider file associations"; GroupDescription: "System Integration:"
 Name: "browserhost"; Description: "Install Browser Extension Native Messaging Host (Chrome, Edge, Firefox)"; GroupDescription: "System Integration:"
 Name: "addtopath"; Description: "Add Spider Manager installation folder to user PATH"; GroupDescription: "System Integration:"
-Name: "autostart"; Description: "Launch Spider Manager automatically on Windows startup"; GroupDescription: "Startup Options:"; Flags: unchecked
+Name: "autostart"; Description: "Startup minimized to system tray"; GroupDescription: "Startup Options:"; Flags: unchecked
 
 [Files]
 Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
@@ -80,7 +80,7 @@ Root: HKCU; Subkey: "Software\SpiderManager"; ValueType: string; ValueName: "Ins
 Root: HKCU; Subkey: "Software\SpiderManager"; ValueType: string; ValueName: "DisplayVersion"; ValueData: "{#MyAppVersion}"; Flags: uninsdeletekey
 
 ; Autostart entry
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SpiderManager"; ValueData: """{app}\{#MyAppExeName}"""; Tasks: autostart; Flags: uninsdeletevalue
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "SpiderManager"; ValueData: """{app}\{#MyAppExeName}"" --minimized"; Tasks: autostart; Flags: uninsdeletevalue
 
 ; magnet: URI scheme & .torrent / .spider file associations
 Root: HKCU; Subkey: "Software\Classes\magnet"; ValueType: string; ValueName: ""; ValueData: "URL:Magnet Protocol"; Tasks: associateprotocols; Flags: uninsdeletekey

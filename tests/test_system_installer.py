@@ -264,6 +264,9 @@ def test_gui_installer_and_uninstaller_wizard(tmp_path, monkeypatch):
 
     dlg = InstallerWizardDialog(mode="install", installer=installer, standalone=True)
     assert dlg.stack.currentIndex() == InstallerWizardDialog.PAGE_INSTALL_OPTS
+    assert not hasattr(dlg, "chk_autostart")
+    assert dlg.chk_start_minimized.text() == "Startup minimized to system tray"
+    dlg.chk_start_minimized.setChecked(True)
     custom_dir = home / "CustomSpider"
     dlg.install_dir_edit.setText(str(custom_dir))
     dlg._start_install(action="install")
@@ -272,7 +275,13 @@ def test_gui_installer_and_uninstaller_wizard(tmp_path, monkeypatch):
     app.processEvents()
 
     assert dlg.stack.currentIndex() == InstallerWizardDialog.PAGE_FINISH
-    assert installer.detect_status().installed is True
+    status = installer.detect_status()
+    assert status.installed is True
+    assert status.autostart is True
+    assert status.start_minimized is True
+    autostart_file = home / ".config" / "autostart" / "spider-manager.desktop"
+    assert autostart_file.is_file()
+    assert "--minimized" in autostart_file.read_text(encoding="utf-8")
     assert (home / ".local" / "share" / "applications" / "spider-manager.desktop").is_file()
     dlg.close()
 
