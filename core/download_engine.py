@@ -3328,6 +3328,20 @@ class DownloadEngine:
         init_cache[cache_key] = data
         return data
 
+    @staticmethod
+    async def _concat_ts_segments(seg_paths: list[str], out_path: str) -> str:
+        """Byte-concatenate MPEG-TS segments without ffmpeg. Returns the output path."""
+        ts_path = os.path.splitext(out_path)[0] + ".ts"
+        async with aiofiles.open(ts_path, "wb") as out_f:
+            for path in seg_paths:
+                async with aiofiles.open(path, "rb") as in_f:
+                    while True:
+                        chunk = await in_f.read(1024 * 1024)
+                        if not chunk:
+                            break
+                        await out_f.write(chunk)
+        return ts_path
+
     async def _mux_hls_segments(
         self,
         session: aiohttp.ClientSession,
@@ -3337,8 +3351,12 @@ class DownloadEngine:
         media_url: str,
         proxy: str | None,
         init_cache: dict[tuple[str, int, int], bytes],
-    ) -> None:
-        """Assemble downloaded HLS segments (MPEG-TS or fMP4 with EXT-X-MAP) into out_path."""
+    ) -> str:
+        """Assemble downloaded HLS segments (MPEG-TS or fMP4 with EXT-X-MAP) into out_path.
+
+        Returns the actual output path (may differ from out_path when the
+        ffmpeg-less TS concatenation fallback is used).
+        """
         seg_paths = [s.temp_path for s in segments if os.path.exists(s.temp_path)]
         if not seg_paths:
             raise RuntimeError("No HLS segment files to merge")
@@ -3395,13 +3413,23 @@ class DownloadEngine:
                     shutil.move(combined_tmp, out_path)
             finally:
                 _safe_remove(combined_tmp)
-            return
+            return out_path
 
         try:
             await ffmpeg_concat_segments(seg_paths, out_path, task.filename)
         except Exception as ffmpeg_err:
             log.warning("[HLS] ffmpeg concat failed (%s) — trying direct ffmpeg remux", ffmpeg_err)
-            await ffmpeg_remux_url(media_url, out_path, task.headers, proxy=proxy)
+            try:
+                await ffmpeg_remux_url(media_url, out_path, task.headers, proxy=proxy)
+            except Exception as remux_err:
+                log.warning(
+                    "[HLS] ffmpeg remux failed (%s) — using raw TS concatenation", remux_err
+                )
+                ts_path = await self._concat_ts_segments(seg_paths, out_path)
+                if ts_path != out_path:
+                    task.filename = os.path.basename(ts_path)
+                return ts_path
+        return out_path
 
     async def _run_hls(self, task: DownloadTask):
         """
@@ -3679,22 +3707,31 @@ class DownloadEngine:
             os.makedirs(task.save_path, exist_ok=True)
             out_path = task.full_path
 
+            video_tmp = ""
+            audio_tmp = ""
             if audio_segments:
                 video_tmp = os.path.join(temp_dir, f"{task.id}_hls_video_mux.mp4")
                 audio_tmp = os.path.join(temp_dir, f"{task.id}_hls_audio_mux.m4a")
+                video_out = audio_out = ""
                 try:
-                    await self._mux_hls_segments(
+                    video_out = await self._mux_hls_segments(
                         session, task, task.stream_segments, video_tmp, media_url, proxy, init_cache
                     )
-                    await self._mux_hls_segments(
-                        session, task, audio_segments, audio_tmp, audio_url, proxy, init_cache
+                    audio_out = await self._mux_hls_segments(
+                        session,
+                        task,
+                        audio_segments,
+                        audio_tmp,
+                        audio_url,
+                        proxy,
+                        init_cache,
                     )
-                    await ffmpeg_merge_av_tracks(video_tmp, audio_tmp, out_path)
+                    await ffmpeg_merge_av_tracks(video_out, audio_out, out_path)
                 finally:
-                    _safe_remove(video_tmp)
-                    _safe_remove(audio_tmp)
+                    _safe_remove(video_out or video_tmp)
+                    _safe_remove(audio_out or audio_tmp)
             else:
-                await self._mux_hls_segments(
+                out_path = await self._mux_hls_segments(
                     session, task, task.stream_segments, out_path, media_url, proxy, init_cache
                 )
 
@@ -4076,8 +4113,13 @@ class DownloadEngine:
     ) -> list[str]:
         """Build the yt-dlp CLI command (backed by WreqRH when available) for a task and target URL."""
         from config import settings as app_settings
+        from plugins.browser_extension import is_deployed_runtime
 
-        if WREQ_AVAILABLE:
+        if is_deployed_runtime():
+            # Frozen exe cannot run `-m <module>`; route through the hidden
+            # --ytdlp-cli flag handled in main() instead.
+            cmd_prefix = [sys.executable, "--ytdlp-cli"]
+        elif WREQ_AVAILABLE:
             cmd_prefix = [sys.executable, "-m", "plugins.wreq_ytdlp_cli"]
         else:
             ytdlp_bin = shutil.which("yt-dlp") or shutil.which("yt_dlp")

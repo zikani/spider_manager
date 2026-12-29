@@ -36,6 +36,7 @@ def _default_chrome_origins() -> list[str]:
     return [
         "chrome-extension://lbampahbmaohjdjblbligfadnlcnpamk/",
         "chrome-extension://hbplanmncgfdccnogmhkckfoffnjfjje/",
+        "chrome-extension://cmcnkkdahkeilbaacamplefpmmfekddh/",
         "chrome-extension://eikhgepojebokcbcjgdecjgagekgjage/",
         "chrome-extension://hlodigcdclpkhahckihhggoogofljjif/",
     ]

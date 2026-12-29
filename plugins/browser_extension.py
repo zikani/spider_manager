@@ -48,10 +48,41 @@ MAX_BLOB_CHUNK_BYTES = 512 * 1024  # 512 KiB ceiling per decoded chunk
 MAX_BLOB_TOTAL_BYTES = 64 * 1024 * 1024  # 64 MiB ceiling per staged browser blob
 _TRANSFER_ID_RE_STR = r"^[A-Za-z0-9_-]{8,64}$"
 
+DEPLOYED_IPC_PORT = 19999
+DEV_IPC_PORT = 19998
+IPC_PORT_ENV_VAR = "SPIDER_MANAGER_IPC_PORT"
+
+
+def is_deployed_runtime() -> bool:
+    """True when running from a frozen/packaged build (PyInstaller/Nuitka)."""
+    if getattr(sys, "frozen", False) or hasattr(sys, "_MEIPASS"):
+        return True
+    main_mod = sys.modules.get("__main__")
+    return bool(main_mod is not None and getattr(main_mod, "__compiled__", False))
+
+
+def resolve_ipc_port() -> int:
+    """Pick the extension IPC port for this runtime.
+
+    Deployed builds keep the historical 19999 so existing installs and the
+    browser host manifest keep working; source/dev runs use 19998 so a dev
+    instance can coexist with a deployed one on the same machine.
+    SPIDER_MANAGER_IPC_PORT overrides both.
+    """
+    raw = os.environ.get(IPC_PORT_ENV_VAR, "").strip()
+    if raw:
+        try:
+            port = int(raw)
+            if 1 <= port <= 65535:
+                return port
+        except ValueError:
+            pass
+    return DEPLOYED_IPC_PORT if is_deployed_runtime() else DEV_IPC_PORT
+
 
 class BrowserExtensionPlugin(SpiderPlugin):
     HOST_NAME = "com.spidermanager.bridge"
-    IPC_PORT = 19999
+    IPC_PORT = resolve_ipc_port()
     PIPE_NAME = r"\\.\pipe\spider_manager_ipc"
 
     @property

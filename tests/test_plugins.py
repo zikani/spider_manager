@@ -8,7 +8,11 @@ from urllib.parse import urljoin
 
 import pytest
 
-from plugins.browser_extension import BrowserExtensionPlugin
+from plugins.browser_extension import (
+    BrowserExtensionPlugin,
+    DEPLOYED_IPC_PORT,
+    DEV_IPC_PORT,
+)
 from plugins.plugin_base import (
     DownloadMode,
     MediaFormat,
@@ -323,8 +327,11 @@ class TestBrowserExtensionPluginAdvanced:
         assert plugin.capabilities == PluginCapability.NONE
 
     def test_ipc_port_constant(self):
-        """Test IPC port constant."""
-        assert BrowserExtensionPlugin.IPC_PORT == 19999
+        """Test IPC port resolves to a valid runtime-specific port."""
+        assert BrowserExtensionPlugin.IPC_PORT in (
+            DEPLOYED_IPC_PORT,
+            DEV_IPC_PORT,
+        )
 
     def test_pipe_name_constant(self):
         """Test pipe name constant."""

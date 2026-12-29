@@ -10,7 +10,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from plugins.browser_extension import BrowserExtensionPlugin, ExtensionIPCHandler  # noqa: E402
+from plugins.browser_extension import (  # noqa: E402
+    BrowserExtensionPlugin,
+    DEPLOYED_IPC_PORT,
+    DEV_IPC_PORT,
+    ExtensionIPCHandler,
+)
 from utils.logger import get_logger  # noqa: E402
 
 log = get_logger(__name__)
@@ -29,9 +34,9 @@ class TestBrowserExtensionPlugin:
         assert BrowserExtensionPlugin.PIPE_NAME == r"\\.\pipe\spider_manager_ipc"
 
     def test_ipc_port_defined(self):
-        """Test that IPC_PORT is correctly defined."""
+        """Test that IPC_PORT resolves to a valid runtime-specific port."""
         assert hasattr(BrowserExtensionPlugin, "IPC_PORT")
-        assert BrowserExtensionPlugin.IPC_PORT == 19999
+        assert BrowserExtensionPlugin.IPC_PORT in (DEPLOYED_IPC_PORT, DEV_IPC_PORT)
 
     def test_send_message_format(self):
         """Test that send_message produces correct format."""

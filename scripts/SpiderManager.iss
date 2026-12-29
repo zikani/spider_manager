@@ -134,6 +134,9 @@ begin
     '  "path": "' + EscJson(HostBat) + '",' + #13#10 +
     '  "type": "stdio",' + #13#10 +
     '  "allowed_origins": [' + #13#10 +
+    '    "chrome-extension://lbampahbmaohjdjblbligfadnlcnpamk/",' + #13#10 +
+    '    "chrome-extension://hbplanmncgfdccnogmhkckfoffnjfjje/",' + #13#10 +
+    '    "chrome-extension://cmcnkkdahkeilbaacamplefpmmfekddh/",' + #13#10 +
     '    "chrome-extension://eikhgepojebokcbcjgdecjgagekgjage/",' + #13#10 +
     '    "chrome-extension://hlodigcdclpkhahckihhggoogofljjif/"' + #13#10 +
     '  ]' + #13#10 +
@@ -147,7 +150,8 @@ begin
     '  "path": "' + EscJson(HostBat) + '",' + #13#10 +
     '  "type": "stdio",' + #13#10 +
     '  "allowed_extensions": [' + #13#10 +
-    '    "spidermanager@spidermanager.app"' + #13#10 +
+    '    "spidermanager@spidermanager.app",' + #13#10 +
+    '    "{e7f4a21c-6c9f-4e43-8a74-5e2e033c7c88}"' + #13#10 +
     '  ]' + #13#10 +
     '}' + #13#10;
   SaveStringToFile(AppPath + '\{#MyHostName}.firefox.json', FirefoxJson, False);

@@ -131,6 +131,17 @@ def main():
 
         BrowserExtensionPlugin.run_as_host()
         return
+    if "--ytdlp-cli" in args:
+        # Hidden CLI mode used by the download engine in frozen builds, where
+        # `sys.executable -m plugins.wreq_ytdlp_cli` cannot work.
+        cli_args = [a for a in args if a != "--ytdlp-cli"]
+        try:
+            from plugins.wreq_ytdlp_cli import main as ytdlp_cli_main
+        except Exception:
+            import yt_dlp
+
+            raise SystemExit(yt_dlp.main(cli_args))
+        raise SystemExit(ytdlp_cli_main(cli_args))
 
     setup_logging()
 
