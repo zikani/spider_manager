@@ -5,6 +5,7 @@ Run Spider Manager inside an Xvfb + Openbox + x11vnc + noVNC desktop session.
 from __future__ import annotations
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import importlib
 import importlib.util
 import os
 import shutil
@@ -177,13 +178,29 @@ def _start_bootstrap_http_server(port: int) -> _ReusableHTTPServer | None:
     return server
 
 
+_REQUIRED_PY_MODULES = (
+    "PyQt6",
+    "PyQt6.QtWidgets",
+    "qasync",
+    "aiohttp",
+    "aiofiles",
+    "m3u8",
+    "yt_dlp",
+)
+
+
+def _has_module(name: str) -> bool:
+    """Return True if `name` is importable without raising for missing parent packages."""
+    try:
+        return importlib.util.find_spec(name) is not None
+    except (ImportError, ModuleNotFoundError, ValueError):
+        return False
+
+
 def _needs_runtime_setup() -> bool:
     missing_bins = [b for b in ("websockify", "Xvfb", "openbox", "x11vnc") if not shutil.which(b)]
     need_novnc = not NOVNC_DIR.is_dir()
-    missing_py = any(
-        importlib.util.find_spec(mod) is None
-        for mod in ("PyQt6", "PyQt6.QtWidgets", "qasync", "aiohttp", "aiofiles", "m3u8", "yt_dlp")
-    )
+    missing_py = any(not _has_module(mod) for mod in _REQUIRED_PY_MODULES)
     return bool(missing_bins or need_novnc or missing_py)
 
 
@@ -199,7 +216,7 @@ def _ensure_runtime_environment() -> None:
             b for b in ("websockify", "Xvfb", "openbox", "x11vnc") if not shutil.which(b)
         ]
         need_novnc = not NOVNC_DIR.is_dir()
-        need_pip = importlib.util.find_spec("pip") is None
+        need_pip = not _has_module("pip")
         if missing_bins or need_novnc or need_pip:
             if shutil.which("apt-get"):
                 env = os.environ.copy()
@@ -244,20 +261,11 @@ def _ensure_runtime_environment() -> None:
                         env=env,
                     )
 
+                importlib.invalidate_caches()
+
         py = _app_python()
         req_file = BASE_DIR / "requirements.txt"
-        missing_py = any(
-            importlib.util.find_spec(mod) is None
-            for mod in (
-                "PyQt6",
-                "PyQt6.QtWidgets",
-                "qasync",
-                "aiohttp",
-                "aiofiles",
-                "m3u8",
-                "yt_dlp",
-            )
-        )
+        missing_py = any(not _has_module(mod) for mod in _REQUIRED_PY_MODULES)
         if req_file.is_file() and missing_py:
             subprocess.run(
                 [
@@ -275,6 +283,7 @@ def _ensure_runtime_environment() -> None:
                 check=False,
                 cwd=str(BASE_DIR),
             )
+            importlib.invalidate_caches()
     finally:
         if bootstrap_srv is not None:
             bootstrap_srv.shutdown()
