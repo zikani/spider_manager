@@ -90,14 +90,14 @@ def _write_manifests(mode: str) -> dict[str, Path]:
 
 def _set_registry(browser_key: str, manifest: Path) -> None:
     winreg = cast(Any, import_module("winreg"))
-    key_path = rf"{BROWSERS[browser_key]}\\{HOST_NAME}"
+    key_path = rf"{BROWSERS[browser_key]}\{HOST_NAME}"
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as key:
         winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(manifest))
 
 
 def _current_manifest(browser_key: str) -> str | None:
     winreg = cast(Any, import_module("winreg"))
-    key_path = rf"{BROWSERS[browser_key]}\\{HOST_NAME}"
+    key_path = rf"{BROWSERS[browser_key]}\{HOST_NAME}"
     try:
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
             value, _ = winreg.QueryValueEx(key, "")
