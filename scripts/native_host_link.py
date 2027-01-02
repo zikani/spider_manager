@@ -84,7 +84,7 @@ def _write_manifests(mode: str) -> dict[str, Path]:
         "allowed_extensions": FIREFOX_EXTS,
     }
     paths["chrome"].write_text(json.dumps(chrome, indent=2) + "\n", encoding="utf-8")
-    paths["firefox"].write_text(json.dumps(firefox, indent=2) + "\\n", encoding="utf-8")
+    paths["firefox"].write_text(json.dumps(firefox, indent=2) + "\n", encoding="utf-8")
     return paths
 
 
