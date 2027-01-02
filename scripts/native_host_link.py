@@ -17,8 +17,9 @@ from __future__ import annotations
 import json
 import os
 import sys
-import winreg
+from importlib import import_module
 from pathlib import Path
+from typing import Any, cast
 
 HOST_NAME = "com.spidermanager.bridge"
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -31,7 +32,7 @@ MANIFEST_DIR = (
 
 HOSTS = {
     "dev": REPO_ROOT / "host_wrapper.bat",
-    "prod": Path(r"C:\Program Files\Spider Manager\host_wrapper.bat"),
+    "prod": Path(r"C:\\Program Files\\Spider Manager\\host_wrapper.bat"),
 }
 
 ORIGINS = [
@@ -48,10 +49,10 @@ FIREFOX_EXTS = [
 ]
 
 BROWSERS = {
-    "chrome": r"Software\Google\Chrome\NativeMessagingHosts",
-    "edge": r"Software\Microsoft\Edge\NativeMessagingHosts",
-    "chromium": r"Software\Chromium\NativeMessagingHosts",
-    "firefox": r"Software\Mozilla\NativeMessagingHosts",
+    "chrome": r"Software\\Google\\Chrome\\NativeMessagingHosts",
+    "edge": r"Software\\Microsoft\\Edge\\NativeMessagingHosts",
+    "chromium": r"Software\\Chromium\\NativeMessagingHosts",
+    "firefox": r"Software\\Mozilla\\NativeMessagingHosts",
 }
 
 
@@ -82,22 +83,24 @@ def _write_manifests(mode: str) -> dict[str, Path]:
         "type": "stdio",
         "allowed_extensions": FIREFOX_EXTS,
     }
-    paths["chrome"].write_text(json.dumps(chrome, indent=2) + "\n", encoding="utf-8")
-    paths["firefox"].write_text(json.dumps(firefox, indent=2) + "\n", encoding="utf-8")
+    paths["chrome"].write_text(json.dumps(chrome, indent=2) + "\\n", encoding="utf-8")
+    paths["firefox"].write_text(json.dumps(firefox, indent=2) + "\\n", encoding="utf-8")
     return paths
 
 
 def _set_registry(browser_key: str, manifest: Path) -> None:
-    key_path = rf"{BROWSERS[browser_key]}\{HOST_NAME}"
-    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as k:
-        winreg.SetValueEx(k, "", 0, winreg.REG_SZ, str(manifest))
+    winreg = cast(Any, import_module("winreg"))
+    key_path = rf"{BROWSERS[browser_key]}\\{HOST_NAME}"
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+        winreg.SetValueEx(key, "", 0, winreg.REG_SZ, str(manifest))
 
 
 def _current_manifest(browser_key: str) -> str | None:
-    key_path = rf"{BROWSERS[browser_key]}\{HOST_NAME}"
+    winreg = cast(Any, import_module("winreg"))
+    key_path = rf"{BROWSERS[browser_key]}\\{HOST_NAME}"
     try:
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as k:
-            value, _ = winreg.QueryValueEx(k, "")
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            value, _ = winreg.QueryValueEx(key, "")
             return str(value)
     except OSError:
         return None
